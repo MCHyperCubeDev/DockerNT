@@ -105,6 +105,7 @@ std::string numbers(char what, std::initializer_list<i32> v) {
 //   f                               the input comes from here now
 //   o <hwnd>                        asks for a window's icon
 //   x <hwnd>                        asks a window to close
+//   S                               asks for what programs play
 // It is told, by lines too:
 //   f <width> <height> <bytes a row> <offset>   the picture, with its shared memory
 //   d <x> <y> <width> <height>                  a part of it changed
@@ -112,6 +113,8 @@ std::string numbers(char what, std::initializer_list<i32> v) {
 //   g <1|2> <x> <y>             what a finger that moves does there: 1 scroll, 2 drag
 //   q <shape>                   the pointer (IDC_*), 0 for none
 //   e | m                       a view's window is gone | was minimized
+//   S <rate> <frames> <count> <ring>   what programs play, with its shared memory: at `count` how many frames there have
+//                               ever been (64 bits), at `ring` the last of them, two 16-bit samples each. Not on a phone.
 // and, for the desktop:
 //   l <hwnd> <1 if minimized><TAB>program<TAB>title   a window, new or changed;  - <hwnd>   it is gone
 //   w <hwnd>                    the window in front, 0 for none;  u <hwnd>   the same, but it has a view
@@ -125,6 +128,7 @@ struct Client {
     u64 view = 0;
     i32 w = 0, h = 0;  // what it asks for
     bool hidden = false;
+    bool listens = false;    // asked for the sound
     std::string pending;     // an icon asked for
     // Only the composing thread uses these.
     int memory = -1;
@@ -470,6 +474,7 @@ void look_at(Client& c, std::vector<std::string>& out) {
     out.push_back(std::move(line));
 }
 
+bool send_memory(Client& c, const std::string& line, int memory);
 bool send_frame(Client& c, int memory, i32 w, i32 h);
 
 // Gives the screen and the views the sizes they are to have.
@@ -542,7 +547,7 @@ void arrange(std::vector<std::shared_ptr<Client>>& all) {
 
 pid_t run_program(const std::string& line, bool service = false);
 
-// The program that has Android's audio (driver/sound), next to the kernel under its own name or the
+// The program that mixes sound and has Android's audio (driver/sound), next to the kernel under its own name or the
 // one files need to be unpacked from an app. It runs while something plays or records.
 struct SoundProcess {
     sound::Shared* shared = nullptr;
@@ -704,6 +709,16 @@ i64 now_us() {
         }
         for (auto& c : all)
             for (auto& l : own[c.get()]) say(*c, l);
+        for (auto& c : all) {
+            bool asked = false;
+            {
+                std::lock_guard lk(g_clients_mu);
+                std::swap(asked, c->listens);
+            }
+            if (asked)
+                send_memory(*c, numbers('S', {static_cast<i32>(sound::kRate), static_cast<i32>(sound::kMixFrames),
+                                              static_cast<i32>(offsetof(sound::Shared, mixed)), static_cast<i32>(sound::kMixAt)}), kSoundFd);
+        }
         if (!dirty.empty()) {
             h->width = static_cast<u32>(g_w);
             h->height = static_cast<u32>(g_h);
@@ -867,6 +882,12 @@ void take_line(const std::string& line, Client* from = nullptr) {
         display().ev.notify_all();
         return;
     }
+    if (from && line[0] == 'S') {
+        std::lock_guard lk(g_clients_mu);
+        from->listens = true;
+        display().ev.notify_all();
+        return;
+    }
     if (!ready()) {
         if (line[0] == 'p') {
             std::lock_guard lk(g_held_mu);
@@ -932,8 +953,8 @@ void follow_input_file(std::string p) {
     }
 }
 
-bool send_frame(Client& c, int memory, i32 w, i32 h) {
-    std::string s = numbers('f', {w, h, w * 4, static_cast<i32>(kFrameHeader)}) + "\n";
+bool send_memory(Client& c, const std::string& line, int memory) {
+    std::string s = line + "\n";
     iovec io{s.data(), s.size()};
     char ctl[CMSG_SPACE(sizeof(int))] = {};
     msghdr m{};
@@ -947,6 +968,10 @@ bool send_frame(Client& c, int memory, i32 w, i32 h) {
     k->cmsg_len = CMSG_LEN(sizeof(int));
     std::memcpy(CMSG_DATA(k), &memory, sizeof memory);
     return ::sendmsg(c.fd, &m, MSG_NOSIGNAL) == static_cast<ssize_t>(s.size());
+}
+
+bool send_frame(Client& c, int memory, i32 w, i32 h) {
+    return send_memory(c, numbers('f', {w, h, w * 4, static_cast<i32>(kFrameHeader)}), memory);
 }
 
 void serve(std::shared_ptr<Client> c) {

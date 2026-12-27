@@ -243,6 +243,11 @@ program that the session's host starts when there is something to hear, mixes th
 stream and fills the rings of those that record. A program's event for a stream is set as its buffers run
 down, so nothing goes through system calls while it plays.
 
+On a Linux computer there is no AAudio. There `pntsound` leaves the mix in the session's memory, at the speed of
+the sound, and who shows the session asks the host for it (`S` in `win32k/host.cpp`): `web/desktop/gateway.py` sends
+it to the browser as plain samples, 1.5 Mbit/s while something plays and nothing during silence. Programs that
+record get silence there.
+
 ## Graphics
 
 Direct3D, DXGI, Direct2D, DirectWrite and DirectComposition are Microsoft's DLLs. What they

@@ -10,7 +10,8 @@ on:
       - 'shell/**'
       - 'driver/**'
       - 'web/desktop/**'
-      - 'tests/x64/desktop/windows.mjs'
+      - 'tests/x64/desktop/**'
+      - 'tests/guest/src/sound.cpp'
       - 'scripts/*x64*'
       - 'scripts/desktop_picture.py'
       - 'scripts/win11_x64_image.json'
@@ -58,6 +59,9 @@ jobs:
           df -h . | tail -1
       - name: Console programs
         run: ./scripts/test_x64_windows.sh pnt
+      - name: Sound
+        if: success() || failure()
+        run: ./scripts/test_x64_sound.sh pnt
       - name: The desktop and programs on it, as pictures from the kernel
         if: success() || failure()
         run: |
@@ -71,7 +75,7 @@ jobs:
         run: |
           npm --prefix build/browser-tool install --no-save --ignore-scripts --no-audit --no-fund playwright@1.66.1
           build/browser-tool/node_modules/.bin/playwright install --with-deps chromium >/dev/null
-          node tests/x64/desktop/windows.mjs http://127.0.0.1:8080/ pnt/out build/browser-tool
+          node tests/x64/desktop/windows.mjs http://127.0.0.1:8080/ test pnt/out build/browser-tool
       - uses: actions/upload-artifact@v4
         if: always()
         with:

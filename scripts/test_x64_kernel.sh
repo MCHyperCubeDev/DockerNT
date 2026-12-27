@@ -5,6 +5,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 out=build/x64/kernel root=build/x64/kernel/rootfs
 ./scripts/build_kernel_x64.sh
+mkdir -p "$out"
+"${CXX:-g++}" -std=c++20 -O2 -Wall -Wextra -Werror tests/x64/sound_mix.cpp -o "$out/sound_mix"
+"$out/sound_mix" build/linux-x64/pntsound
 mkdir -p "$root/Windows/System32" "$root/Users/user"
 cc="x86_64-w64-mingw32-gcc -O1 -Wall -Wno-unused-value -Wno-unused-function -ffreestanding -fno-builtin -fno-asynchronous-unwind-tables -mno-stack-arg-probe -nostdlib"
 $cc -shared -Wl,-e,0 -Wl,--image-base,0x180000000 -o "$root/Windows/System32/ntdll.dll" tests/x64/kernel/ntdll.c

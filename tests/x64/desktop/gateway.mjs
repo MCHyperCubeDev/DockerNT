@@ -1,10 +1,11 @@
-// The gateway and its page in a real browser, against stand_in.py: who gets in, the pixels, the mouse and the keyboard.
+// The gateway and its page in a real browser, against stand_in.py: who gets in, the pixels, the sound, the mouse and the keyboard.
 //   node tests/x64/desktop/gateway.mjs [folder that has node_modules/playwright]
 import {spawn} from 'node:child_process';
 import {createRequire} from 'node:module';
 import {strict as assert} from 'node:assert';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {ears, hear} from './listen.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const {chromium} = createRequire(path.resolve(process.argv[2] ?? '.', 'x.js'))('playwright');
@@ -30,6 +31,7 @@ try {
   console.log('ok      nothing without the password');
 
   const context = await browser.newContext({viewport: {width: 640, height: 480}});
+  await ears(context);
   const page = await context.newPage();
   page.on('pageerror', e => { throw e; });
   await page.goto(url);
@@ -49,6 +51,11 @@ try {
   assert.equal(String(await pixel(89, 50)), '32,64,96,255');
   await page.mouse.up();
   await until('the mouse', () => told.includes('m 100 50 0\nm 100 50 1\nm 100 50 0\n'));
+  const near = (a, b) => Math.abs(a - b) < 10;
+  await until('the sound, left and right, without a gap', async () => {
+    const [left, right] = await hear(page);
+    return near(left?.pitch, 1000) && near(right?.pitch, 3000) && Math.abs(left.loud - 8000 / 32768) < 0.01 && left.silence < 3 && right.silence < 3;
+  });
   await page.mouse.wheel(0, 100);
   await until('the wheel', () => told.includes('w -120\n'));
   await page.keyboard.press('Shift+A');

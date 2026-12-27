@@ -1,9 +1,12 @@
-// Opens the desktop of a real Windows in a browser and takes pictures of it.
-//   WEBNT_PASSWORD=... node tests/x64/desktop/windows.mjs URL FOLDER [folder that has node_modules/playwright]
+// Opens the desktop of a real Windows in a browser, takes pictures of it and hears what programs on it play
+// (C:\t\tone.exe: scripts/test_x64_sound.sh).
+//   WEBNT_PASSWORD=... node tests/x64/desktop/windows.mjs URL SESSION FOLDER [folder that has node_modules/playwright]
+import {execFileSync} from 'node:child_process';
 import {createRequire} from 'node:module';
 import path from 'node:path';
+import {ears, hear} from './listen.mjs';
 
-const [url, out, tools = '.'] = process.argv.slice(2);
+const [url, session, out, tools = '.'] = process.argv.slice(2);
 const {chromium} = createRequire(path.resolve(tools, 'x.js'))('playwright');
 // The pictures go into the log as well, so that it alone shows what the browser did.
 const picture = async (page, name) => {
@@ -11,9 +14,16 @@ const picture = async (page, name) => {
   const small = await page.screenshot({type: 'jpeg', quality: 60});
   console.log(`[picture ${name}]\n${small.toString('base64').replace(/.{1,4000}/g, '$&\n')}[end of ${name}]`);
 };
+// Programs are started past the gateway, which does not let a browser do it.
+const run = (...program) => execFileSync('python3', ['-c', `import socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.connect('\\0' + sys.argv[1])
+s.sendall('\\t'.join(['r', *sys.argv[2:]]).encode() + b'\\n')`, session, ...program]);
 const browser = await chromium.launch();
 try {
-  const page = await browser.newPage({viewport: {width: 1280, height: 800}});
+  const context = await browser.newContext({viewport: {width: 1280, height: 800}});
+  await ears(context);
+  const page = await context.newPage();
   page.on('console', m => console.log(`[page] ${m.text()}`));
   await page.goto(url);
   await page.fill('#password', process.env.WEBNT_PASSWORD);
@@ -37,6 +47,26 @@ try {
   await page.keyboard.press('Meta');
   await page.waitForTimeout(4000);
   await picture(page, 'start');
+  const until = async (what, test) => {
+    let heard;
+    for (let i = 0; i < 150; ++i) {
+      heard = await hear(page);
+      if (heard.length && test(...heard)) return console.log(`PASS: ${what}: ${JSON.stringify(heard)}`);
+      await page.waitForTimeout(200);
+    }
+    throw new Error(`not heard: ${what}: ${JSON.stringify(heard)}`);
+  };
+  const near = (a, b) => Math.abs(a - b) < 10;
+  run('C:\\t\\tone.exe', 'C:\\Windows\\Media\\Alarm01.wav');
+  await until('a sound of Windows', left => left.loud > 0.01);
+  run('C:\\t\\tone.exe');
+  await until('a program, left and right', (left, right) => near(left.pitch, 1000) && near(right.pitch, 3000));
+  const gaps = [];
+  for (let i = 0; i < 20; ++i) {
+    gaps.push(Math.max(...(await hear(page)).map(ear => ear.silence)));
+    await page.waitForTimeout(170);  // as long as what is looked at
+  }
+  console.log(`the longest silence in it, 20 times, in samples: ${gaps.join(' ')}`);
   console.log('PASS: something drew a desktop, and the browser shows it. Look at the pictures.');
 } finally {
   await browser.close();
