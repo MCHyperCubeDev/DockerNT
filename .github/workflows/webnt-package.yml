@@ -35,7 +35,7 @@ jobs:
       - name: Tools
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q ninja-build ccache shellcheck
+          sudo apt-get install -y -q ninja-build ccache shellcheck zlib1g-dev
           pip install --break-system-packages ziglang==0.17.0
           printf '#!/bin/sh\nexec python3 -m ziglang "$@"\n' | sudo tee /usr/local/bin/zig >/dev/null
           sudo chmod +x /usr/local/bin/zig

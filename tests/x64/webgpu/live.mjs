@@ -63,7 +63,23 @@ try {
   result(expected.every((e, i) => e.every((v, k) => Math.abs(v - at[i][k]) <= 2)), 'windows that the browser\'s GPU draws, and one over them');
   result(await page.evaluate(() => document.querySelectorAll('#behind canvas').length) === 2, 'their pictures stay in the browser');
 
-  await picture('end');
+  // Chrome, which draws all of itself with Direct3D 11 (by ANGLE). The page is from this computer.
+  const page1 = `data:text/html,<title>Drawn</title><body style="margin:0;background:%2300c040"><div style="width:200px;height:3000px;background:linear-gradient(red,blue)"></div>`;
+  const chrome = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\t--no-first-run\t--no-default-browser-check\t--enable-logging\t--start-maximized\t';
+  const opened = await start(['--run', chrome + page1, '--title', 'Drawn', '--wait', '90', '--settle', '6']);
+  result(opened === 0, 'Chrome starts');
+  await picture('chrome');
+  const canvases = await page.evaluate(() => [...document.querySelectorAll('#behind canvas')].map(c => `${c.style.left} ${c.style.top} ${c.style.width} ${c.style.height}`));
+  console.log('canvases', canvases);
+  result(canvases.length > 0, 'Chrome is drawn by the browser\'s GPU');
+  console.log(`[time] still from ${new Date().toISOString()}`);
+  await page.waitForTimeout(5000);
+  console.log(`[time] scrolling from ${new Date().toISOString()}`);
+  await page.mouse.move(640, 500);
+  for (let i = 0; i < 20; ++i) await page.mouse.wheel(0, i < 10 ? 120 : -120), await page.waitForTimeout(250);
+  await picture('scrolled');
+  await start(['--run', chrome + 'chrome://gpu', '--title', 'GPU', '--wait', '30', '--settle', '5']);
+  await picture('chrome_gpu');
 } finally {
   await browser.close();
 }

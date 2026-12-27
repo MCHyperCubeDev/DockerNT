@@ -140,6 +140,7 @@ run)
     system=$root/Windows/System32
     cp "$here/pntshell.exe" "$here/pntaudio.dll" "$here/pntd3d.dll" "$system/"  # those of this version
     ln -sfn "$here/pocketnt" "$data/pocketnt"
+    ln -sfn "$here/pntgpu" "$data/pntgpu"
     secrets_of_page
     export WEBNT_SESSION=webnt
     set -m  # the desktop and all it starts are a group of their own, which ends with this

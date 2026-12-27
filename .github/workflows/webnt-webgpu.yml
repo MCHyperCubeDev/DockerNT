@@ -34,7 +34,7 @@ jobs:
       - name: Tools
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q ninja-build ccache
+          sudo apt-get install -y -q ninja-build ccache zlib1g-dev p7zip-full
           pip install --break-system-packages ziglang==0.17.0
           printf '#!/bin/sh\nexec python3 -m ziglang "$@"\n' | sudo tee /usr/local/bin/zig >/dev/null
           sudo chmod +x /usr/local/bin/zig
@@ -74,5 +74,7 @@ jobs:
         run: |
           ./scripts/install_x64.sh "$ESD" pnt
           rm "$ESD"
+      - name: Get Chrome from Google
+        run: ./scripts/get_x64_chrome.sh pnt
       - name: In the browser
         run: timeout 600 ./scripts/test_webgpu_x64.sh --live pnt build/browser-tool

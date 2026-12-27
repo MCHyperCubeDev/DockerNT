@@ -16,7 +16,7 @@ case $1 in
     dir=$(realpath "$2") tools=$(realpath "$3") work=tests/x64/webgpu
     mkdir -p "$dir/rootfs/t" "$dir/out"
     cp build/guest/x64/{gpu,layers}.exe "$dir/rootfs/t/"
-    export WEBNT_COOKIE=for-this-test WEBNT_SESSION=test WEBNT_LOG=-v
+    export WEBNT_COOKIE=for-this-test WEBNT_SESSION=test WEBNT_LOG=-v WEBNT_GPU_TRAFFIC=1
     scripts/run_desktop_x64.sh "$dir" --port 8123 > "$dir/out/gateway.txt" 2>&1 &
     desktop=$!
     trap 'kill $desktop 2>/dev/null; wait $desktop 2>/dev/null' EXIT
@@ -26,7 +26,8 @@ case $1 in
     echo '--- the gateway'
     tail -20 "$dir/out/gateway.txt"
     echo '--- the kernel'
-    grep -aE '887a|pntd3d|\[gpu\]|dxgk|died' "$dir/out/desktop.log" | cut -c1-300 | sort | uniq -c | sort -nr | head -60 || true
+    grep -a traffic "$dir/out/desktop.log" | cut -c1-250 | tail -150 || true
+    grep -aE '887a|pntd3d|\[gpu\]|dxgk|died|crash|terminating' "$dir/out/desktop.log" | cut -c1-300 | sort | uniq -c | sort -nr | head -60 || true
     exit $code
     ;;
 --record)
