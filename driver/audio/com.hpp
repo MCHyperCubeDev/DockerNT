@@ -7,21 +7,6 @@
 #include <atomic>
 #include <cstring>
 
-// For now: the kernel's log shows the keys that a program opens.
-inline void called(const char* what, unsigned long n = 0, const GUID& id = GUID{}) {
-    char name[160];
-    wsprintfA(name, "pntaudio %s %x %08X-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X", what, n, id.Data1, id.Data2, id.Data3, id.Data4[0], id.Data4[1],
-              id.Data4[2], id.Data4[3], id.Data4[4], id.Data4[5], id.Data4[6], id.Data4[7]);
-    HKEY key;
-    if (!RegOpenKeyExA(HKEY_CURRENT_USER, name, 0, KEY_READ, &key)) RegCloseKey(key);
-}
-
-// What a program asks for and does not get.
-inline HRESULT missing(const char* what, REFGUID id, HRESULT hr = E_NOINTERFACE) {
-    called(what, 0, id);
-    return hr;
-}
-
 extern std::atomic<LONG> g_objects;  // that exist: the library stays loaded for them
 
 // An object with the interfaces Is; the first one is also its IUnknown.
@@ -53,7 +38,7 @@ public:
             }
             return marshal_.load()->QueryInterface(id, out);
         } else *out = find(id);
-        if (!*out) return missing("interface", id);
+        if (!*out) return E_NOINTERFACE;
         AddRef();
         return S_OK;
     }

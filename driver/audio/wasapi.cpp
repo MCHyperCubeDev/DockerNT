@@ -589,7 +589,7 @@ HRESULT Client::GetService(REFIID id, void** out) {
     if (IsEqualIID(id, __uuidof(IAudioStreamVolume))) return hand_out(new StreamVolume(this), id, out);
     if (IsEqualIID(id, __uuidof(IAudioSessionControl)) || IsEqualIID(id, __uuidof(ISimpleAudioVolume)) || IsEqualIID(id, __uuidof(IChannelAudioVolume)))
         return hand_out(new SessionObject(session), id, out);
-    return missing("service of a client", id);
+    return E_NOINTERFACE;
 }
 
 namespace {
@@ -615,52 +615,52 @@ struct EndpointVolume final : Object<IAudioEndpointVolumeEx, IAudioMeterInformat
     }
     float get() { return scalar_of(master().gain); }
 
-    HRESULT STDMETHODCALLTYPE RegisterControlChangeNotify(IAudioEndpointVolumeCallback* p) override { called("EndpointVolume.RegisterControlChangeNotify"); return p ? S_OK : E_POINTER; }
-    HRESULT STDMETHODCALLTYPE UnregisterControlChangeNotify(IAudioEndpointVolumeCallback* p) override { called("EndpointVolume.UnregisterControlChangeNotify"); return p ? S_OK : E_POINTER; }
-    HRESULT STDMETHODCALLTYPE GetChannelCount(UINT* n) override { called("EndpointVolume.GetChannelCount"); return n ? *n = 2, S_OK : E_POINTER; }
-    HRESULT STDMETHODCALLTYPE SetMasterVolumeLevel(float db, LPCGUID) override { called("EndpointVolume.SetMasterVolumeLevel");
+    HRESULT STDMETHODCALLTYPE RegisterControlChangeNotify(IAudioEndpointVolumeCallback* p) override { return p ? S_OK : E_POINTER; }
+    HRESULT STDMETHODCALLTYPE UnregisterControlChangeNotify(IAudioEndpointVolumeCallback* p) override { return p ? S_OK : E_POINTER; }
+    HRESULT STDMETHODCALLTYPE GetChannelCount(UINT* n) override { return n ? *n = 2, S_OK : E_POINTER; }
+    HRESULT STDMETHODCALLTYPE SetMasterVolumeLevel(float db, LPCGUID) override {
         if (!(db >= kLeast && db <= 0)) return E_INVALIDARG;
         return set(db <= kLeast ? 0 : scalar_of(powf(10, db / 20)));
     }
-    HRESULT STDMETHODCALLTYPE SetMasterVolumeLevelScalar(float v, LPCGUID) override { called("EndpointVolume.SetMasterVolumeLevelScalar"); return set(v); }
-    HRESULT STDMETHODCALLTYPE GetMasterVolumeLevel(float* v) override { called("EndpointVolume.GetMasterVolumeLevel"); return v ? *v = level_of(master().gain), S_OK : E_POINTER; }
-    HRESULT STDMETHODCALLTYPE GetMasterVolumeLevelScalar(float* v) override { called("EndpointVolume.GetMasterVolumeLevelScalar"); return v ? *v = get(), S_OK : E_POINTER; }
-    HRESULT STDMETHODCALLTYPE SetChannelVolumeLevel(UINT c, float v, LPCGUID g) override { called("EndpointVolume.SetChannelVolumeLevel"); return c > 1 ? E_INVALIDARG : SetMasterVolumeLevel(v, g); }
-    HRESULT STDMETHODCALLTYPE SetChannelVolumeLevelScalar(UINT c, float v, LPCGUID) override { called("EndpointVolume.SetChannelVolumeLevelScalar"); return c > 1 ? E_INVALIDARG : set(v); }
-    HRESULT STDMETHODCALLTYPE GetChannelVolumeLevel(UINT c, float* v) override { called("EndpointVolume.GetChannelVolumeLevel"); return c > 1 ? E_INVALIDARG : GetMasterVolumeLevel(v); }
-    HRESULT STDMETHODCALLTYPE GetChannelVolumeLevelScalar(UINT c, float* v) override { called("EndpointVolume.GetChannelVolumeLevelScalar"); return c > 1 ? E_INVALIDARG : GetMasterVolumeLevelScalar(v); }
-    HRESULT STDMETHODCALLTYPE SetMute(WINBOOL m, LPCGUID) override { called("EndpointVolume.SetMute");
+    HRESULT STDMETHODCALLTYPE SetMasterVolumeLevelScalar(float v, LPCGUID) override { return set(v); }
+    HRESULT STDMETHODCALLTYPE GetMasterVolumeLevel(float* v) override { return v ? *v = level_of(master().gain), S_OK : E_POINTER; }
+    HRESULT STDMETHODCALLTYPE GetMasterVolumeLevelScalar(float* v) override { return v ? *v = get(), S_OK : E_POINTER; }
+    HRESULT STDMETHODCALLTYPE SetChannelVolumeLevel(UINT c, float v, LPCGUID g) override { return c > 1 ? E_INVALIDARG : SetMasterVolumeLevel(v, g); }
+    HRESULT STDMETHODCALLTYPE SetChannelVolumeLevelScalar(UINT c, float v, LPCGUID) override { return c > 1 ? E_INVALIDARG : set(v); }
+    HRESULT STDMETHODCALLTYPE GetChannelVolumeLevel(UINT c, float* v) override { return c > 1 ? E_INVALIDARG : GetMasterVolumeLevel(v); }
+    HRESULT STDMETHODCALLTYPE GetChannelVolumeLevelScalar(UINT c, float* v) override { return c > 1 ? E_INVALIDARG : GetMasterVolumeLevelScalar(v); }
+    HRESULT STDMETHODCALLTYPE SetMute(WINBOOL m, LPCGUID) override {
         if (!!master().mute == !!m) return S_FALSE;
         sound::Request r{2, m ? 1ull : 0ull, {}};
         master(&r);
         return S_OK;
     }
-    HRESULT STDMETHODCALLTYPE GetMute(WINBOOL* m) override { called("EndpointVolume.GetMute"); return m ? *m = master().mute != 0, S_OK : E_POINTER; }
-    HRESULT STDMETHODCALLTYPE GetVolumeStepInfo(UINT* step, UINT* count) override { called("EndpointVolume.GetVolumeStepInfo");
+    HRESULT STDMETHODCALLTYPE GetMute(WINBOOL* m) override { return m ? *m = master().mute != 0, S_OK : E_POINTER; }
+    HRESULT STDMETHODCALLTYPE GetVolumeStepInfo(UINT* step, UINT* count) override {
         if (step) *step = static_cast<UINT>(lroundf(get() * 50));
         if (count) *count = 51;
         return S_OK;
     }
-    HRESULT STDMETHODCALLTYPE VolumeStepUp(LPCGUID) override { called("EndpointVolume.VolumeStepUp"); return set(std::min(1.0f, get() + 0.02f)); }
-    HRESULT STDMETHODCALLTYPE VolumeStepDown(LPCGUID) override { called("EndpointVolume.VolumeStepDown"); return set(std::max(0.0f, get() - 0.02f)); }
-    HRESULT STDMETHODCALLTYPE QueryHardwareSupport(DWORD* m) override { called("EndpointVolume.QueryHardwareSupport"); return m ? *m = 0, S_OK : E_POINTER; }
-    HRESULT STDMETHODCALLTYPE GetVolumeRange(float* least, float* most, float* step) override { called("EndpointVolume.GetVolumeRange");
+    HRESULT STDMETHODCALLTYPE VolumeStepUp(LPCGUID) override { return set(std::min(1.0f, get() + 0.02f)); }
+    HRESULT STDMETHODCALLTYPE VolumeStepDown(LPCGUID) override { return set(std::max(0.0f, get() - 0.02f)); }
+    HRESULT STDMETHODCALLTYPE QueryHardwareSupport(DWORD* m) override { return m ? *m = 0, S_OK : E_POINTER; }
+    HRESULT STDMETHODCALLTYPE GetVolumeRange(float* least, float* most, float* step) override {
         if (!least || !most || !step) return E_POINTER;
         *least = kLeast, *most = 0, *step = 0.03125f;
         return S_OK;
     }
-    HRESULT STDMETHODCALLTYPE GetVolumeRangeChannel(UINT c, float* least, float* most, float* step) override { called("EndpointVolume.GetVolumeRangeChannel");
+    HRESULT STDMETHODCALLTYPE GetVolumeRangeChannel(UINT c, float* least, float* most, float* step) override {
         return c > 1 ? E_INVALIDARG : GetVolumeRange(least, most, step);
     }
 
-    HRESULT STDMETHODCALLTYPE GetPeakValue(float* v) override { called("EndpointVolume.GetPeakValue");
+    HRESULT STDMETHODCALLTYPE GetPeakValue(float* v) override {
         if (!v) return E_POINTER;
         sound::Master m = master();
         *v = std::max(m.peak[0], m.peak[1]);
         return S_OK;
     }
-    HRESULT STDMETHODCALLTYPE GetMeteringChannelCount(UINT* n) override { called("EndpointVolume.GetMeteringChannelCount"); return n ? *n = 2, S_OK : E_POINTER; }
-    HRESULT STDMETHODCALLTYPE GetChannelsPeakValues(UINT32 n, float* v) override { called("EndpointVolume.GetChannelsPeakValues");
+    HRESULT STDMETHODCALLTYPE GetMeteringChannelCount(UINT* n) override { return n ? *n = 2, S_OK : E_POINTER; }
+    HRESULT STDMETHODCALLTYPE GetChannelsPeakValues(UINT32 n, float* v) override {
         if (!v) return E_POINTER;
         sound::Master m = master();
         for (UINT32 c = 0; c < n; ++c) v[c] = c < 2 ? m.peak[c] : 0;
@@ -684,12 +684,12 @@ struct Properties final : Object<IPropertyStore> {
         n = sizeof all / sizeof all[0];
         return all;
     }
-    HRESULT STDMETHODCALLTYPE GetCount(DWORD* n) override { called("Properties.GetCount");
+    HRESULT STDMETHODCALLTYPE GetCount(DWORD* n) override {
         if (!n) return E_POINTER;
         keys(*n);
         return S_OK;
     }
-    HRESULT STDMETHODCALLTYPE GetAt(DWORD i, PROPERTYKEY* key) override { called("Properties.GetAt");
+    HRESULT STDMETHODCALLTYPE GetAt(DWORD i, PROPERTYKEY* key) override {
         if (!key) return E_POINTER;
         DWORD n;
         const PROPERTYKEY* all = keys(n);
@@ -697,7 +697,7 @@ struct Properties final : Object<IPropertyStore> {
         *key = all[i];
         return S_OK;
     }
-    HRESULT STDMETHODCALLTYPE GetValue(REFPROPERTYKEY key, PROPVARIANT* v) override { called("Properties.GetValue", key.fmtid.Data1), called("  pid", key.pid);
+    HRESULT STDMETHODCALLTYPE GetValue(REFPROPERTYKEY key, PROPVARIANT* v) override {
         if (!v) return E_POINTER;
         PropVariantInit(v);
         auto text = [&](const wchar_t* s) {
@@ -710,9 +710,9 @@ struct Properties final : Object<IPropertyStore> {
             return S_OK;
         };
         auto is = [&](const PROPERTYKEY& k) { return IsEqualGUID(k.fmtid, key.fmtid) && k.pid == key.pid; };
-        if (is(PKEY_Device_FriendlyName)) return text(recording ? L"Microphone (Android)" : L"Speakers (Android)");
+        if (is(PKEY_Device_FriendlyName)) return text(recording ? L"Microphone (" PNT_HOST L")" : L"Speakers (" PNT_HOST L")");
         if (is(PKEY_Device_DeviceDesc)) return text(recording ? L"Microphone" : L"Speakers");
-        if (is(PKEY_DeviceInterface_FriendlyName)) return text(L"Android");
+        if (is(PKEY_DeviceInterface_FriendlyName)) return text(PNT_HOST);
         if (is(kIconPath)) return text(recording ? L"%windir%\\system32\\mmres.dll,-3014" : L"%windir%\\system32\\mmres.dll,-3010");
         if (is(PKEY_AudioEndpoint_FormFactor)) return number(recording ? Microphone : Speakers);
         if (is(PKEY_AudioEndpoint_PhysicalSpeakers)) return number(SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT);
@@ -725,11 +725,10 @@ struct Properties final : Object<IPropertyStore> {
             v->blob.pBlobData = reinterpret_cast<BYTE*>(f);
             return S_OK;
         }
-        missing("property", key.fmtid);
         return S_OK;  // empty
     }
-    HRESULT STDMETHODCALLTYPE SetValue(REFPROPERTYKEY, REFPROPVARIANT) override { called("Properties.SetValue"); return E_ACCESSDENIED; }
-    HRESULT STDMETHODCALLTYPE Commit() override { called("Properties.Commit"); return S_OK; }
+    HRESULT STDMETHODCALLTYPE SetValue(REFPROPERTYKEY, REFPROPVARIANT) override { return E_ACCESSDENIED; }
+    HRESULT STDMETHODCALLTYPE Commit() override { return S_OK; }
     const bool recording;
 };
 
@@ -740,7 +739,7 @@ struct Device final : Object<IMMDevice, IMMEndpoint> {
         if (IsEqualIID(id, __uuidof(IMMEndpoint))) return static_cast<IMMEndpoint*>(this);
         return nullptr;
     }
-    HRESULT STDMETHODCALLTYPE Activate(REFIID id, DWORD, PROPVARIANT*, void** out) override { called("Device.Activate", id.Data1);
+    HRESULT STDMETHODCALLTYPE Activate(REFIID id, DWORD, PROPVARIANT*, void** out) override {
         if (!out) return E_POINTER;
         *out = nullptr;
         if (IsEqualIID(id, __uuidof(IAudioClient)) || IsEqualIID(id, __uuidof(IAudioClient2)) || IsEqualIID(id, __uuidof(IAudioClient3)))
@@ -748,22 +747,22 @@ struct Device final : Object<IMMDevice, IMMEndpoint> {
         if (IsEqualIID(id, __uuidof(IAudioEndpointVolume)) || IsEqualIID(id, __uuidof(IAudioEndpointVolumeEx)) || IsEqualIID(id, __uuidof(IAudioMeterInformation)))
             return hand_out(new EndpointVolume, id, out);
         if (IsEqualIID(id, __uuidof(IAudioSessionManager)) || IsEqualIID(id, __uuidof(IAudioSessionManager2))) return hand_out(new SessionManager, id, out);
-        return missing("interface of a device", id);
+        return E_NOINTERFACE;
     }
-    HRESULT STDMETHODCALLTYPE OpenPropertyStore(DWORD, IPropertyStore** out) override { called("Device.OpenPropertyStore"); return out ? *out = new Properties(recording), S_OK : E_POINTER; }
-    HRESULT STDMETHODCALLTYPE GetId(LPWSTR* id) override { called("Device.GetId");
+    HRESULT STDMETHODCALLTYPE OpenPropertyStore(DWORD, IPropertyStore** out) override { return out ? *out = new Properties(recording), S_OK : E_POINTER; }
+    HRESULT STDMETHODCALLTYPE GetId(LPWSTR* id) override {
         if (!id) return E_POINTER;
         return (*id = copy_string(recording ? kMicrophoneId : kSpeakerId)) ? S_OK : E_OUTOFMEMORY;
     }
-    HRESULT STDMETHODCALLTYPE GetState(DWORD* s) override { called("Device.GetState"); return s ? *s = DEVICE_STATE_ACTIVE, S_OK : E_POINTER; }
-    HRESULT STDMETHODCALLTYPE GetDataFlow(EDataFlow* f) override { called("Device.GetDataFlow"); return f ? *f = recording ? eCapture : eRender, S_OK : E_POINTER; }
+    HRESULT STDMETHODCALLTYPE GetState(DWORD* s) override { return s ? *s = DEVICE_STATE_ACTIVE, S_OK : E_POINTER; }
+    HRESULT STDMETHODCALLTYPE GetDataFlow(EDataFlow* f) override { return f ? *f = recording ? eCapture : eRender, S_OK : E_POINTER; }
     const bool recording;
 };
 
 struct Collection final : Object<IMMDeviceCollection> {
     void* find(REFIID id) override { return IsEqualIID(id, __uuidof(IMMDeviceCollection)) ? static_cast<IMMDeviceCollection*>(this) : nullptr; }
-    HRESULT STDMETHODCALLTYPE GetCount(UINT* n) override { called("Collection.GetCount"); return n ? *n = static_cast<UINT>(devices.size()), S_OK : E_POINTER; }
-    HRESULT STDMETHODCALLTYPE Item(UINT i, IMMDevice** out) override { called("Collection.Item");
+    HRESULT STDMETHODCALLTYPE GetCount(UINT* n) override { return n ? *n = static_cast<UINT>(devices.size()), S_OK : E_POINTER; }
+    HRESULT STDMETHODCALLTYPE Item(UINT i, IMMDevice** out) override {
         if (!out) return E_POINTER;
         *out = nullptr;
         if (i >= devices.size()) return E_INVALIDARG;
@@ -775,7 +774,7 @@ struct Collection final : Object<IMMDeviceCollection> {
 
 struct Enumerator final : Object<IMMDeviceEnumerator> {
     void* find(REFIID id) override { return IsEqualIID(id, __uuidof(IMMDeviceEnumerator)) ? static_cast<IMMDeviceEnumerator*>(this) : nullptr; }
-    HRESULT STDMETHODCALLTYPE EnumAudioEndpoints(EDataFlow flow, DWORD states, IMMDeviceCollection** out) override { called("Enumerator.EnumAudioEndpoints", flow << 28 | (states >> 4 & 0xF000000) | (states & 0xFFFFFF));
+    HRESULT STDMETHODCALLTYPE EnumAudioEndpoints(EDataFlow flow, DWORD states, IMMDeviceCollection** out) override {
         if (!out) return E_POINTER;
         *out = nullptr;
         // Windows' own panels ask with more than the documented states.
@@ -788,14 +787,14 @@ struct Enumerator final : Object<IMMDeviceEnumerator> {
         *out = c;
         return S_OK;
     }
-    HRESULT STDMETHODCALLTYPE GetDefaultAudioEndpoint(EDataFlow flow, ERole role, IMMDevice** out) override { called("Enumerator.GetDefaultAudioEndpoint");
+    HRESULT STDMETHODCALLTYPE GetDefaultAudioEndpoint(EDataFlow flow, ERole role, IMMDevice** out) override {
         if (!out) return E_POINTER;
         *out = nullptr;
         if ((flow != eRender && flow != eCapture) || role > eCommunications) return E_INVALIDARG;
         *out = new Device(flow == eCapture);
         return S_OK;
     }
-    HRESULT STDMETHODCALLTYPE GetDevice(LPCWSTR id, IMMDevice** out) override { called("Enumerator.GetDevice");
+    HRESULT STDMETHODCALLTYPE GetDevice(LPCWSTR id, IMMDevice** out) override {
         if (!id || !out) return E_POINTER;
         *out = nullptr;
         bool microphone = !lstrcmpiW(id, kMicrophoneId);
@@ -804,18 +803,18 @@ struct Enumerator final : Object<IMMDeviceEnumerator> {
         return S_OK;
     }
     // The devices never change; what Android plays on is Android's business.
-    HRESULT STDMETHODCALLTYPE RegisterEndpointNotificationCallback(IMMNotificationClient* c) override { called("Enumerator.RegisterEndpointNotificationCallback"); return c ? S_OK : E_POINTER; }
-    HRESULT STDMETHODCALLTYPE UnregisterEndpointNotificationCallback(IMMNotificationClient* c) override { called("Enumerator.UnregisterEndpointNotificationCallback"); return c ? S_OK : E_POINTER; }
+    HRESULT STDMETHODCALLTYPE RegisterEndpointNotificationCallback(IMMNotificationClient* c) override { return c ? S_OK : E_POINTER; }
+    HRESULT STDMETHODCALLTYPE UnregisterEndpointNotificationCallback(IMMNotificationClient* c) override { return c ? S_OK : E_POINTER; }
 };
 
 struct Factory final : Object<IClassFactory> {
     void* find(REFIID id) override { return IsEqualIID(id, IID_IClassFactory) ? static_cast<IClassFactory*>(this) : nullptr; }
-    HRESULT STDMETHODCALLTYPE CreateInstance(IUnknown* outer, REFIID id, void** out) override { called("Factory.CreateInstance");
+    HRESULT STDMETHODCALLTYPE CreateInstance(IUnknown* outer, REFIID id, void** out) override {
         if (!out) return E_POINTER;
         *out = nullptr;
         return outer ? CLASS_E_NOAGGREGATION : hand_out(new Enumerator, id, out);
     }
-    HRESULT STDMETHODCALLTYPE LockServer(WINBOOL lock) override { called("Factory.LockServer");
+    HRESULT STDMETHODCALLTYPE LockServer(WINBOOL lock) override {
         lock ? ++g_objects : --g_objects;
         return S_OK;
     }
@@ -875,6 +874,6 @@ extern "C" HRESULT WINAPI PntActivateAudioInterfaceAsync(LPCWSTR path, REFIID id
 extern "C" HRESULT WINAPI PntGetClassObject(REFCLSID cls, REFIID id, void** out) {
     if (!out) return E_POINTER;
     *out = nullptr;
-    return IsEqualCLSID(cls, __uuidof(MMDeviceEnumerator)) ? hand_out(new Factory, id, out) : missing("class", cls, CLASS_E_CLASSNOTAVAILABLE);
+    return IsEqualCLSID(cls, __uuidof(MMDeviceEnumerator)) ? hand_out(new Factory, id, out) : CLASS_E_CLASSNOTAVAILABLE;
 }
 extern "C" HRESULT WINAPI PntCanUnloadNow() { return g_objects ? S_FALSE : S_OK; }
