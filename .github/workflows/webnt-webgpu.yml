@@ -11,9 +11,12 @@ on:
       - 'driver/gpu/bytecode.hpp'
       - 'kernel/src/win32k/dxgk.cpp'
       - 'kernel/src/win32k/gpu.cpp'
-      - 'web/desktop/gpu*'
+      - 'kernel/src/win32k/dcomp.cpp'
+      - 'kernel/src/win32k/host.cpp'
+      - 'web/desktop/**'
       - 'tests/guest/src/gpu.cpp'
-      - 'tests/x64/webgpu*'
+      - 'tests/guest/src/layers.cpp'
+      - 'tests/x64/webgpu/**'
       - 'scripts/*webgpu*'
       - '.github/workflows/webnt-webgpu.yml'
   workflow_dispatch:
@@ -35,6 +38,8 @@ jobs:
           pip install --break-system-packages ziglang==0.17.0
           printf '#!/bin/sh\nexec python3 -m ziglang "$@"\n' | sudo tee /usr/local/bin/zig >/dev/null
           sudo chmod +x /usr/local/bin/zig
+          npm --prefix build/browser-tool install --no-save --ignore-scripts --no-audit --no-fund playwright@1.66.1
+          build/browser-tool/node_modules/.bin/playwright install --with-deps chromium
           sudo sysctl kernel.yama.ptrace_scope=0  # Windows' processes read each other's memory
       - uses: actions/cache@v4  # what the compilers made of our own sources
         with:
@@ -58,6 +63,7 @@ jobs:
           ./scripts/build_shell.sh x86_64
           ./scripts/build_driver.sh
           ./scripts/test_webgpu_x64.sh --build
+          ./scripts/build_pages.sh
       - name: Get Windows from Microsoft
         run: |
           wait_for=$(cat /tmp/fetch.pid)
@@ -68,5 +74,5 @@ jobs:
         run: |
           ./scripts/install_x64.sh "$ESD" pnt
           rm "$ESD"
-      - name: The scenes, written down
-        run: ./scripts/test_webgpu_x64.sh --record pnt
+      - name: In the browser
+        run: timeout 600 ./scripts/test_webgpu_x64.sh --live pnt build/browser-tool

@@ -75,6 +75,7 @@ bool storable(const Format& f) { return f.storage && (f.shape != Shape::Bgra || 
 enum class To : u32 {
     Json = 1, Write, Group, Data, Begin, End, Pipeline, SetGroup, Vertex, Index, Viewport, Scissor, BlendConstant, StencilReference, Draw, DrawIndexed,
     DrawIndirect, BeginCompute, Dispatch, DispatchIndirect, CopyBuffer, CopyTexture, Upload, ReadTexture, ReadBuffer, Submit, BeginOcclusion, EndOcclusion, Drop,
+    Keep,
 };
 struct Out {
     std::string s;
@@ -196,6 +197,9 @@ void advance() {  // with g_mu
 
 void submit(u32 serial);
 void outside();
+
+u32 g_number = 0;  // of this program at the gateway, once the browser can keep what is presented
+bool keepable(u32 format) { return (format >= 27 && format <= 29) || format == 87 || format == 88 || (format >= 90 && format <= 93); }
 
 // What a program is to read has to have come before it is read here.
 void settle(const Place& p, u32 size) {
@@ -476,7 +480,7 @@ u32 g_blank = 0, g_blank_size = 0;  // to draw to when a program draws to nothin
 
 // Begins a pass, with the clears that wait for its targets.
 bool begin(const Attachments& a, u32 layer, u32 blank_side) {
-    std::vector<u32> w(3);
+    std::vector<u32> w(1);  // how many
     u32 width = ~0u, height = ~0u;
     auto bits = [](float f) {
         u32 u;
@@ -525,7 +529,7 @@ bool begin(const Attachments& a, u32 layer, u32 blank_side) {
             g_out.json("{\"k\":\"texture\",\"id\":" + n(g_blank) + ",\"d\":{\"size\":[" + n(side) + "," + n(side) + "],\"format\":\"r8unorm\",\"usage\":16}}");
             g_out.json("{\"k\":\"view\",\"id\":" + n(g_blank + 1) + ",\"of\":" + n(g_blank) + ",\"d\":{}}");
         }
-        w.resize(3);
+        w.resize(1);
         w.insert(w.end(), {g_blank + 1, ~0u, 1, 0, 0, 0, 0});
         w.insert(w.end(), 4, 0);
         width = height = g_blank_size, count = 1;
@@ -1481,7 +1485,18 @@ void run(const Command* c) {
     }
     case Op::Present: {
         auto& k = as<PresentCmd>(c);
-        if (Image* im = g_images.get(k.image); im && im->id) read_texture(*im, 0, k.layer, 0, 0, 0, k.width, k.height, 1, k.to, k.pitch, 0);
+        Image* im = g_images.get(k.image);
+        if (!im || !im->id) break;
+        flush_clears();
+        if (g_number && keepable(im->is.format) && im->is.samples <= 1 && k.pitch >= sizeof(KeptPicture)) {
+            static u32 serial = 0;
+            outside();
+            const KeptPicture kept{{KeptPicture::kMagic[0], KeptPicture::kMagic[1]}, g_number, k.image, ++serial, 0};
+            g_out.put(To::Keep, {im->id, k.layer, k.width, k.height, k.image, serial});
+            memcpy(at(k.to), &kept, sizeof kept);
+        } else {
+            read_texture(*im, 0, k.layer, 0, 0, 0, k.width, k.height, 1, k.to, k.pitch, 0);
+        }
         break;
     }
 
@@ -1812,6 +1827,7 @@ void told(const std::string& m) {
             std::string s = m.substr(i, e - i);
             size_t space = s.find(' ');
             if (space == std::string::npos) g_features.insert(s);
+            else if (s.starts_with("number ")) g_number = u32(atoi(s.c_str() + 7));
             else g_limits[s.substr(0, space)] = atof(s.c_str() + space + 1);
         }
         return;
@@ -1848,6 +1864,9 @@ void describe() {
         if (blendable(f)) r |= Blendable;
         if (storable(f)) r |= Storage;
         if (f.deep && f.aspect == 1 && i != 21 && i != 46) r |= Depth;
+        // Direct3D takes no GPU without these, but not every browser has them. A program that uses them there goes without.
+        if (f.tier1 && f.texture && !f.type) r |= Sampled | Filtered | Target | Blendable;
+        if (f.shape == Shape::Snorm && f.bits == 8) r |= Target | Blendable;
         if (f.vertex) r |= Vertex;
         g_header->formats[i] = r;
     }

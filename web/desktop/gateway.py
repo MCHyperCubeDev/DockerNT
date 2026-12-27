@@ -390,11 +390,13 @@ class Gateway:
         await web.send(f's {int(dpi) * 100 // 96 if dpi.isdigit() else 100}')
         gpus = Gpus(web.send)
         dirty = None            # what changed and has not been sent
+        layout = None           # where the browser's own pictures go: with the holes for them, or right before them
+        packing = False
         free = UNSEEN
         wake = asyncio.Event()
 
         async def from_session():
-            nonlocal dirty
+            nonlocal dirty, layout
             while (lines := await session.lines()) is not None:
                 for line in lines:
                     if line.startswith('f '):
@@ -404,7 +406,12 @@ class Gateway:
                         x, y, w, h = map(int, line.split()[1:5])
                         l, t, r, b = dirty or (x, y, x + w, y + h)
                         dirty = (min(l, x), min(t, y), max(r, x + w), max(b, y + h))
-                    elif line[:2] in ('q ', 'p ', 'w ', 'n ', 'x '):
+                    elif line.startswith('b '):
+                        if line.startswith('b 1') or dirty or packing or layout:
+                            layout = line
+                        else:
+                            await web.send(line)
+                    elif line[:2] in ('k ', 'q ', 'p ', 'w ', 'n ', 'x '):
                         await web.send(line)
                 wake.set()
 
@@ -421,7 +428,7 @@ class Gateway:
                     await session.send(text)
 
         async def pictures():
-            nonlocal dirty, free
+            nonlocal dirty, free, layout, packing
             while True:
                 await wake.wait()
                 wake.clear()
@@ -429,15 +436,27 @@ class Gateway:
                     continue
                 l, t, r, b = dirty
                 l, t, r, b = max(l, 0), max(t, 0), min(r, session.width), min(b, session.height)
-                dirty = None
+                dirty, mine, layout = None, layout, None
                 if l < r and t < b:
                     size = session.width, session.height
+                    packing = True
                     data = await session.picture(l, t, r - l, b - t)
+                    packing = False
                     if data and size == (session.width, session.height):
                         free -= 1
+                        if mine:
+                            await web.send(mine)
                         await web.send(data)
                     else:  # it has another size now, and all of it is to be drawn
                         dirty = (0, 0, session.width, session.height)
+                        layout = layout or mine
+                        wake.set()
+                        continue
+                else:
+                    layout = layout or mine
+                if layout and not dirty:
+                    line, layout = layout, None
+                    await web.send(line)
 
         tasks = [asyncio.ensure_future(f()) for f in (from_session, from_browser, pictures)]
         try:

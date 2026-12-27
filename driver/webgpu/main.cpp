@@ -6,7 +6,7 @@
 //   WEBNT_GPU     the name of the gateway's socket, through which the browser is reached
 //
 // For development, POCKETNT_GPU_RECORD=DIR writes down what programs ask for instead of drawing it, a file for each process,
-// and `pntgpu --replay FILE` draws that again, without Windows.
+// and `pntgpu --replay FILE [DIR]` draws that again, without Windows. What the program read of textures is put into DIR then.
 #include <fcntl.h>
 #include <linux/futex.h>
 #include <sys/mman.h>
@@ -178,7 +178,8 @@ void one(const Command* c) {
     }
 }
 
-int replay(const char* file) {
+int replay(const char* file, const char* folder) {
+    u32 pictures = 0;
     FILE* f = fopen(file, "rb");
     if (!f) return perror(file), 1;
     u32 head[4];
@@ -196,14 +197,24 @@ int replay(const char* file) {
         } else {
             auto* p = reinterpret_cast<const u8*>(data.data());
             u32 serial = 0;
+            std::vector<TransferCmd> read;
             for (u32 i = 0; i < head[3];) {
                 auto* c = reinterpret_cast<const Command*>(p + i);
                 if (c->op == Op::Flush) serial = static_cast<const FlushCmd*>(c)->serial;
+                if (c->op == Op::ImageReadback && folder) read.push_back(*static_cast<const TransferCmd*>(c));
                 run(c);
                 i += c->size;
             }
             // The program may have waited for this one, before it wrote what comes next.
             for (u32 seen; int((seen = g_header->completed) - serial) < 0;) syscall(SYS_futex, &g_header->completed, FUTEX_WAIT, seen, nullptr, nullptr, 0);
+            for (const TransferCmd& r : read) {
+                char name[32];
+                snprintf(name, sizeof name, "/%03u-%ux%u.raw", ++pictures, r.w, r.h);
+                FILE* out = fopen((std::string(folder) + name).c_str(), "wb");
+                if (!out) return perror(folder), 1;
+                for (u32 y = 0; y < r.h; ++y) fwrite(at(r.at) + size_t(y) * r.row_pitch, 1, std::min(r.row_pitch, r.w * 4), out);
+                fclose(out);
+            }
         }
     }
     fclose(f);
@@ -272,7 +283,7 @@ int main(int argc, char** argv) {
         start();
         std::thread(listen_thread).detach();
     }
-    if (g_replay) return replay(argv[2]);
+    if (g_replay) return replay(argv[2], argc > 3 ? argv[3] : nullptr);
     std::thread(socket_thread).detach();
     g_header->ready = 1;
     wake(&g_header->ready);

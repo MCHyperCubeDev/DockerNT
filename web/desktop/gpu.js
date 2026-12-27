@@ -24,10 +24,15 @@ class Gpu {
     this.last = Promise.resolve();
     this.failures = 0;
     this.encoder = this.pass = null;
+    this.kept = new Map();        // what was presented last of each image: its number, and {texture, of, serial}
+    this.serial = 0;              // of the last of those
+    this.surfaces = new Map();    // what the kernel puts together from them
+    this.shown = new Map();       // the page's canvases with a part of a surface
+    this.asked = [];              // of the page, until the pictures have come that it speaks of
     device.addEventListener('uncapturederror', e => { if (this.failures++ < 50) this.tell(e.error.message); });
   }
 
-  static async open(send) {
+  static async open(send, number) {
     const adapter = await navigator.gpu?.requestAdapter({powerPreference: 'high-performance'});
     if (!adapter) throw new Error('no WebGPU');
     const requiredLimits = {};
@@ -36,7 +41,7 @@ class Gpu {
     const gpu = new Gpu(device, send);
     const features = [...device.features];
     if (device.features.has('texture-formats-tier1') && await gpu.filters('r16unorm')) features.push('norm16-filterable');
-    send('webgpu\n' + features.join('\n') + '\n' + LIMITS.map(l => `${l} ${device.limits[l]}`).join('\n') + '\n');
+    send('webgpu\n' + features.join('\n') + `\nnumber ${number}\n` + LIMITS.map(l => `${l} ${device.limits[l]}`).join('\n') + '\n');
     return gpu;
   }
 
@@ -239,6 +244,7 @@ class Gpu {
     }
     if (this.encoder) this.device.queue.submit([this.encoder.finish()]);
     this.encoder = null;
+    this.look();
     for (const b of this.passing) b.destroy();
     this.passing = [];
     const all = this.reads.length ? Promise.all(this.reads.map(r => this.fetch(r))) : this.device.queue.onSubmittedWorkDone().then(() => []);
@@ -278,7 +284,7 @@ class Gpu {
   run(message) {
     const w = new Uint32Array(message), f = new Float32Array(message), s = new Int32Array(message), bytes = new Uint8Array(message);
     const get = id => this.made.get(id), text = new TextDecoder();
-    for (let at = 0; at < w.length; at += w[at + 1] >> 2) {
+    for (let at = 0; at < w.length; at += w[at + 1] >> 2) try {
       const i = at + 2, end = at + (w[at + 1] >> 2), p = this.pass;
       switch (w[at]) {
         case 1: this.make(JSON.parse(text.decode(bytes.subarray(i * 4 + 4, i * 4 + 4 + w[i])))); break;
@@ -359,28 +365,121 @@ class Gpu {
             const o = get(w[k]);
             if (o instanceof GPUTexture || o instanceof GPUBuffer) o.destroy();
             this.made.delete(w[k]);
+            for (const [picture, p] of this.kept) if (p.of === w[k]) setTimeout(() => {  // the page may still ask for it
+              p.texture.destroy();
+              if (this.kept.get(picture) === p) this.kept.delete(picture);
+            }, 5000);
           }
           break;
+        case 30: this.keep(w.subarray(i, end)); break;
       }
+    } catch (e) {  // the rest may still be good, and the program waits for the end
+      if (this.failures++ < 50) this.tell(`command ${w[at]}: ${e.message}`);
     }
   }
+
+  // ---- what is seen ----
+  // Presented pictures stay here. The page tells which of them, and what parts, went to which surface (DirectComposition's, or
+  // that of a window), and in which canvas a surface is to be seen.
+
+  keep([of, layer, width, height, picture, serial]) {
+    const from = this.made.get(of), format = from.format.replace('-srgb', '');
+    let p = this.kept.get(picture);
+    if (!p || p.of !== of) {
+      p = {of, texture: this.device.createTexture({size: [width, height], format, usage: GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST})};
+      this.kept.set(picture, p);
+    }
+    this.commands.copyTextureToTexture({texture: from, origin: [0, 0, layer]}, {texture: p.texture}, [width, height]);
+    this.serial = serial;
+  }
+
+  page(message) {
+    this.asked.push(message);
+    this.look();
+  }
+  look() {  // not while commands are being gathered: only between submissions
+    if (this.encoder) return;
+    const changed = new Set();
+    while (this.asked.length && !(this.asked[0].serial > this.serial)) {
+      const m = this.asked.shift();
+      if (m.kept) this.put(m), changed.add(m.surface);
+      else if (m.gone) this.surfaces.get(m.gone)?.texture.destroy(), this.surfaces.delete(m.gone);
+      else if (m.hide) this.shown.delete(m.hide);
+      else this.show(m), changed.add(m.surface);
+    }
+    if (changed.size) for (const s of this.shown.values()) if (changed.has(s.surface)) this.paint(s);
+    if (this.encoder) this.device.queue.submit([this.encoder.finish()]);
+    this.encoder = null;
+  }
+  put({surface, picture, width, height, parts}) {
+    const p = this.kept.get(picture)?.texture;
+    if (!p) return;
+    width = Math.min(width, p.width), height = Math.min(height, p.height);
+    let s = this.surfaces.get(surface);
+    if (!s || s.texture.width !== width || s.texture.height !== height || s.texture.format !== p.format) {
+      s?.texture.destroy();
+      s = {texture: this.device.createTexture({size: [width, height], format: p.format, usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING})};
+      this.surfaces.set(surface, s);
+      parts = [];
+    }
+    for (let [l, t, r, b] of parts.length ? parts : [[0, 0, width, height]]) {
+      l = Math.max(0, l), t = Math.max(0, t), r = Math.min(width, r), b = Math.min(height, b);
+      if (l < r && t < b) this.commands.copyTextureToTexture({texture: p, origin: [l, t]}, {texture: s.texture, origin: [l, t]}, [r - l, b - t]);
+    }
+  }
+  show({show, canvas, surface, x, y, width, height, opaque}) {
+    let s = this.shown.get(show);
+    if (canvas) this.shown.set(show, s = {canvas, context: canvas.getContext('webgpu')});
+    if (!s) return;
+    if (canvas || s.opaque !== opaque)
+      s.context.configure({device: this.device, format: navigator.gpu.getPreferredCanvasFormat(), alphaMode: opaque ? 'opaque' : 'premultiplied'});
+    if (s.canvas.width !== width || s.canvas.height !== height) s.canvas.width = width, s.canvas.height = height;
+    Object.assign(s, {surface, x, y, opaque});
+  }
+  paint({context, surface, x, y}) {
+    const s = this.surfaces.get(surface), d = this.device;
+    if (!s) return;
+    const format = navigator.gpu.getPreferredCanvasFormat();
+    const pipeline = this.helper('show', () => {
+      const module = this.shader(Gpu.whole + `@group(0) @binding(0) var t: texture_2d<f32>;
+@group(0) @binding(1) var<uniform> at: vec4<i32>;
+@fragment fn fragment(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    return textureLoad(t, vec2<i32>(p.xy) + at.xy, 0);
+}
+`);
+      return d.createRenderPipeline({layout: 'auto', vertex: {module}, fragment: {module, targets: [{format}]}});
+    });
+    const at = this.temporary(16, GPUBufferUsage.UNIFORM, true);
+    new Int32Array(at.getMappedRange()).set([x, y, 0, 0]);
+    at.unmap();
+    const pass = this.commands.beginRenderPass({colorAttachments: [{view: context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store'}]});
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, d.createBindGroup({layout: pipeline.getBindGroupLayout(0), entries: [{binding: 0, resource: s.texture.createView()}, {binding: 1, resource: {buffer: at}}]}));
+    pass.draw(3);
+    pass.end();
+  }
+
   short = [];  // numbers for this submission only
 }
 
-// The page starts one of these for each program that draws, with the address to get the lists from.
+// The page starts one of these for each program that draws, with the address to get the lists from. What it says after that is
+// what is to be seen of the program's pictures.
+const early = [];
 self.onmessage = async ({data: {address}}) => {
+  let gpu;
+  self.onmessage = ({data}) => gpu ? gpu.page(data) : early.push(data);
   const socket = new WebSocket(address);
   socket.binaryType = 'arraybuffer';
   const opened = new Promise((good, bad) => { socket.onopen = good; socket.onerror = socket.onclose = () => bad(new Error('no connection')); });
   const waiting = [];
-  let gpu;
   socket.onmessage = e => gpu ? gpu.run(e.data) : waiting.push(e.data);
   try {
     await opened;
     socket.onclose = () => self.close();
-    gpu = await Gpu.open(m => { if (socket.readyState === WebSocket.OPEN) socket.send(m); });
+    gpu = await Gpu.open(m => { if (socket.readyState === WebSocket.OPEN) socket.send(m); }, Number(address.match(/\d+$/)[0]));
     gpu.device.lost.then(() => socket.close());
     for (const m of waiting) gpu.run(m);
+    for (const m of early) gpu.page(m);
   } catch (e) {
     console.error('gpu.js', e);
     socket.close();

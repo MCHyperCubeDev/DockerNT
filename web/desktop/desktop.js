@@ -4,7 +4,7 @@
 const canvas = document.getElementById('screen');
 const keys = document.getElementById('keys');
 const say = document.getElementById('say');
-const paint = canvas.getContext('2d', {alpha: false});
+const paint = canvas.getContext('2d');
 const socket = new WebSocket(location.origin.replace(/^http/, 'ws') + '/session');
 socket.binaryType = 'arraybuffer';
 const send = line => { if (socket.readyState === WebSocket.OPEN) socket.send(line); };
@@ -26,7 +26,11 @@ async function draw(data) {
     const all = new Uint32Array(pixels.buffer);
     for (let i = 0; i < all.length; ++i) {
       const p = all[i];
-      all[i] = 0xff000000 | (p & 0xff) << 16 | p & 0xff00 | p >>> 16 & 0xff;
+      // The fourth byte is how much is seen of what is behind. The colours are multiplied already, which a canvas does itself.
+      const a = 255 - (p >>> 24);
+      if (a === 255) all[i] = 0xff000000 | (p & 0xff) << 16 | p & 0xff00 | p >>> 16 & 0xff;
+      else if (!a) all[i] = 0;
+      else all[i] = a << 24 | Math.min(255, (p & 0xff) * 255 / a) << 16 | Math.min(255, (p >>> 8 & 0xff) * 255 / a) << 8 | Math.min(255, (p >>> 16 & 0xff) * 255 / a);
     }
     return new ImageData(pixels, width);
   }));
@@ -42,6 +46,60 @@ async function draw(data) {
   parts.forEach((part, i) => paint.putImageData(part, x, y + i * rows));
   document.documentElement.dataset.pictures = Number(document.documentElement.dataset.pictures || 0) + 1;
   send('a');
+}
+
+// ---- what programs draw with this computer's GPU ----
+// Each has a worker (gpu.js), which draws into canvases behind the desktop's.
+
+const gpus = new Map();
+const layers = new Map();  // by name: {canvas, gpu}
+const behind = document.getElementById('behind');
+
+function kept([gpu, surface, picture, serial, width, height, ...parts]) {
+  gpus.get(gpu)?.postMessage(width ? {kept: true, surface, picture, serial, width, height, parts: parts.flatMap((_, i) => i % 4 ? [] : [parts.slice(i, i + 4)])} : {gone: surface});
+}
+
+// All that is to be seen now, from the back to the front.
+function arrange(numbers) {
+  const there = new Set(), count = {};
+  for (let i = 0; i + 16 <= numbers.length; i += 16) {
+    const [gpu, surface, opaque, opacity, sx, sy, sw, sh, dx, dy, dw, dh, l, t, r, b] = numbers.slice(i, i + 16);
+    const worker = gpus.get(gpu);
+    if (!worker || !(sw > 0 && sh > 0 && dw > 0 && dh > 0)) continue;
+    const part = `${gpu} ${surface}`, name = `${part} ${count[part] = (count[part] ?? 0) + 1}`;
+    const x = Math.floor(sx), y = Math.floor(sy), width = Math.ceil(sx + sw) - x, height = Math.ceil(sy + sh) - y;
+    let layer = layers.get(name);
+    const message = {show: name, surface, x, y, width, height, opaque: opaque === 1}, state = JSON.stringify(message);
+    if (!layer) {
+      layers.set(name, layer = {canvas: document.createElement('canvas'), gpu});
+      message.canvas = layer.canvas.transferControlToOffscreen();
+      behind.append(layer.canvas);
+    }
+    if (layer.state !== state) worker.postMessage(message, message.canvas ? [message.canvas] : []);
+    layer.state = state;
+    // The canvas has a pixel for each of the surface's; from there to the page.
+    const kx = dw / sw, ky = dh / sh, left = dx + (x - sx) * kx, top = dy + (y - sy) * ky, style = layer.canvas.style;
+    style.zIndex = there.size;
+    style.opacity = opacity / 256;
+    style.width = width * kx / scale + 'px';
+    style.height = height * ky / scale + 'px';
+    style.left = left / scale + 'px';
+    style.top = top / scale + 'px';
+    style.clipPath = `inset(${(t - top) / scale}px ${(left + width * kx - r) / scale}px ${(top + height * ky - b) / scale}px ${(l - left) / scale}px)`;
+    there.add(name);
+  }
+  for (const [name, layer] of layers) if (!there.has(name)) drop(name, layer);
+}
+function drop(name, layer) {
+  gpus.get(layer.gpu)?.postMessage({hide: name});
+  layer.canvas.remove();
+  layers.delete(name);
+}
+
+function program(number) {
+  const address = `${socket.url.replace(/session$/, 'gpu/')}${number}`, worker = new Worker('gpu.js', {name: `gpu ${number}`});
+  worker.postMessage({address});
+  gpus.set(Number(number), worker);
 }
 
 // The numbers of the system's pointers (IDC_*); 0 is none.
@@ -61,7 +119,13 @@ function told(line) {
     screen = rest.split(' ').map(Number);
     break;
   case 'g':
-    new Worker('gpu.js', {name: `gpu ${rest}`}).postMessage({address: `${socket.url.replace(/session$/, 'gpu/')}${rest}`});
+    program(rest);
+    break;
+  case 'k':
+    kept(rest.split(' ').map(Number));
+    break;
+  case 'b':
+    arrange(rest.split(' ').slice(1).map(Number));
     break;
   case 'q':
     canvas.style.cursor = kPointers[rest] ?? 'default';
