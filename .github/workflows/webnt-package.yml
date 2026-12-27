@@ -99,6 +99,20 @@ jobs:
           npm --prefix build/browser-tool install --no-save --ignore-scripts --no-audit --no-fund playwright@1.66.1
           build/browser-tool/node_modules/.bin/playwright install --with-deps chromium >/dev/null
           node tests/x64/desktop/windows.mjs http://127.0.0.1:8080/ out build/browser-tool
+      - name: After it was cut off while it wrote its caches
+        if: matrix.how == 'direct'
+        run: |
+          bash webnt/webnt.sh stop --direct
+          find ~/.local/share/webnt/rootfs -path '*/Caches/*' -type f -printf '%s %P\n' | sort | tee /tmp/caches.txt
+          grep -q '^16384 .*cversions' /tmp/caches.txt  # what the shell maps when it starts
+          find ~/.local/share/webnt/rootfs -path '*/Caches/cversions*' -type f -exec truncate -s 0 {} +
+          bash webnt/webnt.sh start --direct
+          mkdir out/again
+          at=~/.local/share/webnt
+          python3 $at/app/scripts/desktop_picture.py webnt out/again/desktop.png --wait 90
+          python3 $at/app/scripts/desktop_picture.py webnt out/again/explorer.png --run 'explorer.exe C:\Windows' --wait 60
+          cp $at/out/desktop.log out/again/
+          grep -B3 -A3 'access violation' out/again/desktop.log || true
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: "webnt-${{ matrix.how }}-linux-logs", path: out/, if-no-files-found: warn, retention-days: 7}

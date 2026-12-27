@@ -8,13 +8,16 @@ WEBNT_PASSWORD or made up and printed; and without a certificate it only listens
 or give --cert and --key. Needs nothing but Python.
 
 What goes over the WebSocket. To the browser, text: the session's own lines (kernel/src/win32k/host.cpp), of which it
-uses q, p, w, n and x, and "f <width> <height>" for the size of the screen. To the browser, binary: x, y, width and
-height as 16-bit little-endian numbers, then the pixels (BGRX) deflated. From the browser: "a" for each picture it has
+uses q, p, w, n and x, "f <width> <height>" for the size of the screen, and "s <percent>" for how large Windows draws. To
+the browser, binary: what changed, always whole: x, y, width, height, the rows in a strip and the number of strips as 16-bit
+little-endian numbers, the length of each strip as 32-bit ones, then the strips, their pixels (BGRX) deflated. From the browser: "a" for each picture it has
 drawn, "z <width> <height>" for the size it wants, and input lines (kernel/src/win32k/input.cpp).
 """
 import argparse
 import asyncio
 import base64
+import contextlib
+import fcntl
 import hashlib
 import hmac
 import http
@@ -30,6 +33,7 @@ import sys
 import time
 import urllib.parse
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -39,9 +43,18 @@ PUBLIC = {'/text.js': ('text.js', SCRIPT)} | {
     f'/ui/{f.name}': (f'ui/{f.name}', SCRIPT if f.suffix == '.js' else 'text/css; charset=utf-8')
     for f in (HERE / 'ui').glob('*') if f.suffix in ('.js', '.css')}
 MOST = 1 << 20          # bytes in one message from the browser: the clipboard's text is the longest
+STRIPS = max(1, min(4, os.cpu_count() or 1))  # of a large picture, packed at the same time
 UNSEEN = 2              # pictures on the way that the browser has not drawn yet
 # What a browser may say to the session. Starting programs (r) is not among it: that is what the desktop is for.
 ALLOWED = re.compile(r'(?:k \d{1,3} [01]|c \d{1,7}|m -?\d{1,5} -?\d{1,5} [0-7]|[wh] -?\d{1,5}|z \d{1,4} \d{1,4}|f|[tp] [^\r\n\0]*)')
+
+
+PACKERS = ThreadPoolExecutor(STRIPS)
+
+
+def packed(pixels):
+    pack = zlib.compressobj(1)
+    return pack.compress(pixels) + pack.flush()
 
 
 class Session:
@@ -53,6 +66,7 @@ class Session:
         self.sock.setblocking(False)
         self.rest = b''
         self.memory = None
+        self.frame = -1
         self.width = self.height = self.stride = self.offset = 0
 
     async def send(self, line):
@@ -82,31 +96,54 @@ class Session:
                 if line.startswith('f '):
                     self.width, self.height, self.stride, self.offset = map(int, line.split()[1:5])
             for fd in fds:
-                if self.memory:
-                    self.memory.close()
+                self.forget()
                 self.memory = mmap.mmap(fd, os.fstat(fd).st_size, mmap.MAP_SHARED, mmap.PROT_READ)
-                os.close(fd)
+                self.frame = fd  # open, for its lock
             if out:
                 return out
 
-    def picture(self, x, y, w, h):
-        rows = memoryview(self.memory)
+    @contextlib.contextmanager
+    def still(self):
+        """While in it the host does not draw (kernel/src/win32k/host.cpp: Drawing). It waits, so only for as long as copying takes."""
+        fcntl.lockf(self.frame, fcntl.LOCK_SH, 1)
         try:
-            pack = zlib.compressobj(1)
-            parts = [struct.pack('<4H', x, y, w, h)]
-            for row in range(y, y + h):
-                at = self.offset + row * self.stride + x * 4
-                parts.append(pack.compress(rows[at:at + w * 4]))
-            parts.append(pack.flush())
-            return b''.join(parts)
+            yield
         finally:
-            rows.release()
+            fcntl.lockf(self.frame, fcntl.LOCK_UN, 1)
+
+    def copy(self, x, y, w, h):
+        """The pixels there, all of one moment; None if the frame has another size than we were told last."""
+        with self.still():
+            if struct.unpack_from('<2I', self.memory, 4) != (self.width, self.height):
+                return None
+            at = self.offset + y * self.stride + x * 4
+            if w * 4 == self.stride:
+                return self.memory[at:at + h * self.stride]
+            return b''.join([self.memory[row:row + w * 4] for row in range(at, at + h * self.stride, self.stride)])
+
+    async def picture(self, x, y, w, h):
+        loop = asyncio.get_running_loop()
+        try:
+            pixels = await loop.run_in_executor(None, self.copy, x, y, w, h)
+        except (ValueError, TypeError, OSError):  # another frame has come meanwhile
+            pixels = None
+        if pixels is None:
+            return None
+        rows = h if w * h < 1 << 16 else -(-h // STRIPS)
+        whole = memoryview(pixels)
+        strips = await asyncio.gather(*(loop.run_in_executor(PACKERS, packed, whole[at:at + rows * w * 4])
+                                        for at in range(0, len(pixels), rows * w * 4)))
+        return b''.join([struct.pack(f'<6H{len(strips)}I', x, y, w, h, rows, len(strips), *map(len, strips)), *strips])
+
+    def forget(self):
+        if self.memory:
+            self.memory.close()
+            os.close(self.frame)
+            self.memory = None
 
     def close(self):
         self.sock.close()
-        if self.memory:
-            self.memory.close()
-            self.memory = None
+        self.forget()
 
 
 class WebSocket:
@@ -300,8 +337,13 @@ class Gateway:
                 l, t, r, b = max(l, 0), max(t, 0), min(r, session.width), min(b, session.height)
                 dirty = None
                 if l < r and t < b:
-                    free -= 1
-                    await web.send(session.picture(l, t, r - l, b - t))
+                    size = session.width, session.height
+                    data = await session.picture(l, t, r - l, b - t)
+                    if data and size == (session.width, session.height):
+                        free -= 1
+                        await web.send(data)
+                    else:  # it has another size now, and all of it is to be drawn
+                        dirty = (0, 0, session.width, session.height)
 
         tasks = [asyncio.ensure_future(f()) for f in (from_session, from_browser, pictures)]
         try:

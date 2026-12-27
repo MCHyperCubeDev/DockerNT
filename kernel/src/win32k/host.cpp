@@ -85,6 +85,23 @@ struct Target {
 } g_to;
 u32* frame_pixels() { return g_to.pixels; }
 
+// While this exists the screen's frame is being drawn. A display that locks the frame's first byte too, shared, to copy the
+// picture never has half of one. One that does not let go of it is not waited for: the desktop goes on.
+struct Drawing {
+    Drawing() {
+        for (int tries = 0; !lock(F_WRLCK) && tries < 100; ++tries) ::usleep(500);
+    }
+    ~Drawing() { lock(F_UNLCK); }
+    Drawing(const Drawing&) = delete;
+    static bool lock(short type) {
+        flock l{};
+        l.l_type = type;
+        l.l_whence = SEEK_SET;
+        l.l_len = 1;
+        return ::fcntl(kFrameFd, F_SETLK, &l) == 0;
+    }
+};
+
 // Whether the Windows side has set the desktop up.
 bool ready() { return session_has(SLOT_SHARED) && session_has(SLOT_WINDOWS) && session_has(SLOT_QUEUES); }
 
@@ -107,7 +124,7 @@ std::string numbers(char what, std::initializer_list<i32> v) {
 //   x <hwnd>                        asks a window to close
 // It is told, by lines too:
 //   f <width> <height> <bytes a row> <offset>   the picture, with its shared memory
-//   d <x> <y> <width> <height>                  a part of it changed
+//   d <x> <y> <width> <height>                  a part of it changed (Drawing has how to copy it whole)
 //   i <x> <y> <w> <h> <x> <y> <w> <h>           the caret, and the window it is in
 //   g <1|2> <x> <y>             what a finger that moves does there: 1 scroll, 2 drag
 //   q <shape>                   the pointer (IDC_*), 0 for none
@@ -739,6 +756,10 @@ i64 now_us() {
             }
             g_to = {reinterpret_cast<u32*>(g_frame + kFrameHeader), g_w, g_h, 0};
             if (!dirty.empty()) {
+                Drawing now;
+                h->width = static_cast<u32>(g_w);
+                h->height = static_cast<u32>(g_h);
+                h->stride = static_cast<u32>(g_w * 4);
                 if (drawn) drawn->before(g_to.pixels, g_w, g_h, 0, dirty);
                 compose(dirty);
                 if (drawn && drawn->after(g_to.pixels, g_w)) ev->notify_all();  // to be told of
@@ -747,9 +768,6 @@ i64 now_us() {
         for (auto& c : all)
             for (auto& l : own[c.get()]) say(*c, l);
         if (!dirty.empty()) {
-            h->width = static_cast<u32>(g_w);
-            h->height = static_cast<u32>(g_h);
-            h->stride = static_cast<u32>(g_w * 4);
             h->frames.fetch_add(1, std::memory_order_release);
             say(numbers('d', {dirty.left, dirty.top, dirty.width(), dirty.height()}));
             unwritten = true;

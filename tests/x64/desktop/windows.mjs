@@ -67,6 +67,63 @@ try {
   await picture(page, 'start');
   if (await pinned() < 100) throw new Error('the Start menu has no programs');
   console.log(`ok      programs in the Start menu, after ${Math.round((Date.now() - began) / 1000)} s`);
+
+  // A window that is dragged stays in one piece: Notepad's white is as far left in every row, whenever one looks.
+  await page.keyboard.press('Escape');
+  await page.mouse.click(1919, 1070);  // shows the desktop
+  await page.waitForTimeout(2000);
+  await page.keyboard.press('Meta');
+  await page.waitForTimeout(1500);
+  await page.keyboard.type('notepad', {delay: 100});
+  await page.waitForTimeout(1500);
+  await page.keyboard.press('Enter');
+  const edges = () => page.evaluate(() => {
+    const c = document.getElementById('screen'), scale = c.width / c.getBoundingClientRect().width;
+    const d = new Uint32Array(c.getContext('2d').getImageData(0, 0, c.width, c.height).data.buffer), found = [];
+    for (let y = 0; y < c.height; y += 8) {
+      for (let x = 0, white = 0; x < c.width; ++x) {
+        white = d[y * c.width + x] === 0xffffffff ? white + 1 : 0;
+        if (white === 300) { found.push([Math.round((x - 299) / scale), Math.round(y / scale)]); break; }
+      }
+    }
+    return found;
+  });
+  // The rows of text have less white: what counts is where most rows begin, and how many begin elsewhere.
+  const astray = found => {
+    const many = new Map();
+    for (const [x] of found) many.set(x, (many.get(x) ?? 0) + 1);
+    return found.length - Math.max(0, ...many.values());
+  };
+  let window = [];
+  for (let i = 0; i < 40 && (window = await edges()).length < 20; ++i) await page.waitForTimeout(500);
+  await page.waitForTimeout(2000);
+  window = await edges();
+  await picture(page, 'notepad');
+  if (window.length < 20) throw new Error('Notepad has not come');
+  const usual = astray(window);
+  let x = window[Math.floor(window.length / 2)][0] + 250;
+  let y = Math.max(8, window[0][1] - 36);  // its caption, above the menu
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  let worst = 0, places = new Set(), looks = 0;
+  for (let i = 0; i < 150; ++i) {
+    x += i % 60 < 30 ? 12 : -12;
+    y += i % 40 < 20 ? 6 : -6;
+    await page.mouse.move(x, y);
+    if (i % 3) continue;
+    const now = await edges();
+    ++looks;
+    places.add(now[Math.floor(now.length / 2)]?.[0]);
+    if (astray(now) > worst) {
+      worst = astray(now);
+      if (worst > usual + 2) await picture(page, 'torn');
+    }
+  }
+  await picture(page, 'dragged');
+  await page.mouse.up();
+  console.log(`dragged: ${places.size} places in ${looks} looks, at most ${worst} rows astray, ${usual} at rest`);
+  if (places.size < 5) throw new Error('the window has not moved');
+  if (worst > usual + 2) throw new Error('a window that was dragged was shown in pieces');
   console.log('PASS: something drew a desktop, and the browser shows it. Look at the pictures.');
 } finally {
   await browser.close();

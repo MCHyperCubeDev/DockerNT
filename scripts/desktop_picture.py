@@ -101,8 +101,9 @@ async def main():
     following.cancel()
     if not session.memory:
         raise SystemExit('the session shows nothing')
-    n = colours(session)
-    args.file.write_bytes(png(session.width, session.height, rows_of(session)))
+    with session.still():
+        n, rows = colours(session), list(rows_of(session))
+    args.file.write_bytes(png(session.width, session.height, rows))
     print(f'{args.file}: {session.width}x{session.height}, {n} colours in one line' + (', and the session has ended' if ended else ''))
     for path, title in windows.values():
         print(f'    {title}  ({path})')

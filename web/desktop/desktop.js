@@ -16,16 +16,30 @@ async function inflate(bytes) {
   return new Uint8ClampedArray(await new Response(stream).arrayBuffer());
 }
 
+let screen = null;  // the size it is to have when the first picture of that size is there: until then the old one stays
+
 async function draw(data) {
-  const [x, y, width, height] = new Uint16Array(data, 0, 4);
-  const pixels = await inflate(new Uint8Array(data, 8));
-  for (let i = 0; i < pixels.length; i += 4) {
-    const blue = pixels[i];
-    pixels[i] = pixels[i + 2];
-    pixels[i + 2] = blue;
-    pixels[i + 3] = 255;
+  const [x, y, width, height, rows, strips] = new Uint16Array(data, 0, 6);
+  let at = 12 + strips * 4;
+  const parts = await Promise.all([...new Uint32Array(data, 12, strips)].map(async length => {
+    const pixels = await inflate(new Uint8Array(data, (at += length) - length, length));
+    const all = new Uint32Array(pixels.buffer);
+    for (let i = 0; i < all.length; ++i) {
+      const p = all[i];
+      all[i] = 0xff000000 | (p & 0xff) << 16 | p & 0xff00 | p >>> 16 & 0xff;
+    }
+    return new ImageData(pixels, width);
+  }));
+  // All at once from here on, so that the browser never shows a part of it.
+  if (screen) {
+    canvas.width = screen[0];
+    canvas.height = screen[1];
+    canvas.style.width = screen[0] / scale + 'px';
+    canvas.style.height = screen[1] / scale + 'px';
+    say.textContent = '';
+    screen = null;
   }
-  paint.putImageData(new ImageData(pixels, width, height), x, y);
+  parts.forEach((part, i) => paint.putImageData(part, x, y + i * rows));
   document.documentElement.dataset.pictures = Number(document.documentElement.dataset.pictures || 0) + 1;
   send('a');
 }
@@ -43,15 +57,9 @@ function told(line) {
     scale = Number(rest) / 100;
     size();
     break;
-  case 'f': {
-    const [width, height] = rest.split(' ').map(Number);
-    canvas.width = width;
-    canvas.height = height;
-    canvas.style.width = width / scale + 'px';
-    canvas.style.height = height / scale + 'px';
-    say.textContent = '';
+  case 'f':
+    screen = rest.split(' ').map(Number);
     break;
-  }
   case 'q':
     canvas.style.cursor = kPointers[rest] ?? 'default';
     break;

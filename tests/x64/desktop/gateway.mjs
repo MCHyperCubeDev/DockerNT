@@ -56,6 +56,23 @@ try {
   await page.keyboard.insertText('记事本');
   await until('text of an input method', () => told.includes('t 记事本\n'));
 
+  const mixed = page.evaluate(async () => {
+    const canvas = document.getElementById('screen'), paint = canvas.getContext('2d');
+    const seen = new Set();
+    let mixed = 0;
+    for (const end = performance.now() + 2500; performance.now() < end; await new Promise(requestAnimationFrame)) {
+      const colours = new Set([5, 125, 245, 365, 475].map(y => String(paint.getImageData(300, y, 1, 1).data)));
+      if (colours.size > 1) ++mixed;
+      for (const c of colours) seen.add(c);
+    }
+    return [mixed, seen.size];
+  });
+  await page.keyboard.press('F9');
+  const [torn, colours] = await mixed;
+  assert.ok(colours >= 3, `${colours} colours came`);
+  assert.equal(torn, 0, 'a picture was shown that was not whole');
+  console.log('ok      only whole pictures, while all of it changes all the time');
+
   const cookie = (await context.cookies())[0];
   assert.ok(cookie.httpOnly && cookie.sameSite === 'Strict');
   const headers = {cookie: `webnt=${cookie.value}`, 'sec-websocket-key': 'x', upgrade: 'websocket', connection: 'Upgrade', origin: 'http://elsewhere.example'};
