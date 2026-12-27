@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""What pntgpu does when the browser goes: the program goes on, and has lost its GPU once somebody looks again.
+
+    tests/x64/webgpu/away.py PNTGPU
+This is the kernel, the program and the gateway to it."""
+import ctypes
+import mmap
+import os
+import socket
+import struct
+import subprocess
+import sys
+import time
+
+LIBC = ctypes.CDLL(None)
+AT = {name: i * 4 for i, name in enumerate(('head', 'tail', 'completed', 'sleeping', 'waiting', 'lost', 'ready'))}  # Header, driver/common/protocol.hpp
+HEADER, RING = 4096, 16 << 20
+
+
+def until(what, seconds=5):
+    end = time.monotonic() + seconds
+    while not (is_so := what()) and time.monotonic() < end:
+        time.sleep(0.01)
+    return is_so
+
+
+def listener(name):
+    s = socket.socket(socket.AF_UNIX)
+    s.bind('\0' + name)
+    s.listen()
+    s.settimeout(5)
+    return s
+
+
+def run(program, viewer):
+    name = f'away{os.getpid()}{viewer}'
+    gateway = listener(name)
+    memory = os.memfd_create('ring')
+    os.ftruncate(memory, HEADER + RING)
+    kernel, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    gpu = subprocess.Popen([program], stdin=theirs, stdout=memory, env={'WEBNT_GPU': name})
+    theirs.close()
+    shared = mmap.mmap(memory, HEADER + RING)
+    address = ctypes.addressof(ctypes.c_char.from_buffer(shared))
+
+    def get(what):
+        return struct.unpack_from('<I', shared, AT[what])[0]
+    browser, _ = gateway.accept()
+    assert browser.recv(100).startswith(b'gpu')
+    hello = b'webgpu\nnumber 1'
+    browser.sendall(bytes([0x82, len(hello)]) + hello)
+    assert until(lambda: get('ready')) and not get('lost'), 'it did not start'
+    at = 0
+
+    def flush(serial):
+        nonlocal at
+        struct.pack_into('<4I', shared, HEADER + at, 1, 16, serial, 0)
+        at += 16
+        struct.pack_into('<I', shared, AT['head'], at)
+        struct.pack_into('<I', shared, AT['sleeping'], 0)
+        LIBC.syscall(202, ctypes.c_void_p(address + AT['sleeping']), 1, 1, None, None, 0)  # FUTEX_WAKE
+    flush(1)
+    browser.close()
+    gateway.close()
+    for serial in range(2, 40):
+        flush(serial)
+        assert until(lambda: get('completed') == serial), f'submission {serial} is not done while nobody looks: {get("completed")}'
+    time.sleep(0.5)
+    assert not get('lost') and gpu.poll() is None, 'the program lost its GPU while nobody looked'
+    again = listener(name + viewer)
+    said = b''
+    while said != b'lost\n':  # it looks first whether somebody is there
+        said = again.accept()[0].recv(100)
+    assert get('lost') == 1 and until(lambda: gpu.poll() is not None), 'it goes on'
+    print(f'ok      the browser has gone, and one {"without WebGPU" if viewer else "with WebGPU"} comes')
+
+
+for which in ('', '-none'):
+    run(sys.argv[1], which)

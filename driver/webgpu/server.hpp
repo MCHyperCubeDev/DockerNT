@@ -38,6 +38,9 @@ bool open(const char* name);  // the gateway's socket (web/desktop/gateway.py); 
 size_t send(const std::string& message);  // how many bytes that took
 void pack_from_now_on();
 bool receive(std::string& message);  // the next one; false when the browser has gone
+// The gateway has a socket for as long as somebody looks at the desktop: a connection to it, or -1.
+int next_viewer();
+void say_lost(int viewer);  // closes that: the windows are drawn again, by which their programs find out
 
 }  // namespace link
 
@@ -47,5 +50,6 @@ void describe();               // once the browser has said what its GPU can do:
 void start();                  // the same, and makes ready to draw
 void run(const Command* c);
 void told(const std::string&);  // on the thread that listens to the browser
+void away();                   // likewise: nobody looks any more. The program goes on, unless it wants to know what was drawn
 
 }  // namespace web

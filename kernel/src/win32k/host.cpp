@@ -1020,6 +1020,12 @@ void take_line(const std::string& line, Client* from = nullptr) {
         if (Window* w = window(std::strtoull(line.c_str() + 1, nullptr, 10))) post_message(w, 0x112 /*WM_SYSCOMMAND*/, 0xF060 /*SC_CLOSE*/, 0);
         return;
     }
+    if (from && line[0] == 'G') {  // a program's GPU has gone: it finds out when it draws
+        UserGuard g;
+        for (Window* w = desktop()->first_child(); w; w = w->next())
+            if (w->visible() && w->overlays) invalidate(w, nullptr, true, true);
+        return;
+    }
     // The input goes where the user is.
     if (from && std::strchr("fkctmwh", line[0])) {
         UserGuard g;

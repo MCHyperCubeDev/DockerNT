@@ -225,6 +225,12 @@ int replay(const char* file, const char* folder) {
 void listen_thread() {
     std::string m;
     while (link::receive(m)) told(m);
+    // What the program has on the GPU is gone. It is told when somebody looks again: it asks for a GPU at once then, and gets
+    // the processor when there is none.
+    away();
+    int viewer;
+    while ((viewer = link::next_viewer()) < 0) usleep(200000);
+    close(viewer);
     die("the browser has gone");
 }
 
@@ -240,11 +246,13 @@ void done(u32 serial) {
 void die(const char* why) {
     log("[gpu] %s", why);
     if (g_header) {
+        const bool ran = g_header->ready;
         g_header->lost = 1;
         g_header->ready = 1;
         wake(&g_header->ready);
         g_header->completed = g_header->completed + 1;  // whoever waits looks again
         wake(&g_header->completed);
+        if (const int viewer = ran ? link::next_viewer() : -1; viewer >= 0) link::say_lost(viewer);
     }
     _exit(1);
 }

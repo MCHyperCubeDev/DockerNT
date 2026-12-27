@@ -279,18 +279,20 @@ class WebSocket:
 
 class Gpus:
     """What the programs of a session draw with: the browser that looks at it."""
+    count = 0                  # of all browsers: the desktop may still show pictures of programs that had the last one
 
-    def __init__(self, tell):
+    def __init__(self, tell, lost):
         self.tell = tell       # a line to the browser
-        self.count = 0
+        self.lost = lost       # called when a program has lost what it had in the browser before
         self.waiting = {}      # by number: the program's reader and writer, until the browser has come for them
         self.open = set()      # everybody's writers
         self.server = None
         self.packs = set()     # the numbers of those that can pack what they send (RFC 7692)
 
-    async def start(self, name):
+    async def start(self, name, able):
+        """Without a GPU (not able) there is another socket: only for programs that had one, to know that somebody is here again."""
         with contextlib.suppress(OSError):
-            self.server = await asyncio.start_unix_server(self.program, '\0' + name + '.gpu', limit=PIECE)
+            self.server = await asyncio.start_unix_server(self.program, '\0' + name + ('.gpu' if able else '.gpu-none'), limit=PIECE)
 
     async def program(self, reader, writer):
         uid = struct.unpack('3i', writer.get_extra_info('socket').getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1]
@@ -299,9 +301,14 @@ class Gpus:
         number = None
         try:
             # The kernel connects too, and leaves at once: it only looks whether anybody is here.
-            if uid != os.getuid() or (hello := await asyncio.wait_for(reader.readline(), 5)) not in (b'gpu\n', b'gpu deflate\n'):
+            if uid != os.getuid():
                 return
-            number = self.count = self.count + 1
+            hello = await asyncio.wait_for(reader.readline(), 5)
+            if hello == b'lost\n':
+                return await self.lost()
+            if hello not in (b'gpu\n', b'gpu deflate\n'):
+                return
+            number = Gpus.count = Gpus.count + 1
             self.waiting[number] = reader, writer, taken
             if b'deflate' in hello:
                 self.packs.add(number)
@@ -487,7 +494,7 @@ class Gateway:
         # How large Windows draws, in percent: the page shows as many of its pixels in one of the browser's.
         dpi = os.environ.get('POCKETNT_DPI', '')
         await web.send(f's {int(dpi) * 100 // 96 if dpi.isdigit() else 100}')
-        gpus = Gpus(web.send)
+        gpus = Gpus(web.send, lambda: session.send('G'))
         dirty = None            # what changed and has not been sent
         layout = None           # where the browser's own pictures go: with the holes for them, or right before them
         packing = False
@@ -521,9 +528,9 @@ class Gateway:
                 if text == 'a':
                     way.drawn()
                     wake.set()
-                elif text == 'g' and not gpus.server and os.environ.get('WEBNT_GPU') != '0':
+                elif text in ('g', 'g 0') and not gpus.server:
                     self.gpus = gpus
-                    await gpus.start(self.name)
+                    await gpus.start(self.name, text == 'g' and os.environ.get('WEBNT_GPU') != '0')
                 elif text in ('s 0', 's 1'):
                     listens = text == 's 1'
                     if listens and not session.sound:

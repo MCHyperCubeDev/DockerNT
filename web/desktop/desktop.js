@@ -174,9 +174,8 @@ socket.onopen = listen;
 // Programs draw with this computer's GPU when it has one. A browser that only pretends to is slower than the server.
 socket.addEventListener('open', async () => {
   const wanted = new URLSearchParams(location.search).get('gpu');  // 0: never; any: also one that pretends
-  if (wanted === '0' || !navigator.gpu) return;
-  const adapter = await navigator.gpu.requestAdapter({powerPreference: 'high-performance'}).catch(() => null);
-  if (adapter && (wanted === 'any' || !adapter.info?.isFallbackAdapter)) send('g');
+  const adapter = wanted === '0' ? null : await navigator.gpu?.requestAdapter({powerPreference: 'high-performance'}).catch(() => null);
+  send(adapter && (wanted === 'any' || !adapter.info?.isFallbackAdapter) ? 'g' : 'g 0');
 });
 
 let resizing = 0;

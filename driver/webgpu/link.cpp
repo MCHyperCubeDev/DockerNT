@@ -22,6 +22,7 @@ namespace web::link {
 namespace {
 
 int g_socket = -1;
+std::string g_name;
 std::mutex g_mu;
 
 bool read_all(void* to, size_t n) {
@@ -51,7 +52,7 @@ void frame(u8 kind, const void* data, size_t n, bool packed = false) {
     while (v[0].iov_len + v[1].iov_len) {
         ssize_t k = sendmsg(g_socket, &m, MSG_NOSIGNAL);
         if (k < 0 && errno == EINTR) continue;
-        if (k < 0) die("the browser has gone");
+        if (k < 0) return;  // whoever listens to the browser finds out too, and says what is to be done
         for (auto& x : v) {
             size_t part = size_t(k) < x.iov_len ? size_t(k) : x.iov_len;
             x.iov_base = static_cast<char*>(x.iov_base) + part, x.iov_len -= part, k -= ssize_t(part);
@@ -104,14 +105,32 @@ const char kHello[] = "gpu\n";
 
 void pack_from_now_on() { g_pack = true; }
 
-bool open(const char* name) {
+static int reach(const std::string& name) {
     sockaddr_un a{};
     a.sun_family = AF_UNIX;
-    size_t n = strlen(name);
-    if (n >= sizeof a.sun_path) return false;
-    memcpy(a.sun_path + 1, name, n);
-    g_socket = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    if (g_socket < 0 || connect(g_socket, reinterpret_cast<sockaddr*>(&a), socklen_t(offsetof(sockaddr_un, sun_path) + 1 + n)) != 0) return false;
+    if (name.size() >= sizeof a.sun_path) return -1;
+    memcpy(a.sun_path + 1, name.data(), name.size());
+    const int s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (s < 0) return -1;
+    if (connect(s, reinterpret_cast<sockaddr*>(&a), socklen_t(offsetof(sockaddr_un, sun_path) + 1 + name.size())) == 0) return s;
+    close(s);
+    return -1;
+}
+
+int next_viewer() {
+    const int s = g_name.empty() ? -1 : reach(g_name);
+    return s >= 0 || g_name.empty() ? s : reach(g_name + "-none");
+}
+
+void say_lost(int viewer) {
+    (void)!::send(viewer, "lost\n", 5, MSG_NOSIGNAL);
+    close(viewer);
+}
+
+bool open(const char* name) {
+    g_socket = reach(name);
+    if (g_socket < 0) return false;
+    g_name = name;
     // The kernel only looks whether the socket is there: this is what tells the gateway that somebody wants the GPU.
     constexpr auto kLength = ssize_t(sizeof kHello - 1);
     return ::send(g_socket, kHello, size_t(kLength), MSG_NOSIGNAL) == kLength;

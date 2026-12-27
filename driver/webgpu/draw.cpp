@@ -186,6 +186,7 @@ std::map<u32, Read> g_reads;
 std::map<u32, Sent> g_sent;
 std::deque<Waiting> g_waiting;
 u32 g_acked = 0;
+bool g_away = false;  // nobody looks: submissions are done at once, and nothing comes back
 
 u32 g_submission = 1;  // the one that is being put together
 bool g_needs = false;  // something of it comes back
@@ -203,6 +204,7 @@ void advance() {  // with g_mu
 
 void submit(u32 serial);
 void outside();
+void all_done();
 
 // How far the program may be ahead of the browser. What waits is old when it is seen, but someone far away has to have more on the
 // way at once: as much more as is drawn in the shortest time that an answer took lately. All under g_mu.
@@ -254,7 +256,7 @@ void settle(const Place& p, u32 size) {
             submit(0);
             continue;
         }
-        g_cv.wait(lk, [&] { return int(g_acked - until) >= 0; });
+        g_cv.wait(lk, [&] { return int(g_acked - until) >= 0 || g_away; });
     }
 }
 
@@ -1345,8 +1347,9 @@ void submit(u32 serial) {
     ++g_submission;
     g_needs = false;
     std::unique_lock lk(g_mu);
+    if (g_away) return all_done();
     advance();
-    g_cv.wait(lk, [&] { return !g_ahead.too_far(); });
+    g_cv.wait(lk, [&] { return g_away || !g_ahead.too_far(); });
 }
 
 // ---- transfers ----
@@ -1858,8 +1861,7 @@ void take_read(const u8* p, size_t size, const Read& r) {
         }
 }
 
-void take_done(u32 submission) {
-    std::lock_guard lk(g_mu);
+void take_done(u32 submission) {  // with g_mu
     for (auto it = g_sent.begin(); it != g_sent.end() && it->first <= submission; it = g_sent.erase(it))
         for (auto& f : it->second.finished) {
             auto* out = reinterpret_cast<QueryResult*>(at(f.to));
@@ -1877,7 +1879,19 @@ void take_done(u32 submission) {
     g_cv.notify_all();
 }
 
+void all_done() {  // with g_mu, while nobody looks
+    if (!g_reads.empty()) die("the program reads what nobody has drawn");
+    if (!g_sent.empty()) take_done(g_sent.rbegin()->first);
+}
+
 }  // namespace
+
+void away() {
+    std::lock_guard lk(g_mu);
+    g_away = true;
+    all_done();
+    g_cv.notify_all();
+}
 
 void told(const std::string& m) {
     if (m.starts_with("webgpu\n")) {
@@ -1898,7 +1912,11 @@ void told(const std::string& m) {
     auto* p = reinterpret_cast<const u8*>(m.data()) + 8;
     const size_t size = m.size() - 8;
     switch (head[0]) {
-    case 1: take_done(head[1]); break;
+    case 1: {
+        std::lock_guard lk(g_mu);
+        take_done(head[1]);
+        break;
+    }
     case 2: {
         std::lock_guard lk(g_mu);
         if (auto it = g_reads.find(head[1]); it != g_reads.end()) take_read(p, size, it->second);
