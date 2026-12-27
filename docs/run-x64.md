@@ -18,12 +18,19 @@ All of them need a license for Windows 11.
 | Windows | [Docker Desktop](https://www.docker.com/products/docker-desktop/), then `webnt.cmd` | WSL 2 with Ubuntu 24.04 (`wsl --install -d Ubuntu-24.04`), then `webnt.cmd -Direct` |
 | Linux or WSL | `./webnt.sh` | `./webnt.sh --direct` |
 
-Without an option they take Docker where it is there. On Windows they ask for the source. Running directly needs Python 3; the
+Without an option they take Docker where it is there. The first time, their page asks where Windows
+comes from. Running directly needs Python 3; the
 kernel is built for Ubuntu 24.04, and looks up names on the network with that system's C library.
 
-They then show the address and the password of the desktop. `stop`, `reinstall` and `uninstall` are the other commands;
+They show the address and the password of the page. `stop`, `reinstall` and `uninstall` are the other commands;
 `--source`, `--port` and `--language` (`-Source`, `-Port`) the options. On a server the port is not open to others: reach it with
 `ssh -L 8080:127.0.0.1:8080 SERVER`.
+
+## How the page gets the files of this computer
+
+A browser cannot give a page `C:\Windows`, and a container gets no more folders once it runs. So the first time the starting
+script gives the folders below to a container that only asks and installs (`web/desktop/setup.py`), and stays to have Windows write
+the copy of its registry when the page wants it. When Windows is installed that container ends, and the desktop's takes its place.
 
 ## What `local` reads
 

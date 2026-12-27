@@ -18,6 +18,7 @@ import base64
 import hashlib
 import hmac
 import http
+import json
 import mmap
 import os
 import re
@@ -32,7 +33,8 @@ import zlib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-FILES = {'/': ('index.html', 'text/html; charset=utf-8'), '/desktop.js': ('desktop.js', 'text/javascript; charset=utf-8')}
+SCRIPT = 'text/javascript; charset=utf-8'
+PUBLIC = {'/text.js': ('text.js', SCRIPT)}  # for the page that asks for the password too
 MOST = 1 << 20          # bytes in one message from the browser: the clipboard's text is the longest
 UNSEEN = 2              # pictures on the way that the browser has not drawn yet
 # What a browser may say to the session. Starting programs (r) is not among it: that is what the desktop is for.
@@ -150,9 +152,11 @@ class WebSocket:
 
 
 class Gateway:
-    def __init__(self, name, password, secure):
+    PAGES = {'/': ('index.html', 'text/html; charset=utf-8'), '/desktop.js': ('desktop.js', SCRIPT)}
+
+    def __init__(self, name, password, secure, cookie=None):
         self.name, self.password, self.secure = name, password, secure
-        self.cookie = secrets.token_urlsafe(32)
+        self.cookie = cookie or secrets.token_urlsafe(32)
         self.viewer = None     # the task that serves who looks at the moment
         self.wrong = 0.0       # until when no password is tried
 
@@ -183,20 +187,29 @@ class Gateway:
         finally:
             writer.close()
 
+    def told(self):
+        """What /state answers. setup.py, whose page waits for the desktop, has more to tell."""
+        return {'phase': 'desktop'}
+
     async def request(self, reader, writer, method, path, headers):
         if path == '/login' and method == 'POST':
             return await self.login(reader, writer, headers)
         if method != 'GET':
             return await self.answer(writer, 405)
+        if path in PUBLIC:
+            name, kind = PUBLIC[path]
+            return await self.answer(writer, 200, (HERE / name).read_bytes(), kind)
         if not self.known(headers):
             if path != '/':
                 return await self.answer(writer, 401)
-            return await self.answer(writer, 200, (HERE / 'login.html').read_bytes(), FILES['/'][1])
-        if path == '/session':
+            return await self.answer(writer, 200, (HERE / 'login.html').read_bytes(), self.PAGES['/'][1])
+        if path == '/state':
+            return await self.answer(writer, 200, json.dumps(self.told()).encode(), 'application/json')
+        if path == '/session' and self.name:
             return await self.session(reader, writer, headers)
-        if path not in FILES:
+        if path not in self.PAGES:
             return await self.answer(writer, 404)
-        name, kind = FILES[path]
+        name, kind = self.PAGES[path]
         await self.answer(writer, 200, (HERE / name).read_bytes(), kind)
 
     async def login(self, reader, writer, headers):
@@ -298,6 +311,18 @@ class Gateway:
             session.close()
 
 
+def password_of():
+    return os.environ.get('WEBNT_PASSWORD') or secrets.token_urlsafe(12)
+
+
+async def listen(gateway, host, port, tls=None):
+    server = await asyncio.start_server(gateway.connected, host, port, ssl=tls)
+    print(f'http{"s" if tls else ""}://{host}:{port}/', file=sys.stderr)
+    if 'WEBNT_PASSWORD' not in os.environ:
+        print(f'password: {gateway.password}', file=sys.stderr, flush=True)
+    return server
+
+
 async def main():
     parser = argparse.ArgumentParser(description='Shows a session of the kernel in a browser.')
     parser.add_argument('session', help='the NAME of pocketnt --session NAME')
@@ -317,17 +342,14 @@ async def main():
     if args.cert:
         tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
         tls.load_cert_chain(args.cert, args.key)
-    password = os.environ.get('WEBNT_PASSWORD') or secrets.token_urlsafe(12)
     if args.run:
         session = Session(args.session)
         for program in args.run:
             await session.send('r\t' + program)
         session.close()
-    gateway = Gateway(args.session, password, tls is not None)
-    server = await asyncio.start_server(gateway.connected, args.host, args.port, ssl=tls)
-    print(f'http{"s" if tls else ""}://{args.host}:{args.port}/', file=sys.stderr)
-    if 'WEBNT_PASSWORD' not in os.environ:
-        print(f'password: {password}', file=sys.stderr, flush=True)
+    # With WEBNT_COOKIE whoever is logged in stays so when this is started again.
+    gateway = Gateway(args.session, password_of(), tls is not None, os.environ.get('WEBNT_COOKIE'))
+    server = await listen(gateway, args.host, args.port, tls)
     async with server:
         await server.serve_forever()
 

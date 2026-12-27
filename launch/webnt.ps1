@@ -1,8 +1,8 @@
 ﻿# Runs the desktop in Docker, or without it in WSL 2.
 #   webnt [start|stop|reinstall|uninstall] [-Docker|-Direct] [-Source local|download|FILE] [-Port 8080] [-NoBrowser]
 # Without -Docker or -Direct it takes Docker if that is installed. -Direct takes the default distribution of WSL, or -Distro NAME.
-# Where Windows comes from the first time: "local" takes the files of the Windows this computer runs, "download" is 6 GB from
-# Microsoft, FILE is an ISO, ESD or WIM file. Nothing of this computer's Windows is changed: the containers see its folders
+# Where Windows comes from is asked in the browser the first time, or said with -Source: "local" takes the files of the Windows this computer runs, "download"
+# is 6 GB from Microsoft, FILE is an ISO, ESD or WIM file. Nothing of this computer's Windows is changed: the containers see its folders
 # read-only, and only while the files are copied into a volume of Docker's or into WSL.
 # "hives -Folder DIR" is for webnt.sh in WSL: only writes the copy of the registry.
 param([string]$Command = 'start', [string]$Source = '', [int]$Port = 8080, [switch]$NoBrowser, [switch]$Docker, [switch]$Direct,
@@ -64,57 +64,89 @@ function Save-Hives([string]$To) {
     if ($p.ExitCode) { Stop-With 'Windows did not write the copy of its registry.' '导出注册表副本失败。' }
 }
 
-function Copy-Windows {
-    $hives = Join-Path ([IO.Path]::GetTempPath()) ('webnt-' + [guid]::NewGuid().ToString('N'))
-    New-Item -ItemType Directory $hives | Out-Null
-    try {
-        Save-Hives $hives
-        Say 'Copying the files. This takes some minutes.' '正在复制系统文件，需要几分钟。'
-        $menu = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu'
-        $default = Join-Path (Split-Path $env:PUBLIC) 'Default'
-        $mounts = ($env:SystemRoot, '/host/Windows'), ($default, '/host/Users/Default'), ($hives, '/host/hives'),
-                  ($menu, '/host/ProgramData/Microsoft/Windows/Start Menu') |
-            ForEach-Object { '--mount'; "type=bind,source=$($_[0]),target=$($_[1]),readonly" }
-        & docker run --rm @limits --network none @mounts -v "${volume}:/data" $image local (Get-UICulture).Name
-    }
-    finally { Remove-Item -Recurse -Force $hives }
+# A folder for the copy of the registry, and the options for docker to show it and the folders of this Windows.
+function New-Hives {
+    $to = Join-Path ([IO.Path]::GetTempPath()) ('webnt-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory $to | Out-Null
+    $to
+}
+function Get-Mounts([string]$Hives) {
+    $menu = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu'
+    $default = Join-Path (Split-Path $env:PUBLIC) 'Default'
+    ($env:SystemRoot, '/host/Windows'), ($default, '/host/Users/Default'), ($menu, '/host/ProgramData/Microsoft/Windows/Start Menu') |
+        ForEach-Object { '--mount'; "type=bind,source=$($_[0]),target=$($_[1]),readonly" }
+    '--mount'; "type=bind,source=$Hives,target=/host/hives"  # it writes there to ask for the registry
 }
 
 function Install-Windows {
-    $from = $Source
-    while (-not $from) {
-        Say 'Where should Windows come from?' '系统文件从哪里来？'
-        Say '  1  the files of this computer, nothing to download' '  1  提取本机的 Windows，不用下载'
-        Say '  2  a download from Microsoft, 6 GB' '  2  从微软下载，约 6 GB'
-        $from = switch (Read-Host '1/2') { '1' { 'local' } '2' { 'download' } }
-    }
     Docker-Quietly rm -f $name | Out-Null  # not while it uses the old files
-    if ($from -eq 'local') { Copy-Windows }
-    elseif ($from -eq 'download') {
+    if ($Source -eq 'local') {
+        $hives = New-Hives
+        try {
+            Save-Hives $hives
+            Say 'Copying the files. This takes some minutes.' '正在复制系统文件，需要几分钟。'
+            $mounts = Get-Mounts $hives
+            & docker run --rm @limits --network none @mounts -v "${volume}:/data" $image local (Get-UICulture).Name
+        }
+        finally { Remove-Item -Recurse -Force $hives }
+    }
+    elseif ($Source -eq 'download') {
         Say 'By downloading Windows you accept its license terms. You need a license for Windows 11.' '下载 Windows 即表示接受微软的许可条款，你需要有 Windows 11 许可证。'
         & docker run --rm @limits -v "${volume}:/data" $image download (Get-UICulture).Name
     }
     else {
-        if (-not (Test-Path -PathType Leaf $from)) { Stop-With "There is no file $from." "找不到文件：$from" }
-        & docker run --rm @limits --network none -v "${volume}:/data" --mount "type=bind,source=$((Resolve-Path $from).Path),target=/image,readonly" $image image
+        if (-not (Test-Path -PathType Leaf $Source)) { Stop-With "There is no file $Source." "找不到文件：$Source" }
+        & docker run --rm @limits --network none -v "${volume}:/data" --mount "type=bind,source=$((Resolve-Path $Source).Path),target=/image,readonly" $image image
     }
     if ($LASTEXITCODE) { Stop-With 'Windows could not be installed.' '安装 Windows 失败。' }
 }
 
-function Start-Desktop {
+# Asks in the browser instead, and stays until Windows is installed. Then the container that sees this Windows' folders is gone.
+function Install-InBrowser {
+    $hives = New-Hives
+    try {
+        Start-Container 'setup' (@('-e', 'WEBNT_LOCAL=1') + (Get-Mounts $hives))
+        Say 'Choose in the browser where Windows comes from. Leave this window open until the desktop is there.' '请在浏览器里选择系统文件来源。桌面出现之前不要关闭这个窗口。'
+        while ("$(& docker inspect -f '{{.State.Running}}' $name)" -eq 'true') {
+            if (Test-Path "$hives\request") {
+                Remove-Item "$hives\request"
+                # In a process of its own: if it fails, that is an answer too.
+                $p = Start-Process powershell.exe -Wait -PassThru -NoNewWindow -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", 'hives', '-Folder', "`"$hives`""
+                [IO.File]::WriteAllText("$hives\answer", $(if ($p.ExitCode) { 'refused' } else { "ok $((Get-UICulture).Name)" }))
+            }
+            Start-Sleep -Milliseconds 500
+        }
+    }
+    finally { Remove-Item -Recurse -Force $hives }
+    if (-not (Test-Installed)) {
+        & docker logs --tail 30 $name
+        Stop-With 'Windows was not installed.' 'Windows 没有安装完成。'
+    }
+    $script:NoBrowser = $true  # it is open, and goes on by itself
+}
+
+function Test-Installed { Docker-Quietly run --rm @limits --network none -v "${volume}:/data" $image installed }
+function Get-Windows { if ($Source) { Install-Windows } else { Install-InBrowser } }
+
+# "run" or "setup" of launch/entry.sh
+function Start-Container([string]$What, [string[]]$Options = @()) {
     Docker-Quietly rm -f $name | Out-Null
-    & docker run -d --init --name $name @limits -p "127.0.0.1:${Port}:8080" -v "${volume}:/data" $image run | Out-Null
-    if ($LASTEXITCODE) { Stop-With "The desktop did not start. Is port $Port in use? Try: webnt start -Port 8090" "桌面没有启动。端口 $Port 可能被占用，可以试试：webnt start -Port 8090" }
+    & docker run -d --init --name $name @limits -p "127.0.0.1:${Port}:8080" @Options -v "${volume}:/data" $image $What | Out-Null
+    if ($LASTEXITCODE) { Stop-With "WebNT did not start. Is port $Port in use? Try: webnt start -Port 8090" "WebNT 没有启动。端口 $Port 可能被占用，可以试试：webnt start -Port 8090" }
     $url = "http://127.0.0.1:$Port/"
     for ($i = 0; ; ++$i) {
         try { Invoke-WebRequest -UseBasicParsing $url | Out-Null; break }
-        catch { if ($i -ge 60) { & docker logs --tail 30 $name; Stop-With 'The desktop does not answer.' '桌面没有响应。' } }
+        catch { if ($i -ge 60) { & docker logs --tail 30 $name; Stop-With 'The page does not answer.' '网页没有响应。' } }
         Start-Sleep -Milliseconds 500
     }
     $password = & docker exec $name cat /data/password
-    Say "The desktop is at $url  password: $password" "桌面地址：$url  密码：$password"
-    Say 'The first start takes a minute longer. To end it: webnt stop' '第一次启动会多花一分钟左右。结束运行：webnt stop'
+    Say "Address: $url  password: $password" "地址：$url  密码：$password"
     if (-not $NoBrowser) { Start-Process $url }
+}
+
+function Start-Desktop {
+    Start-Container 'run'
+    Say 'The first start takes a minute longer. To end it: webnt stop' '第一次启动会多花一分钟左右。结束运行：webnt stop'
 }
 
 function Confirm-Loss {
@@ -134,13 +166,19 @@ function Start-Direct {
         if ($Source -notin 'local', 'download') { $Source = & wsl.exe @in --exec wslpath -a ((Resolve-Path $Source).Path -replace '\\', '/') }
         $options += '--source', $Source
     }
-    & wsl.exe @in --cd $PSScriptRoot --exec bash ./webnt.sh $Command @options
-    if ($LASTEXITCODE) { exit $LASTEXITCODE }
-    if ($Command -in 'start', 'reinstall') {
-        # WSL ends when nothing of Windows uses it: this does, for as long as the desktop runs.
-        Start-Process wsl.exe -WindowStyle Hidden -ArgumentList ($in + ('--cd', "`"$PSScriptRoot`"", '--exec', 'bash', './webnt.sh', 'wait', '--direct'))
-        if (-not $NoBrowser) { Start-Process "http://127.0.0.1:$Port/" }
+    $starting = $Command -in 'start', 'reinstall'
+    if ($starting -and -not $NoBrowser) {
+        # When the page is there. It may ask where Windows comes from, for which webnt.sh waits.
+        $wait = "for (`$i = 0; `$i -lt 600; ++`$i) { try { Invoke-WebRequest -UseBasicParsing 'http://127.0.0.1:$Port/' | Out-Null; Start-Process 'http://127.0.0.1:$Port/'; break } catch { Start-Sleep 1 } }"
+        $opening = Start-Process powershell.exe -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile', '-EncodedCommand', ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($wait)))
     }
+    & wsl.exe @in --cd $PSScriptRoot --exec bash ./webnt.sh $Command @options
+    if ($LASTEXITCODE) {
+        if ($opening -and -not $opening.HasExited) { Stop-Process -Id $opening.Id }
+        exit $LASTEXITCODE
+    }
+    # WSL ends when nothing of Windows uses it: this does, for as long as the desktop runs.
+    if ($starting) { Start-Process wsl.exe -WindowStyle Hidden -ArgumentList ($in + ('--cd', "`"$PSScriptRoot`"", '--exec', 'bash', './webnt.sh', 'wait', '--direct')) }
 }
 
 if ($Command -in 'start', 'stop', 'reinstall', 'uninstall' -and
@@ -153,14 +191,14 @@ switch ($Command) {
     'start' {
         Test-Docker
         Install-Image
-        if (-not (Docker-Quietly run --rm @limits --network none -v "${volume}:/data" $image installed)) { Install-Windows }
+        if (-not (Test-Installed)) { Get-Windows }
         Start-Desktop
     }
     'reinstall' {
         Test-Docker
         Confirm-Loss
         Install-Image
-        Install-Windows
+        Get-Windows
         Start-Desktop
     }
     'hives' { Save-Hives $Folder }

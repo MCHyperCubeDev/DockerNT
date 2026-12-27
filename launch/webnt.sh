@@ -2,8 +2,8 @@
 # Runs the desktop on x64 Linux or in WSL, in Docker or directly.
 #   ./webnt.sh [start|stop|reinstall|uninstall] [--docker|--direct] [--source download|local|FILE] [--port 8080] [--language zh-CN]
 # Without --docker or --direct it takes Docker if that runs. Directly, everything is in ~/.local/share/webnt (WEBNT_DATA).
-# Where Windows comes from the first time: download, the default on Linux, is 6 GB from Microsoft; local, in WSL, takes the files
-# of the Windows around it, read-only; FILE is an ISO, ESD or WIM file.
+# Where Windows comes from is asked in the browser the first time, or said with --source: download is 6 GB from Microsoft; local,
+# in WSL, takes the files of the Windows around it, read-only; FILE is an ISO, ESD or WIM file.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 image=webnt volume=webnt-data name=webnt
@@ -69,14 +69,14 @@ entry() {
 }
 
 running() {  # directly: whether the desktop runs, and its process
-    pid=$(cat "$data/pid" 2>/dev/null) && [[ $(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null) == *"/entry.sh run "* ]]
+    pid=$(cat "$data/pid" 2>/dev/null) && [[ $(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null) =~ /entry.sh\ |/setup.py\  ]]
 }
 
 stop() {
     if [[ $how == docker ]]; then
         docker rm -f "$name" >/dev/null 2>&1 || true
     elif running; then
-        kill "$pid"
+        kill -- "-$pid"  # and what it started
         while running; do sleep 0.1; done
         rm -f "$data/pid"
     fi
@@ -89,48 +89,49 @@ confirm_loss() {
     [[ $answer == yes ]] || exit 0
 }
 
-from_wsl() {
-    command -v powershell.exe >/dev/null || die 'Only WSL has a Windows to take the files of.' '只有在 WSL 里才能提取本机 Windows 的文件。'
-    # The current directory is no concern of these programs.
-    windows() { (cd /mnt/c && powershell.exe -NoProfile -ExecutionPolicy Bypass "$@" < /dev/null | tr -d '\r'); }
-    local all system public temp programs status=0
+# The current directory is no concern of these programs.
+windows() { (cd /mnt/c && powershell.exe -NoProfile -ExecutionPolicy Bypass "$@" < /dev/null | tr -d '\r'); }
+
+# Finds the Windows around WSL. Then `mounts` are its folders for docker, and `host` a folder with links to them.
+find_windows() {
+    local all system public temp programs
     # shellcheck disable=SC2016  # PowerShell expands these
     all=$(windows -Command '$env:SystemRoot; $env:PUBLIC; [IO.Path]::GetTempPath(); (Get-UICulture).Name; $env:ProgramData')
     { read -r system; read -r public; read -r temp; read -r language; read -r programs; } <<< "$all"
     system=$(wslpath "$system") public=$(dirname "$(wslpath "$public")") programs=$(wslpath "$programs")/Microsoft
     hives=$(mktemp -d "$(wslpath "$temp")/webnt-XXXXXXXX") || die 'There is no temporary folder.' '无法建立临时文件夹。'
     host=$(mktemp -d) || die 'There is no temporary folder.' '无法建立临时文件夹。'
-    trap 'rm -rf "$hives" "$host"' EXIT
-    windows -File "$(wslpath -w "$here/webnt.ps1")" hives -Folder "$(wslpath -w "$hives")" || die 'Windows did not write the copy of its registry.' '导出注册表副本失败。'
-    say 'Copying the files. This takes some minutes.' '正在复制系统文件，需要几分钟。'
-    if [[ $how == direct ]]; then
-        mkdir "$host/Users" "$host/ProgramData"
-        ln -s "$system" "$host/Windows"
-        ln -s "$public/Default" "$host/Users/Default"
-        ln -s "$programs" "$host/ProgramData/Microsoft"
-        ln -s "$hives" "$host/hives"
-    fi
-    WEBNT_HOST=$host entry --network none \
-        --mount "type=bind,source=$system,target=/host/Windows,readonly" \
-        --mount "type=bind,source=$public/Default,target=/host/Users/Default,readonly" \
-        --mount "type=bind,source=$programs/Windows/Start Menu,target=/host/ProgramData/Microsoft/Windows/Start Menu,readonly" \
-        --mount "type=bind,source=$hives,target=/host/hives,readonly" \
-        -- local "$language" || status=$?
-    rm -rf "$hives" "$host"
-    return $status
+    trap forget_windows EXIT
+    trap 'exit 130' INT TERM
+    mkdir "$host/Users" "$host/ProgramData"
+    ln -s "$system" "$host/Windows"
+    ln -s "$public/Default" "$host/Users/Default"
+    ln -s "$programs" "$host/ProgramData/Microsoft"
+    ln -s "$hives" "$host/hives"
+    # The container writes into hives only to ask for the registry. It is another user there.
+    chmod 777 "$hives" 2>/dev/null || true
+    mounts=(--mount "type=bind,source=$system,target=/host/Windows,readonly"
+            --mount "type=bind,source=$public/Default,target=/host/Users/Default,readonly"
+            --mount "type=bind,source=$programs/Windows/Start Menu,target=/host/ProgramData/Microsoft/Windows/Start Menu,readonly"
+            --mount "type=bind,source=$hives,target=/host/hives")
 }
 
+forget_windows() {
+    rm -rf "${hives:-/nonexistent}" "${host:-/nonexistent}"
+}
+
+save_hives() { windows -File "$(wslpath -w "$here/webnt.ps1")" hives -Folder "$(wslpath -w "$hives")"; }
+
 install() {
-    if [[ -z $source && -t 0 ]] && command -v powershell.exe >/dev/null; then
-        say 'Where should Windows come from?  1) the files of this computer  2) a download from Microsoft, 6 GB' \
-            '系统文件从哪里来？  1) 提取本机的 Windows  2) 从微软下载（约 6 GB）'
-        read -r source
-        [[ $source == 1 ]] && source=local
-        [[ $source == 2 ]] && source=download
-    fi
     stop  # not while it uses the old files
-    case ${source:-download} in
-    local) from_wsl ;;
+    case $source in
+    local)
+        command -v powershell.exe >/dev/null || die 'Only WSL has a Windows to take the files of.' '只有在 WSL 里才能提取本机 Windows 的文件。'
+        find_windows
+        save_hives || die 'Windows did not write the copy of its registry.' '导出注册表副本失败。'
+        say 'Copying the files. This takes some minutes.' '正在复制系统文件，需要几分钟。'
+        WEBNT_HOST=$host entry --network none "${mounts[@]}" -- local "$language"
+        ;;
     download)
         say 'By downloading Windows you accept its license terms. You need a license for Windows 11.' '下载 Windows 即表示接受微软的许可条款，你需要有 Windows 11 许可证。'
         entry -- download "$language"
@@ -141,7 +142,36 @@ install() {
         WEBNT_IMAGE=$source entry --network none --mount "type=bind,source=$source,target=/image,readonly" -- image
         ;;
     esac || die 'Windows could not be installed.' '安装 Windows 失败。'
+    forget_windows
 }
+
+# Asks in the browser instead, and stays until Windows is installed.
+install_in_browser() {
+    local options=()
+    stop
+    if command -v powershell.exe >/dev/null; then
+        find_windows
+        options=(-e WEBNT_LOCAL=1 "${mounts[@]}")
+        export WEBNT_LOCAL=1 WEBNT_HOST=$host
+    fi
+    launch setup "${options[@]}"
+    say 'Open the page and choose there where Windows comes from. Leave this running until the desktop is there.' '请打开网页，在里面选择系统文件来源。桌面出现之前不要关闭这里。'
+    while alive; do
+        if [[ ${hives:-} && -e $hives/request ]]; then
+            rm -f "$hives/request"
+            if save_hives; then echo "ok $language" > "$hives/answer"; else echo refused > "$hives/answer"; fi
+        fi
+        sleep 0.5
+    done
+    forget_windows
+    entry --network none -- installed || { show_log; die 'Windows was not installed.' 'Windows 没有安装完成。'; }
+}
+
+alive() {
+    if [[ $how == docker ]]; then [[ $(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null) == true ]]; else running; fi
+}
+
+show_log() { if [[ $how == docker ]]; then docker logs --tail 30 "$name"; else tail -30 "$data/desktop.txt"; fi; }
 
 answers() {
     local ask='import sys, urllib.request as u; u.build_opener(u.ProxyHandler({})).open("http://127.0.0.1:" + sys.argv[1] + "/")'
@@ -150,44 +180,54 @@ answers() {
     fi
 }
 
-start() {
+# Starts "run" or "setup" of entry.sh, waits for its page and says where it is. Options for docker may follow.
+launch() {
+    local what=$1 i=0 password
+    shift
     stop
     if [[ $how == docker ]]; then
-        docker run -d --init --name "$name" "${limits[@]}" -p "127.0.0.1:$port:8080" -v "$volume:/data" "$image" run >/dev/null ||
-            die "The desktop did not start. Is port $port in use? Try --port 8090" "桌面没有启动。端口 $port 可能被占用，可以试试 --port 8090"
+        docker run -d --init --name "$name" "${limits[@]}" -p "127.0.0.1:$port:8080" "$@" -v "$volume:/data" "$image" "$what" >/dev/null ||
+            die "WebNT did not start. Is port $port in use? Try --port 8090" "WebNT 没有启动。端口 $port 可能被占用，可以试试 --port 8090"
     else
         # Not of this terminal: it goes on when that is closed.
-        WEBNT_DATA=$data WEBNT_PORT=$port setsid "$data/app/entry.sh" run > "$data/desktop.txt" 2>&1 < /dev/null &
+        WEBNT_DATA=$data WEBNT_PORT=$port setsid "$data/app/entry.sh" "$what" > "$data/desktop.txt" 2>&1 < /dev/null &
         echo $! > "$data/pid"
     fi
-    local i=0 password
     until answers; do
         if ((++i >= 60)); then
-            if [[ $how == docker ]]; then docker logs --tail 30 "$name"; else tail -30 "$data/desktop.txt"; stop; fi
-            die "The desktop does not answer. If port $port is in use, try --port 8090" "桌面没有响应。如果端口 $port 被占用，可以试试 --port 8090"
+            show_log
+            stop
+            die "The page does not answer. If port $port is in use, try --port 8090" "网页没有响应。如果端口 $port 被占用，可以试试 --port 8090"
         fi
         sleep 0.5
     done
     if [[ $how == docker ]]; then password=$(docker exec "$name" cat /data/password); else password=$(cat "$data/password"); fi
-    say "The desktop is at http://127.0.0.1:$port/  password: $password" "桌面地址：http://127.0.0.1:$port/  密码：$password"
-    if [[ $how == direct ]] && command -v powershell.exe >/dev/null; then
-        say 'WSL ends with its last window: leave this one open.' '关闭所有 WSL 窗口后 WSL 会停止，请保持这个窗口打开。'
-    elif ! command -v powershell.exe >/dev/null; then
+    say "Address: http://127.0.0.1:$port/  password: $password" "地址：http://127.0.0.1:$port/  密码：$password"
+    if ! command -v powershell.exe >/dev/null; then
         say "On a server, first run on your own computer: ssh -L $port:127.0.0.1:$port SERVER" "如果这是远程服务器，先在自己电脑上运行：ssh -L $port:127.0.0.1:$port 服务器"
     fi
 }
+
+start() {
+    launch run
+    if [[ $how == direct ]] && command -v powershell.exe >/dev/null; then
+        say 'WSL ends with its last window: leave one open.' '关闭所有 WSL 窗口后 WSL 会停止，请保留一个窗口。'
+    fi
+}
+
+get_windows() { if [[ $source ]]; then install; else install_in_browser; fi; }
 
 choose_how
 case $command in
 start)
     load_image
-    entry --network none -- installed || install
+    entry --network none -- installed || get_windows
     start
     ;;
 reinstall)
     confirm_loss
     load_image
-    install
+    get_windows
     start
     ;;
 stop) stop ;;
@@ -200,7 +240,7 @@ uninstall)
         docker image rm "$image" >/dev/null
     else
         # What entry.sh made, and nothing else that may be in this folder.
-        for made in app rootfs rootfs.images new old out password pid pocketnt desktop.txt install.txt windows.esd windows.esd.part; do rm -rf "${data:?}/$made"; done
+        for made in app rootfs rootfs.images new old out password cookie image pid pocketnt desktop.txt install.txt windows.esd windows.esd.part; do rm -rf "${data:?}/$made"; done
         rmdir "$data" 2>/dev/null || true
     fi
     ;;

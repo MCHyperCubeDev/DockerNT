@@ -34,6 +34,22 @@ try {
   n = await colours();
   console.log(`${n} colours in one line, ${await page.evaluate(() => document.documentElement.dataset.pictures)} pictures, "${await page.textContent('#say')}"`);
   if (n < 20) throw new Error('nothing has drawn a desktop');
+  // The desktop is as large as the window, whatever becomes of it.
+  for (const [width, height] of [[1600, 900], [820, 1100], [1920, 1080]]) {
+    await page.setViewportSize({width, height});
+    await page.waitForFunction(([w, h]) => {
+      const c = document.getElementById('screen').getBoundingClientRect();
+      return c.width === w && c.height === h && document.getElementById('screen').width === w;
+    }, [width, height], {timeout: 15000});
+    await page.waitForTimeout(4000);
+    await picture(page, `desktop_${width}x${height}`);
+  }
+  await page.mouse.move(960, 2);
+  await page.click('#full');
+  await page.waitForFunction(() => document.fullscreenElement);
+  await page.waitForFunction(() => document.getElementById('screen').width === innerWidth && document.getElementById('screen').height === innerHeight);
+  console.log(`ok      full screen: ${await page.evaluate(() => `${innerWidth}x${innerHeight}`)}`);
+  await page.evaluate(() => document.exitFullscreen());
   await page.keyboard.press('Meta');
   await page.waitForTimeout(4000);
   await picture(page, 'start');

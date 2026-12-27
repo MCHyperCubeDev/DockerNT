@@ -49,6 +49,11 @@ jobs:
         run: ./scripts/build_package.sh
       - run: python3 tests/x64/test_live.py
       - run: python3 tests/x64/test_fetch.py
+      - name: The page that asks where Windows comes from
+        run: |
+          npm --prefix build/browser-tool install --no-save --ignore-scripts --no-audit --no-fund playwright@1.66.1
+          build/browser-tool/node_modules/.bin/playwright install --with-deps chromium >/dev/null
+          node tests/x64/desktop/setup.mjs build/browser-tool
       - uses: actions/upload-artifact@v4
         with:
           name: webnt-x64
@@ -67,21 +72,27 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: {name: webnt-x64, path: webnt}
-      - name: What Microsoft offers in Chinese
-        run: |
-          curl -fsS "$(python3 -c 'import json; print(json.load(open("scripts/win11_x64_image.json"))["catalog"])')" -o /tmp/products.xml
-          python3 - <<'P'
-          import xml.etree.ElementTree as ET
-          for f in ET.parse('/tmp/products.xml').iter('File'):
-              if f.findtext('LanguageCode') == 'zh-cn' and f.findtext('Architecture') == 'x64':
-                  print({c.tag: c.text for c in f})
-          P
-      - name: Download Windows, install it and start the desktop
+      - name: Tools
         run: |
           pip install --break-system-packages -q pillow
           sudo sysctl kernel.yama.ptrace_scope=1  # as Ubuntu has it
-          bash webnt/webnt.sh start --${{ matrix.how }} --source download --language en-US
+      - name: Said on the command line, in English
+        if: matrix.how == 'direct'
+        run: bash webnt/webnt.sh start --direct --source download --language en-US
+      - name: Chosen in the browser, in Chinese
+        if: matrix.how == 'docker'
+        run: |
+          bash webnt/webnt.sh start --docker &
+          until [[ $(docker inspect -f '{{.State.Running}}' webnt 2>/dev/null) == true ]] && curl -sfo /dev/null http://127.0.0.1:8080/; do sleep 1; done
+          WEBNT_PASSWORD=$(docker exec webnt cat /data/password) python3 tests/x64/choose.py http://127.0.0.1:8080 download zh-CN
+          wait $!
       - run: ./scripts/test_package.sh out ${{ matrix.how == 'direct' && '~/.local/share/webnt' || '' }}
+      - name: In a browser
+        run: |
+          export WEBNT_PASSWORD=$(docker exec webnt cat /data/password 2>/dev/null || cat ~/.local/share/webnt/password)
+          npm --prefix build/browser-tool install --no-save --ignore-scripts --no-audit --no-fund playwright@1.66.1
+          build/browser-tool/node_modules/.bin/playwright install --with-deps chromium >/dev/null
+          node tests/x64/desktop/windows.mjs http://127.0.0.1:8080/ out build/browser-tool
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: "webnt-${{ matrix.how }}-linux-logs", path: out/, if-no-files-found: warn, retention-days: 7}
@@ -105,21 +116,26 @@ jobs:
           wsl --set-default Ubuntu-24.04
           Start-Sleep 20
           wsl -l -v
-          wsl -d Ubuntu-24.04 -u root -- bash -c 'uname -r; cat /proc/sys/kernel/yama/ptrace_scope; free -m; apt-get update -q >/dev/null && apt-get install -y -q docker.io python3-pil >/dev/null; for i in $(seq 30); do docker info -f "{{.OSType}} {{.SecurityOptions}}" && break; sleep 1; done; mount | grep /mnt/c'
+          wsl -d Ubuntu-24.04 -u root --exec bash tests/x64/prepare_wsl.sh
+          if ($LASTEXITCODE) { exit 1 }
           # What Docker Desktop would have put there.
           mkdir shim | Out-Null
           "@python `"$PWD\tests\x64\docker_in_wsl.py`" %*" | Out-File -Encoding ascii shim\docker.cmd
           "$PWD\shim" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
       - name: Protect lsass, as a Windows 11 that was set up lately does
         run: reg add HKLM\SYSTEM\CurrentControlSet\Control\Lsa /v RunAsPPL /t REG_DWORD /d 2 /f
-      - name: Take the files of this Windows, from Windows
+      - name: Take the files of this Windows, chosen in the browser
         run: |
           (Get-Command docker).Source
-          cmd /c "webnt\webnt.cmd start -Source local -NoBrowser < nul"
+          $p = Start-Process cmd -ArgumentList '/c', 'webnt\webnt.cmd start -NoBrowser < nul' -NoNewWindow -PassThru
+          for ($i = 0; $i -lt 180; ++$i) { try { Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8080/ | Out-Null; break } catch { Start-Sleep 1 } }
+          $env:WEBNT_PASSWORD = docker exec webnt cat /data/password
+          python tests\x64\choose.py http://127.0.0.1:8080 local
           if ($LASTEXITCODE) { exit 1 }
-          (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8080/).StatusCode
+          $p.WaitForExit(60000)
           if (Get-ChildItem $env:TEMP -Filter 'webnt-*') { throw 'the copy of the registry is still there' }
-      - run: wsl -d Ubuntu-24.04 -u root -- ./scripts/test_package.sh out
+          docker inspect -f '{{json .Mounts}}' webnt
+      - run: wsl -d Ubuntu-24.04 -u root --exec bash scripts/test_package.sh out/docker
       - name: Again, without Docker
         run: |
           cmd /c "webnt\webnt.cmd stop < nul"
@@ -128,7 +144,7 @@ jobs:
           Start-Sleep 30  # WSL would have ended by then if nothing kept it
           (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8080/).StatusCode
           if (Get-ChildItem $env:TEMP -Filter 'webnt-*') { throw 'the copy of the registry is still there' }
-      - run: wsl -d Ubuntu-24.04 -u root -- bash -c './scripts/test_package.sh out/direct ~/.local/share/webnt'
+      - run: wsl -d Ubuntu-24.04 -u root --exec bash scripts/test_package.sh out/direct /root/.local/share/webnt
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: webnt-x64-windows-logs, path: out/, if-no-files-found: warn, retention-days: 7}

@@ -1,0 +1,13 @@
+{
+  "release": "Windows 11 26H2",
+  "build": "26300.9457",
+  "architecture": "x64",
+  "edition": "Professional",
+  "language": "zh-cn",
+  "catalog": "https://download.microsoft.com/download/94d0e279-394d-40cf-a23a-3f466694fe27/products.xml",
+  "catalog_page": "https://www.microsoft.com/en-us/download/details.aspx?id=108844",
+  "filename": "26300.9457.260913-1737.26h2_ge_release_svc_refresh_CLIENTCONSUMER_RET_x64FRE_zh-cn.esd",
+  "url": "http://dl.delivery.mp.microsoft.com/filestreamingservice/files/79f6dea5-67d3-4861-94ab-0aaa9d006847/26300.9457.260913-1737.26h2_ge_release_svc_refresh_CLIENTCONSUMER_RET_x64FRE_zh-cn.esd",
+  "size": 6326574815,
+  "sha256": "26e7bcc67165a11972825b93e09f1aefad0c70ba26ba5f81ed2034d80df84beb"
+}

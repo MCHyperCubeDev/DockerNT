@@ -31,9 +31,9 @@ print(f'[picture {sys.argv[2]}]', *textwrap.wrap(base64.b64encode(out.getvalue()
 P
 }
 picture desktop --wait 120
-picture notepad --run notepad.exe --wait 45 --settle 4 --input 't Hello from Docker'
+picture notepad --run notepad.exe --wait 45 --settle 4 --input 't Hello from WebNT'
 picture explorer --run 'explorer.exe C:\Windows' --wait 45 --settle 8
-picture cmd --run 'cmd.exe /k ver & whoami' --wait 30 --settle 6
+picture taskmgr --run taskmgr.exe --wait 45 --settle 6
 [[ $data != /data ]] || docker stats --no-stream --format 'memory {{.MemUsage}}, {{.PIDs}} threads' webnt
 at du -sm "$data" "$data/rootfs"
 get "$data/out/desktop.log"

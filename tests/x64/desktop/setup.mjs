@@ -1,0 +1,106 @@
+// The page that asks where Windows comes from, in a real browser, with a program in place of entry.sh.
+//   node tests/x64/desktop/setup.mjs [folder that has node_modules/playwright] [folder for pictures]
+import {spawn} from 'node:child_process';
+import {createRequire} from 'node:module';
+import {strict as assert} from 'node:assert';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url)), web = path.join(here, '../../../web/desktop');
+const {chromium} = createRequire(path.resolve(process.argv[2] ?? '.', 'x.js'))('playwright');
+const pictures = process.argv[3];
+const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'webnt-setup-')), host = path.join(folder, 'host'), hives = path.join(host, 'hives');
+fs.mkdirSync(hives, {recursive: true});
+const go = path.join(folder, 'go'), entry = path.join(folder, 'entry.sh');
+fs.writeFileSync(entry, `#!/bin/bash
+echo "$@" >> ${folder}/calls
+case $1 in
+download)
+    echo step download; echo total 6326574815; echo done 2404098430
+    while [[ ! -e ${go} ]]; do sleep 0.1; done; rm ${go}
+    echo error Microsoft does not have this file any more; exit 1 ;;
+image) echo step install; cmp "$WEBNT_IMAGE" ${folder}/windows.iso && echo same >> ${folder}/calls; exit 1 ;;
+local)
+    echo step copy; echo total 3388000000; echo done 1897280000
+    while [[ ! -e ${go} ]]; do sleep 0.1; done ;;
+esac
+`, {mode: 0o755});
+const port = 20000 + process.pid % 20000, url = `http://127.0.0.1:${port}/`;
+const env = {...process.env, WEBNT_PASSWORD: 'a password', WEBNT_COOKIE: 'the-same-cookie'};
+const start = (program, ...args) => spawn('python3', [path.join(web, program), ...args, '--port', port], {stdio: ['ignore', 'inherit', 'inherit'], env});
+const setup = start('setup.py', folder, '--entry', entry, '--host-folder', host);
+const ended = new Promise(r => setup.on('exit', r));
+const calls = () => fs.readFileSync(path.join(folder, 'calls'), 'utf8');
+const browser = await chromium.launch();
+let gateway, session;
+try {
+  const page = await (await browser.newContext({viewport: {width: 1280, height: 800}, locale: 'zh-CN', deviceScaleFactor: pictures ? 2 : 1})).newPage();
+  page.on('pageerror', e => { throw e; });
+  const picture = async name => { if (pictures) await page.screenshot({path: path.join(pictures, `${name}.png`)}); };
+  for (let i = 0; i < 50 && !await fetch(url).then(r => r.ok, () => false); ++i) await new Promise(r => setTimeout(r, 100));
+  assert.equal((await fetch(url + 'state')).status, 401);
+  assert.equal((await fetch(url + 'install', {method: 'POST', body: '{"source":"download"}'})).status, 401);
+  console.log('ok      nothing without the password');
+  await page.goto(url);
+  await picture('login');
+  await page.fill('#password', 'a password');
+  await page.click('button');
+  await page.waitForSelector('#local');
+  assert.equal(await page.inputValue('select'), 'zh-CN');
+  await picture('choose');
+  assert.equal((await fetch(url + 'install', {method: 'POST', body: '{"source":"download"}', headers: {cookie: 'webnt=the-same-cookie', origin: 'http://elsewhere'}})).status, 403);
+  console.log('ok      nothing for the page of another site');
+
+  await page.click('input[value=download]');
+  await page.click('button');
+  await page.waitForSelector('text=2.4 / 6.3 GB');
+  await picture('download');
+  await page.reload();
+  await page.waitForSelector('text=2.4 / 6.3 GB');
+  fs.writeFileSync(go, '');
+  await page.waitForSelector('#error >> text=any more');
+  await picture('error');
+  assert.match(calls(), /^download zh-CN$/m);
+  console.log('ok      a download, its progress after a reload, and what went wrong');
+
+  const iso = path.join(folder, 'windows.iso');
+  fs.writeFileSync(iso, Buffer.alloc(5_000_000, 'abc'));
+  await page.click('input[value=image]');
+  await page.setInputFiles('input[type=file]', iso);
+  await page.click('button');
+  await page.waitForSelector('#error >> text=could not be installed');
+  assert.match(calls(), /^same$/m);
+  assert(!fs.existsSync(path.join(folder, 'image')));
+  console.log('ok      a file from the browser');
+
+  const asked = async answer => {
+    await page.click('input[value=local]');
+    await page.click('button');
+    await page.waitForSelector('text=请在 Windows 弹出的提示中选择');
+    if (answer !== 'refused') await picture('permission');
+    fs.rmSync(path.join(hives, 'request'));
+    fs.writeFileSync(path.join(hives, 'answer'), answer);
+  };
+  await asked('refused');
+  await page.waitForSelector('#error >> text=没有获得授权');
+  await asked('ok de-DE\r\n');
+  await page.waitForSelector('text=1.9 / 3.4 GB');
+  await picture('copy');
+  fs.writeFileSync(go, '');
+  await page.waitForSelector('text=马上就好');
+  assert.match(calls(), /^local de-DE$/m);
+  console.log('ok      the files of this computer');
+
+  assert.equal(await ended, 0);
+  session = spawn('python3', [path.join(here, 'stand_in.py'), `webnt-setup-${process.pid}`], {stdio: ['ignore', 'ignore', 'inherit']});
+  await new Promise(r => setTimeout(r, 500));
+  gateway = start('gateway.py', `webnt-setup-${process.pid}`);
+  await page.waitForFunction(() => document.getElementById('screen')?.width === 640);
+  console.log('ok      the desktop comes by itself, without the password again');
+} finally {
+  await browser.close();
+  for (const p of [setup, gateway, session]) p?.kill();
+  fs.rmSync(folder, {recursive: true});
+}
