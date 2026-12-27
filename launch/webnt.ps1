@@ -17,7 +17,7 @@ function Stop-With($english, $chinese) { Say $english $chinese; exit 1 }
 function Docker-Quietly { $ErrorActionPreference = 'Continue'; & docker @args 2>$null | Out-Null; $LASTEXITCODE -eq 0 }
 
 # Nothing the containers do needs a privilege. Docker's own filter of system calls stays on.
-$limits = '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges'
+$limits = '--user', '1000:1000', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges'
 
 function Test-Docker {
     if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {

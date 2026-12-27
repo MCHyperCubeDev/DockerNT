@@ -34,7 +34,8 @@ died=$(realpath "$dir/out")/died.txt
 sudo sysctl -q kernel.print-fatal-signals=1 kernel.core_pattern="|$(realpath scripts/died_x64.py) $died %p"
 picture chrome --run "$chrome"$'\t'"$common"$'\thttps://example.com/' --title 'Example Domain' --wait 90 --settle 6
 if [[ $failed == 0 ]]; then
-    picture chrome_wikipedia --run "$chrome"$'\thttps://en.wikipedia.org/wiki/Windows_NT' --title 'Windows NT' --wait 60 --settle 8
+    # Not Wikipedia: it often answers GitHub's runners with "429, too many requests".
+    picture chrome_site --run "$chrome"$'\thttps://www.python.org/' --title 'Python.org' --wait 60 --settle 8
 fi
 hung=$failed  # then it stays as it is, to be looked at
 if [[ $failed == 0 ]]; then
@@ -46,7 +47,7 @@ if [[ $failed == 0 ]]; then
 fi
 # From the beginning and with an empty profile, several times: what goes wrong only now and then shows here.
 # The first page stays for a while, since Chrome starts more of its processes in the ten seconds after it.
-# The second page is from this computer: no site should have to serve a test that often, and Wikipedia soon refuses to.
+# The second page is from this computer: no site should have to serve a test that often.
 mkdir -p "$dir/out/pages"
 printf '<!doctype html><title>The second page</title><h1>The second page</h1><script>document.title += " " + 6 * 7</script>' > "$dir/out/pages/second.html"
 python3 -m http.server 8099 --bind 127.0.0.1 --directory "$dir/out/pages" >/dev/null 2>&1 &

@@ -266,7 +266,9 @@ class Gateway:
         await asyncio.sleep(wait)
         if not hmac.compare_digest(form.get('password', [''])[0].encode(), self.password.encode()):
             return await self.answer(writer, 303, more=['Location: /#wrong'])
-        cookie = f'Set-Cookie: webnt={self.cookie}; Path=/; HttpOnly; SameSite=Strict' + ('; Secure' if self.secure else '')
+        # A proxy in front of this may be what has the certificate.
+        secure = self.secure or headers.get('x-forwarded-proto', '').partition(',')[0].strip() == 'https'
+        cookie = f'Set-Cookie: webnt={self.cookie}; Path=/; HttpOnly; SameSite=Strict' + ('; Secure' if secure else '')
         await self.answer(writer, 303, more=['Location: /', cookie])
 
     async def session(self, reader, writer, headers):
@@ -274,7 +276,11 @@ class Gateway:
         origin = urllib.parse.urlsplit(headers.get('origin', '')).netloc
         if headers.get('upgrade', '').lower() != 'websocket' or not key:
             return await self.answer(writer, 400)
-        if origin != headers.get('host'):  # another site's page, with the user's cookie
+        # Not for another site's page, with the user's cookie. A proxy may ask for another host than the browser did, and says so
+        # in a header that no page can set for a WebSocket. For one that does not say so there is WEBNT_ADDRESS.
+        if origin not in (headers.get('host'), headers.get('x-forwarded-host'), os.environ.get('WEBNT_ADDRESS') or None):
+            print(f'failed: a page of {origin!r} asked for the desktop of {headers.get("host")!r}. If that is the address of this page, '
+                  'set WEBNT_ADDRESS to it.', file=sys.stderr, flush=True)
             return await self.answer(writer, 403)
         accept = base64.b64encode(hashlib.sha1((key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()
         writer.write(f'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n'.encode())
