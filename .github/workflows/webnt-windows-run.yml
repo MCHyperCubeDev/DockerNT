@@ -30,12 +30,22 @@ jobs:
       - name: Tools
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q ninja-build gcc-mingw-w64-x86-64
+          sudo apt-get install -y -q ninja-build gcc-mingw-w64-x86-64 ccache
           pip install --break-system-packages ziglang==0.17.0
           printf '#!/bin/sh\nexec python3 -m ziglang "$@"\n' | sudo tee /usr/local/bin/zig >/dev/null
           sudo chmod +x /usr/local/bin/zig
           sudo sysctl kernel.yama.ptrace_scope=0  # Windows' processes read each other's memory
+      - uses: actions/cache@v4  # what the compilers made of our own sources
+        with:
+          path: |
+            ~/.cache/zig
+            ~/.cache/ccache
+          key: webnt-compilers-${{ github.sha }}
+          restore-keys: webnt-compilers-
       - name: Kernel, and a program of our own
+        env:
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
         run: ./scripts/test_x64_kernel.sh
       - name: Shell and drivers
         run: ./scripts/build_shell.sh x86_64 && ./scripts/build_driver.sh
