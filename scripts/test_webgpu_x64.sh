@@ -18,9 +18,10 @@ case $1 in
     mkdir -p "$dir/rootfs/t" "$dir/out"
     cp build/guest/x64/{gpu,layers}.exe "$dir/rootfs/t/"
     export WEBNT_COOKIE=for-this-test WEBNT_SESSION=test WEBNT_LOG=-v WEBNT_GPU_TRAFFIC=1
-    scripts/run_desktop_x64.sh "$dir" --port 8123 > "$dir/out/gateway.txt" 2>&1 &
+    setsid scripts/run_desktop_x64.sh "$dir" --port 8123 > "$dir/out/gateway.txt" 2>&1 &
     desktop=$!
-    trap 'kill $desktop 2>/dev/null; wait $desktop 2>/dev/null || true' EXIT
+    # All of it, the programs and the gateway too: a session lives as long as any of its processes.
+    trap 'kill -KILL -- -$desktop 2>/dev/null || true; wait $desktop 2>/dev/null || true; for _ in $(seq 50); do grep -q "@test\$" /proc/net/unix || break; sleep 0.1; done' EXIT
     for _ in $(seq 100); do grep -q 8123/ "$dir/out/gateway.txt" && break; sleep 0.2; done
     code=0
     (cd "$tools" && DIR=$dir node "$OLDPWD/$work/${1#--}.mjs" http://127.0.0.1:8123/ $WEBNT_COOKIE) || code=$?
