@@ -25,7 +25,7 @@ case $1 in
     code=0
     (cd "$tools" && DIR=$dir node "$OLDPWD/$work/${1#--}.mjs" http://127.0.0.1:8123/ $WEBNT_COOKIE) || code=$?
     echo '--- the gateway'
-    tail -20 "$dir/out/gateway.txt"
+    grep -v "^password:" "$dir/out/gateway.txt" | tail -20 || true
     echo '--- the kernel'
     grep -a traffic "$dir/out/desktop.log" | cut -c1-250 | tail -150 || true
     grep -aE '887a|pntd3d|\[gpu\]|dxgk|died|crash|terminating' "$dir/out/desktop.log" | cut -c1-300 | sort | uniq -c | sort -nr | head -60 || true
