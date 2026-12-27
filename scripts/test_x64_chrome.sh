@@ -41,12 +41,12 @@ if [[ $failed == 0 ]]; then
         --input 'k 13 1' --input 'k 13 0' --then 'About Version'
 fi
 # From the beginning and with an empty profile, several times: what goes wrong only now and then shows here.
-for i in $(seq 12); do
+for i in $(seq 25); do
     [[ $hung == 0 ]] || break
     ./scripts/desktop_picture.py test "$dir/out/end.png" --wait 4 --settle 0 --run $'taskkill.exe\t/f\t/im\tchrome.exe' >/dev/null 2>&1  # shows no window
     new="$chrome"$'\t'"$common"$'\t--user-data-dir=C:\\Users\\Public\\chrome'"$i"
     for page in 'https://example.com/|Example Domain' 'https://en.wikipedia.org/wiki/Windows_NT|Windows NT'; do
-        ./scripts/desktop_picture.py test "$dir/out/again.png" --run "$new"$'\t'"${page%|*}" --title "${page#*|}" --wait 45 --settle 2 && continue
+        ./scripts/desktop_picture.py test "$dir/out/again.png" --run "$new"$'\t'"${page%|*}" --title "${page#*|}" --wait 45 --settle 1 && continue
         echo "FAIL  Chrome, time $i, ${page%|*}"
         failed=1 hung=1
         break 2
@@ -55,13 +55,18 @@ for i in $(seq 12); do
 done
 if [[ $hung == 1 ]]; then
     echo '--- where Chrome is'
+    ps -eo pid,ppid,lstart,stat,nlwp,comm | grep -E 'PID|chrome|taskkill|zygote|WerFault|pocketnt'
     sudo ./scripts/stuck_x64.sh chrome.exe | tee "$dir/out/stuck.txt" | cut -c1-900 | head -3000
 fi
 tail -n "+$begin" "$dir/out/desktop.log" > "$dir/out/chrome.log"
 ./scripts/crashes_x64.sh "$dir/out/chrome.log"
+echo '--- how programs ended that did not end well'
+grep -aE 'terminating|fastfail|no room on the stack|does not stop|\[session\]|\[crash\]' "$dir/out/chrome.log" | tail -60 | cut -c1-700
+echo '--- what Chrome reports'
+find "$dir/rootfs/Users" -name '*.dmp' -exec ./scripts/minidump.py {} + | cut -c1-3000
 echo '--- what Chrome says'
-find "$dir/rootfs/Users" -name chrome_debug.log -exec tail -40 {} + | cut -c1-300
+find "$dir/rootfs/Users" -name chrome_debug.log -printf '%T@ %p\n' | sort -n | tail -2 | cut -d' ' -f2- | tr '\n' '\0' | xargs -0 -n1 tail -n 40 | cut -c1-300
 echo '--- what the kernel lacks'
-grep -aE 'not supported|not handled|not implemented|unknown|exception|terminat|crash' "$dir/out/chrome.log" | sed -E 's/^<[0-9]+> //' | sort | uniq -c | sort -nr | head -60 | cut -c1-260
-[[ $failed == 0 ]] || { echo '--- end of the log'; tail -150 "$dir/out/chrome.log" | cut -c1-260; }
+grep -aE 'not supported|not handled|not implemented|unknown|exception|terminat|crash' "$dir/out/chrome.log" | sed -E 's/^<[0-9]+> //; s/ \([0-9a-f]+, .*//' | sort | uniq -c | sort -nr | head -60 | cut -c1-260
+[[ $failed == 0 ]] || { echo '--- end of the log'; grep -av 'class 0x4d' "$dir/out/chrome.log" | tail -200 | cut -c1-260; }
 exit $failed
