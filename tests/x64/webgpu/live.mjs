@@ -78,8 +78,6 @@ try {
   await page.mouse.move(640, 500);
   for (let i = 0; i < 20; ++i) await page.mouse.wheel(0, i < 10 ? 120 : -120), await page.waitForTimeout(250);
   await picture('scrolled');
-  await start(['--run', chrome + 'chrome://gpu', '--title', 'GPU', '--wait', '30', '--settle', '5']);
-  await picture('chrome_gpu');
 } finally {
   await browser.close();
 }

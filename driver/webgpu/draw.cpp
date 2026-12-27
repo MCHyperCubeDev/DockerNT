@@ -7,6 +7,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <atomic>
+#include <thread>
 #include <cmath>
 #include <condition_variable>
 #include <cstring>
@@ -80,7 +82,8 @@ enum class To : u32 {
 };
 struct Out {
     std::string s;
-    static inline u64 traffic[4] = {};  // commands, buffers, textures, and all of it as it was sent
+    static inline std::atomic<u32> submissions{0};
+    static inline std::atomic<u64> traffic[4] = {};  // commands, buffers, textures, and all of it as it was sent
     void put(To op, const void* a, size_t n, const void* b = nullptr, size_t m = 0) {
         traffic[op == To::Upload ? 2 : op == To::Write || op == To::Data ? 1 : 0] += 8 + n + m;
         u32 pad = u32(-(n + m) & 3), head[2] = {u32(op), u32(8 + n + m + pad)};
@@ -1288,16 +1291,19 @@ void submit(u32 serial) {
     }
     message += end.s;
     Out::traffic[3] += link::send(message);
-    static const bool talk = getenv("WEBNT_GPU_TRAFFIC");
-    static auto last = std::chrono::steady_clock::now();
-    static u32 count = 0;
-    ++count;
-    if (const auto now = std::chrono::steady_clock::now(); talk && now - last >= std::chrono::seconds(1)) {
-        auto& t = Out::traffic;
-        log("[traffic] %.1f s, %u submissions: commands %llu, buffers %llu, textures %llu, sent %llu bytes", std::chrono::duration<double>(now - last).count(), count,
-            (unsigned long long)t[0], (unsigned long long)t[1], (unsigned long long)t[2], (unsigned long long)t[3]);
-        std::fill_n(t, 4, 0), count = 0, last = now;
-    }
+    ++Out::submissions;
+    static const bool talk = [] {
+        if (!getenv("WEBNT_GPU_TRAFFIC")) return false;
+        std::thread([] {
+            for (;; std::this_thread::sleep_for(std::chrono::seconds(1))) {
+                const u32 count = Out::submissions.exchange(0);
+                const u64 a = Out::traffic[0].exchange(0), b = Out::traffic[1].exchange(0), c = Out::traffic[2].exchange(0), all = Out::traffic[3].exchange(0);
+                if (count) log("[traffic] %u submissions, commands %llu, buffers %llu, textures %llu, sent %llu bytes", count, (unsigned long long)a, (unsigned long long)b, (unsigned long long)c, (unsigned long long)all);
+            }
+        }).detach();
+        return true;
+    }();
+    (void)talk;
     ++g_submission;
     g_needs = false;
     std::unique_lock lk(g_mu);

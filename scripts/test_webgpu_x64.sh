@@ -2,6 +2,7 @@
 # Draws the scenes of tests/guest/src/gpu.cpp with WARP and with WebGPU, and compares them.
 #   scripts/test_webgpu_x64.sh --build         builds the program
 #   scripts/test_webgpu_x64.sh --live DIR TOOLS   draws them in a browser, and windows on the desktop. TOOLS has node_modules/playwright
+#   scripts/test_webgpu_x64.sh --traffic DIR TOOLS   how much Chrome and Edge make the server send, and whether they show; needs ffmpeg
 #   scripts/test_webgpu_x64.sh --record DIR    writes down what it asks the GPU for, into the output as base64, for
 #                                              pntgpu --replay (driver/webgpu/main.cpp). DIR is what scripts/install_x64.sh made
 set -euo pipefail
@@ -12,7 +13,7 @@ case $1 in
     zig c++ -target x86_64-windows-gnu -O1 -s -w -fno-exceptions -fno-rtti -o build/guest/x64/gpu.exe tests/guest/src/gpu.cpp -ld3d11 -ld3dcompiler_47 -ldxguid
     zig c++ -target x86_64-windows-gnu -O1 -s -w -fno-exceptions -fno-rtti -o build/guest/x64/layers.exe tests/guest/src/layers.cpp -ld3d11 -ldxgi -ldcomp -luser32 -lgdi32 -ldxguid
     ;;
---live)
+--live | --traffic)
     dir=$(realpath "$2") tools=$(realpath "$3") work=tests/x64/webgpu
     mkdir -p "$dir/rootfs/t" "$dir/out"
     cp build/guest/x64/{gpu,layers}.exe "$dir/rootfs/t/"
@@ -22,7 +23,7 @@ case $1 in
     trap 'kill $desktop 2>/dev/null; wait $desktop 2>/dev/null || true' EXIT
     for _ in $(seq 100); do grep -q 8123/ "$dir/out/gateway.txt" && break; sleep 0.2; done
     code=0
-    (cd "$tools" && DIR=$dir node "$OLDPWD/$work/live.mjs" http://127.0.0.1:8123/ $WEBNT_COOKIE) || code=$?
+    (cd "$tools" && DIR=$dir node "$OLDPWD/$work/${1#--}.mjs" http://127.0.0.1:8123/ $WEBNT_COOKIE) || code=$?
     echo '--- the gateway'
     tail -20 "$dir/out/gateway.txt"
     echo '--- the kernel'
