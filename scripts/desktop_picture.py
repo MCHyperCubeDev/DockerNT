@@ -54,7 +54,7 @@ async def main():
     parser.add_argument('--settle', type=float, default=8, help='seconds more')
     parser.add_argument('--run', help='a program to start, with arguments: tabs between them, or spaces if there is no tab')
     parser.add_argument('--title', default='', help='a regular expression for what the title of its window comes to')
-    parser.add_argument('--input', action='append', default=[])
+    parser.add_argument('--input', action='append', default=[], help='a line as win32k/input.cpp has it, or: wait SECONDS')
     parser.add_argument('--then', default='', help='what the title of a window comes to after the input lines')
     args = parser.parse_args()
     session = Session(args.session)
@@ -87,7 +87,10 @@ async def main():
     await asyncio.sleep(args.settle)
     if args.input and not following.done():
         for line in args.input:
-            await session.send(line)
+            if line.startswith('wait '):
+                await asyncio.sleep(float(line[5:]))
+            else:
+                await session.send(line)
         until = time.monotonic() + args.wait
         while args.then and came and not any(re.search(args.then, title) for _, title in windows.values()):
             if time.monotonic() > until or following.done():

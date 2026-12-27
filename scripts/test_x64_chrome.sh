@@ -32,26 +32,28 @@ picture chrome --run "$chrome"$'\t'"$common"$'\thttps://example.com/' --title 'E
 if [[ $failed == 0 ]]; then
     picture chrome_wikipedia --run "$chrome"$'\thttps://en.wikipedia.org/wiki/Windows_NT' --title 'Windows NT' --wait 60 --settle 8
 fi
+hung=$failed  # then it stays as it is, to be looked at
 if [[ $failed == 0 ]]; then
-    # Typed into the address bar of a new tab, as a user does: Ctrl+T, the address, Enter.
+    # Typed into the address bar of a new tab, as a user does: Ctrl+T, the address, Enter. The page gets Ctrl+T first and
+    # Chrome only afterwards, so what comes at once is still typed into the old page.
     picture chrome_typed --run "$chrome"$'\thttps://example.com/' --title 'Example Domain' --wait 40 --settle 4 \
-        --input 'k 162 1' --input 'k 84 1' --input 'k 84 0' --input 'k 162 0' --input 't chrome://version' \
+        --input 'k 162 1' --input 'k 84 1' --input 'k 84 0' --input 'k 162 0' --input 'wait 3' --input 't chrome://version' \
         --input 'k 13 1' --input 'k 13 0' --then 'About Version'
 fi
 # From the beginning and with an empty profile, several times: what goes wrong only now and then shows here.
-for i in $(seq 8); do
-    [[ $failed == 0 ]] || break
+for i in $(seq 12); do
+    [[ $hung == 0 ]] || break
     ./scripts/desktop_picture.py test "$dir/out/end.png" --wait 4 --settle 0 --run $'taskkill.exe\t/f\t/im\tchrome.exe' >/dev/null 2>&1  # shows no window
     new="$chrome"$'\t'"$common"$'\t--user-data-dir=C:\\Users\\Public\\chrome'"$i"
     for page in 'https://example.com/|Example Domain' 'https://en.wikipedia.org/wiki/Windows_NT|Windows NT'; do
         ./scripts/desktop_picture.py test "$dir/out/again.png" --run "$new"$'\t'"${page%|*}" --title "${page#*|}" --wait 45 --settle 2 && continue
         echo "FAIL  Chrome, time $i, ${page%|*}"
-        failed=1
-        break
+        failed=1 hung=1
+        break 2
     done
-    [[ $failed == 1 ]] || echo "PASS  Chrome, time $i"
+    echo "PASS  Chrome, time $i"
 done
-if [[ $failed == 1 ]]; then
+if [[ $hung == 1 ]]; then
     echo '--- where Chrome is'
     sudo ./scripts/stuck_x64.sh chrome.exe | tee "$dir/out/stuck.txt" | cut -c1-900 | head -3000
 fi

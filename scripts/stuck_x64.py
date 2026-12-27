@@ -86,6 +86,9 @@ for thread in sorted(process.threads(), key=lambda t: t.num):
             if frame.type() == gdb.SIGTRAMP_FRAME:
                 program(int(frame.read_register('rsp')))
                 break
+            if (frame.name() or '').startswith('std::'):
+                frame = frame.older()
+                continue
             line = frame.find_sal()
             print(f'  {frame.name() or hex(frame.pc())}' + (f' {line.symtab.filename.rsplit("/", 1)[-1]}:{line.line}' if line.symtab else ''))
             frame = frame.older()
