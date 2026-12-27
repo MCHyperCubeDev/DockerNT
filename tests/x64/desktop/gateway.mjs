@@ -26,8 +26,10 @@ const gateway = spawn('python3', [path.join(here, '../../../web/desktop/gateway.
 const browser = await chromium.launch();
 try {
   await until('the gateway answers', () => fetch(url).then(r => r.ok, () => false));
-  assert.equal((await fetch(url + 'desktop.js')).status, 401);
-  assert.equal((await fetch(url + 'session')).status, 401);
+  const old = Math.floor(Date.now() / 1000) - 60;
+  for (const what of ['desktop.js', 'sound.js', 'gpu.js', 'session', 'gpu/1', 'state', 'no-such-page'])
+    for (const cookie of ['', 'webnt=', `webnt=${old}.0`, 'webnt=99999999999.0'])
+      assert.equal((await fetch(url + what, {headers: {cookie}})).status, 401, what);
   console.log('ok      nothing without the password');
 
   const context = await browser.newContext({viewport: {width: 640, height: 480}});
@@ -96,6 +98,13 @@ try {
   const second = await context.newPage();
   await second.goto(url);
   await until('who comes last has the desktop', async () => (await page.textContent('#say')).includes('another window'));
+  await second.mouse.move(320, 1);
+  await second.click('#logout');
+  await second.waitForSelector('input[type=password]');
+  assert.deepEqual(await context.cookies(), []);
+  await second.reload();
+  await second.waitForSelector('input[type=password]');
+  console.log('ok      logged out');
   console.log('PASS: the desktop in a browser, against a stand-in for the session');
 } finally {
   await browser.close();

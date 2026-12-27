@@ -24,6 +24,12 @@ LARGEST = 20 << 30  # bytes of an image that is sent here
 DOWNLOAD, INSTALLED = 6_400_000_000, 5_000_000_000  # what they take at most, in bytes
 
 
+def check_of(text):
+    """What pocketnt --check found: [ok, missing or limited, name, why]."""
+    lines = [line.split(' ', 2) for line in text.splitlines()]
+    return [[*line, ''][:3] for line in lines if len(line) > 1 and line[0] in ('ok', 'missing', 'limited')]
+
+
 class Setup(Gateway):
     PAGES = {'/': ('setup.html', 'text/html; charset=utf-8')}
 
@@ -31,7 +37,7 @@ class Setup(Gateway):
         super().__init__('', password, secure, cookie)
         self.data, self.entry, self.host_folder = data, entry, host_folder
         self.state = {'phase': 'choose', 'step': '', 'done': 0, 'total': 0, 'error': '',
-                      'local': bool(host_folder), 'languages': LANGUAGES, 'needs': {'download': DOWNLOAD + INSTALLED, 'image': INSTALLED}}
+                      'local': bool(host_folder), 'languages': LANGUAGES, 'check': check_of(os.environ.get('WEBNT_CHECK', '')), 'needs': {'download': DOWNLOAD + INSTALLED, 'image': INSTALLED}}
         self.finished = asyncio.Event()
         self.busy = False
         self.task = None
@@ -60,6 +66,8 @@ class Setup(Gateway):
             length = int(headers.get('content-length', '0'))
             if self.busy:
                 return await self.answer(writer, 409)
+            if any(c[0] == 'missing' for c in self.state['check']):
+                return await self.answer(writer, 409, b'Windows programs cannot run here.')
             self.busy = True
             try:
                 work = await (self.upload(reader, length) if path == '/image' else self.chosen(reader, length))

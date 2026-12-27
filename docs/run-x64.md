@@ -56,6 +56,27 @@ includes `/mnt/c`. In a container they see the container only:
 `--cap-drop ALL --security-opt no-new-privileges`, as user 1000, under Docker's own seccomp filter: the kernel needs no more. The
 port is published on 127.0.0.1 only.
 
+## On a platform that runs images
+
+`ghcr.io/mchypercubedev/webnt` is the same image, with nothing of Windows in it; `scripts/check_image.py` looks for that, and for
+passwords and tokens, before it is published. Its own command, `serve`, shows the setup page until Windows is there and the desktop from
+then on. Of the sources a platform has `download` and an uploaded file.
+
+| | |
+| --- | --- |
+| Port | 8080, or what `PORT` says; HTTP and WebSocket |
+| Storage | `/data`, 15 GB: 10.7 GB while it installs, 4.6 GB afterwards |
+| Memory | 4 GB |
+| `WEBNT_PASSWORD` | the page's password: 12 characters or more, not only digits, 6 different ones; without it one is made up and written to the log |
+| `WEBNT_ADDRESS` | the page's address, only if the log says that a proxy hides it |
+
+Before it asks for Windows, it looks whether Windows programs can run there at all (`pocketnt --check DIR`), and says in the log and on
+the page what is missing. Nothing but the login page can be reached without the password; a login lasts 30 days or until one logs out,
+and one password a second can be tried.
+
+It needs no rights: as root it only takes over `/data`, then goes on as user 1000. Sandboxes that emulate Linux, such as gVisor, have
+not been tried with Windows.
+
 ## Build
 
 `scripts/build_package.sh` on Ubuntu 24.04 makes `build/package/webnt-x64.zip`. `.github/workflows/webnt-package.yml` runs both ways.

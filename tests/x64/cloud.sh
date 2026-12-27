@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Runs the image webnt as a platform for images does: nothing but its name, a storage of 15 GB that is root's for /data, a port and the settings,
+# Runs the image webnt as a platform for images does: nothing but its name, 4 GB of memory, 1.25 processors, a storage of 15 GB
+# that the image is in as well and that is root's for /data, a port and the settings,
 # and an HTTPS proxy in front that asks for another host. Then it is deployed again, also as a user that is not root and may
 # nothing. Needs nginx, openssl and, below build/browser-tool, playwright.
 #   tests/x64/cloud.sh OUT
@@ -14,7 +15,7 @@ trap 'docker logs cloud 2>&1 | tail -40; docker rm -f cloud >/dev/null; sudo ngi
 
 deploy() {  # options of docker
     docker rm -f cloud >/dev/null 2>&1 || true
-    docker run -d --name cloud -p 127.0.0.1:9000:3000 -e PORT=3000 -e WEBNT_PASSWORD "$@" webnt
+    docker run -d --name cloud -p 127.0.0.1:9000:3000 --memory 4g --memory-swap 4g --cpus 1.25 -e PORT=3000 -e WEBNT_PASSWORD "$@" webnt
     for _ in $(seq 60); do curl -sfo /dev/null http://127.0.0.1:9000/ && return; sleep 1; done
     echo "nobody answers"
     return 1
@@ -47,17 +48,29 @@ http {
 N
 sudo nginx -c "$folder/nginx.conf"
 
-! docker run --rm -e WEBNT_PASSWORD=short webnt || { echo "a short password was taken"; exit 1; }
+for easy in short 123456789012 aaaaaaaaaaaaaaaa; do
+    ! docker run --rm -e WEBNT_PASSWORD=$easy webnt || { echo "the password $easy was taken"; exit 1; }
+done
 docker run -d --name cloud webnt >/dev/null
 sleep 5
 docker logs cloud 2>&1 | grep -q '^The password of the page: ................' || { echo "no password in the log"; exit 1; }
+docker logs cloud 2>&1 | grep -q '^Windows programs can run here' || { echo "the system was not checked"; exit 1; }
+docker rm -f cloud >/dev/null
 echo "ok      a password of one's own has to be long, and a made up one is in the log"
 
+# A platform where Windows cannot run: nothing in the storage may. It has to say so before anything is downloaded.
+docker run -d --name cloud --tmpfs /data:rw,noexec,mode=1777 --user 988:988 --read-only -p 127.0.0.1:9000:8080 -e WEBNT_PASSWORD webnt >/dev/null
+sleep 5
+docker logs cloud 2>&1 | grep '^missing files ' || { echo "what is missing is not in the log"; exit 1; }
+[[ $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:9000/state) == 401 ]] || { echo "everybody can ask what is missing"; exit 1; }
+echo "ok      what a system does not allow is in the log"
+
 sudo mkdir "$folder/data"
-truncate -s 15000000000 "$folder/disk"
+truncate -s $((15000000000 - 2 * $(docker inspect -f '{{.Size}}' webnt))) "$folder/disk"
 mkfs.ext4 -q -m 0 "$folder/disk"
 sudo mount -o loop "$folder/disk" "$folder/data"  # root's
 most() {  # bytes; the memory includes what Linux keeps of files and can give back
+    echo "most processes and threads: $(docker exec cloud cat /sys/fs/cgroup/pids.peak || echo unknown), now $(docker exec cloud cat /sys/fs/cgroup/pids.current)"
     echo "most memory: $(docker exec cloud cat /sys/fs/cgroup/memory.peak 2>/dev/null || echo unknown), without files at the moment: $(docker exec cloud awk '$1 == "anon" || $1 == "shmem" { n += $2 } END { print n }' /sys/fs/cgroup/memory.stat)"
 }
 deploy -v "$folder/data:/data"
@@ -78,8 +91,10 @@ in_browser
 most
 echo "ok      installed and shown, behind an HTTPS proxy"
 
-deploy -v "$folder/data:/data" --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges
-[[ $(curl -s http://127.0.0.1:9000/state -o /dev/null -w '%{http_code}') == 401 ]]
+deploy -v "$folder/data:/data" --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp
+for what in state session desktop.js sound.js gpu.js gpu/1; do
+    [[ $(curl -s "http://127.0.0.1:9000/$what" -o /dev/null -w '%{http_code}') == 401 ]] || { echo "$what needs no password"; exit 1; }
+done
 in_browser
 sudo du -sm "$folder/data" | cut -f1 | sed 's/$/ MB of storage are used/'
 echo "PASS: deployed twice, Windows installed once"

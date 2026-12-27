@@ -50,6 +50,19 @@ secrets_of_page() {
     elif [[ -n ${WEBNT_PORT:-} ]]; then port=(--port "$WEBNT_PORT"); fi
 }
 
+# Whether Windows programs can run here at all. To the log, and to the page of the setup.
+look_at_system() {
+    WEBNT_CHECK=$("$here/pocketnt" --check "$data" 2>&1) || true
+    [[ $WEBNT_CHECK == *"ok "* ]] || WEBNT_CHECK="missing kernel $(tail -1 <<< "$WEBNT_CHECK")"
+    export WEBNT_CHECK
+    if grep -q '^missing' <<< "$WEBNT_CHECK"; then
+        echo "failed: Windows programs cannot run here. This system does not allow what is missing:"
+    else
+        echo "Windows programs can run here."
+    fi
+    grep -v '^ok' <<< "$WEBNT_CHECK" || true
+}
+
 from_image() {  # FILE
     local list edition
     echo "step install" | progress
@@ -72,8 +85,8 @@ serve)
     fi
     [[ -w $data ]] || { echo "failed: $data cannot be written by user $(id -u). Mount the platform's storage there." >&2; exit 1; }
     # The page can be reached from everywhere, and one can try a password a second.
-    if [[ ${WEBNT_PASSWORD:-} && ${#WEBNT_PASSWORD} -lt 12 ]]; then
-        echo "failed: WEBNT_PASSWORD is too short. It has to have 12 characters or more." >&2
+    if [[ ${WEBNT_PASSWORD:-} ]] && ! python3 -c 'import os; p = os.environ["WEBNT_PASSWORD"]; exit(len(p) < 12 or len(set(p)) < 6 or p.isdigit())'; then
+        echo "failed: WEBNT_PASSWORD is too easy to guess. It has to have 12 characters or more, not only digits, and 6 different ones." >&2
         exit 1
     fi
     export HOME=$data WEBNT_SERVED=1
@@ -82,7 +95,17 @@ serve)
         echo "The password of the page: $WEBNT_PASSWORD"
         unset WEBNT_PASSWORD
     fi
-    if [[ ! -d $root ]]; then
+    # A platform may start the new one before it ends the old one: two desktops must not write to the same Windows.
+    exec 9> "$data/lock"
+    taken=0
+    flock -n -E 75 9 || taken=$?
+    if ((taken == 75)); then
+        echo "Another WebNT uses this storage. Waiting until it ends."
+        flock 9
+    fi
+    if [[ -d $root ]]; then
+        look_at_system
+    else
         echo "There is no Windows yet: open the page and choose one."
         "$0" setup &
         page=$!
@@ -131,6 +154,7 @@ edge)
     ;;
 setup)
     secrets_of_page
+    look_at_system
     options=()
     if [[ ${WEBNT_LOCAL:-} ]]; then options=(--host-folder "${WEBNT_HOST:-/host}"); fi
     exec python3 "$here/web/desktop/setup.py" "$data" --entry "$here/entry.sh" "${port[@]}" "${options[@]}"

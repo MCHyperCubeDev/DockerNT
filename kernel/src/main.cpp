@@ -18,6 +18,7 @@
 #include "log.hpp"
 #include "nls.hpp"
 #include "nt/token.hpp"
+#include "selfcheck.hpp"
 #include "thread.hpp"
 #include "timezone.hpp"
 #include "spawn.hpp"
@@ -39,6 +40,7 @@ static void usage() {
                  "  --session NAME serve a desktop to a display on the abstract socket NAME; programs\n"
                  "                 are started through it (see win32k/host.cpp)\n"
                  "  --system       run PROGRAM as the system account, as services run\n"
+                 "  --check DIR    only looks whether this Linux can run Windows programs that are in DIR\n"
                  "  -v, -vv        log more; -vv traces every system call\n"
                  "PROGRAM is a Windows path (C:\\Windows\\System32\\cmd.exe), a name in System32\n"
                  "(cmd.exe), or a host path, which is reachable as drive Z: (not on x64).\n"
@@ -65,6 +67,7 @@ int main(int argc, char** argv) {
     // Windows' processes read each other's memory (NtReadVirtualMemory). Where Linux allows that to parents only (Yama's
     // ptrace_scope 1), each has to agree. Fails where there is no Yama, and nothing forbids it either.
     prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0);
+    if (argc == 3 && std::strcmp(argv[1], "--check") == 0) return selfcheck(argv[2]);
     std::string root;
     int i = 1;
     u32 acp = 0;

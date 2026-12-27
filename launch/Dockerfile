@@ -6,6 +6,12 @@ RUN apt-get update -q \
  && rm -rf /var/lib/apt/lists/* /var/cache/apt/* /var/log/*.log \
  && mkdir /data && chown 1000:1000 /data
 COPY webnt /opt/webnt
+ARG REVISION
+LABEL org.opencontainers.image.title="WebNT" \
+      org.opencontainers.image.description="Runs the programs of a Windows 11 x64 of your own on Linux, and shows its desktop in the browser. No file of Windows is in it." \
+      org.opencontainers.image.source="https://github.com/MCHyperCubeDev/WebNT" \
+      org.opencontainers.image.revision="$REVISION" \
+      org.opencontainers.image.licenses="GPL-3.0"
 # A new volume gets the owner of this directory.
 VOLUME /data
 # A platform that runs images mounts its own folder there, which may be root's: entry.sh makes it ours, and goes on as user 1000.

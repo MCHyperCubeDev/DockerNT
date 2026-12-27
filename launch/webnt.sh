@@ -277,7 +277,7 @@ uninstall)
         docker image rm "$image" >/dev/null
     else
         # What entry.sh made, and nothing else that may be in this folder.
-        for made in app rootfs rootfs.images new old out password cookie image pid pocketnt desktop.txt install.txt windows.esd windows.esd.part; do rm -rf "${data:?}/$made"; done
+        for made in app rootfs rootfs.images new old out password cookie lock image pid pocketnt desktop.txt install.txt windows.esd windows.esd.part; do rm -rf "${data:?}/$made"; done
         rmdir "$data" 2>/dev/null || true
     fi
     ;;
