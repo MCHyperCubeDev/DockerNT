@@ -53,3 +53,13 @@ if(ANDROID)
   target_link_options(pntsound PRIVATE -static-libstdc++)
   target_link_libraries(pntsound PRIVATE aaudio log)
 endif()
+
+# On a computer the browser that shows the desktop has the GPU: this passes on to it what programs draw.
+if(NOT ANDROID AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+  file(GLOB PNTGPU_SOURCES CONFIGURE_DEPENDS ../driver/webgpu/*.cpp)
+  find_package(Threads REQUIRED)
+  add_executable(pntgpu ${PNTGPU_SOURCES} ../driver/gpu/bptc.cpp)
+  target_compile_options(pntgpu PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+  target_link_options(pntgpu PRIVATE -static)
+  target_link_libraries(pntgpu PRIVATE Threads::Threads)
+endif()

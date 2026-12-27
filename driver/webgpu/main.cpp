@@ -1,0 +1,276 @@
+// pntgpu, for a computer: runs what the Direct3D driver of one Windows process (driver/umd) asks for on the GPU of whoever
+// looks at the desktop. The phone's is driver/gpu/server.cpp; the kernel starts either in the same way:
+//
+//   descriptor 0: a socket to the kernel of that process; the end of it is the end of us
+//   descriptor 1: the shared memory with the ring (common/protocol.hpp)
+//   WEBNT_GPU     the name of the gateway's socket, through which the browser is reached
+//
+// For development, POCKETNT_GPU_RECORD=DIR writes down what programs ask for instead of drawing it, a file for each process,
+// and `pntgpu --replay FILE` draws that again, without Windows.
+#include <fcntl.h>
+#include <linux/futex.h>
+#include <sys/mman.h>
+#include <sys/prctl.h>
+#include <sys/socket.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cerrno>
+#include <climits>
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <thread>
+
+#include "server.hpp"
+
+namespace web {
+
+void log(const char* f, ...) {
+    char s[2000];
+    va_list a;
+    va_start(a, f);
+    int n = vsnprintf(s, sizeof s - 1, f, a);
+    va_end(a);
+    n = std::min(n, int(sizeof s) - 2);
+    s[n++] = '\n';
+    (void)!write(2, s, size_t(n));
+}
+
+namespace {
+
+u8* g_ring;
+std::atomic<u32> g_arena_count{0};
+bool g_replay = false;
+
+void wake(volatile u32* at) { syscall(SYS_futex, at, FUTEX_WAKE, INT_MAX, nullptr, nullptr, 0); }
+
+int new_memory(u64 size) {
+    int fd = int(syscall(SYS_memfd_create, "pntgpu", MFD_CLOEXEC));
+    if (fd >= 0 && ftruncate(fd, off_t(size)) != 0) close(fd), fd = -1;
+    return fd;
+}
+// Puts it into the table; number 0 is none.
+u32 add_arena(int fd, u64 size) {
+    u32 n = g_arena_count + 1;
+    if (n >= std::size(g_arenas)) return 0;
+    void* m = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    void* s = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (m == MAP_FAILED || s == MAP_FAILED) return 0;
+    g_arenas[n] = {static_cast<u8*>(m), static_cast<u8*>(s), size};
+    g_arena_count = n;
+    return n;
+}
+
+// ---- writing down ----
+
+int g_record = -1;
+std::string g_commands;  // of the submission that is being put together
+int g_arena_fds[1024];
+
+enum Record : u32 { RArena = 1, RMemory, RCommands };  // {what, a, b, bytes}, then the bytes
+std::mutex g_record_mu;
+void record(Record what, u32 a, u32 b, const void* data, u32 bytes) {
+    std::lock_guard lk(g_record_mu);
+    u32 head[4] = {what, a, b, bytes};
+    if (write(g_record, head, sizeof head) != sizeof head || write(g_record, data, bytes) != ssize_t(bytes)) die("the recording cannot be written");
+}
+void record_submission() {
+    constexpr u64 kPiece = 256;
+    for (u32 i = 1; i <= g_arena_count; ++i) {
+        Arena& a = g_arenas[i];
+        for (off_t from = 0; (from = lseek(g_arena_fds[i], from, SEEK_DATA)) >= 0;) {
+            off_t end = lseek(g_arena_fds[i], from, SEEK_HOLE);
+            for (u64 p = u64(from); p < u64(end);) {
+                u64 q = p;
+                while (q < u64(end) && memcmp(a.map + q, a.sent + q, std::min(kPiece, a.size - q))) q += kPiece;
+                if (q > p) {
+                    u64 n = std::min(q, a.size) - p;
+                    memcpy(a.sent + p, a.map + p, n);
+                    record(RMemory, i, u32(p), a.sent + p, u32(n));
+                }
+                p = q + kPiece;
+            }
+            from = end;
+        }
+    }
+    record(RCommands, 0, 0, g_commands.data(), u32(g_commands.size()));
+    g_commands.clear();
+}
+
+// ---- the kernel's requests ----
+
+// On a thread of their own: whoever asks is about to write to that memory.
+void socket_thread() {
+    for (;;) {
+        ArenaRequest q;
+        ssize_t n;
+        do n = recv(0, &q, sizeof q, 0);
+        while (n < 0 && errno == EINTR);
+        if (n != sizeof q) _exit(0);  // the process has ended
+        int fd = new_memory(q.size);
+        u32 number = fd < 0 ? 0 : add_arena(fd, q.size);
+        msghdr m{};
+        iovec io{&number, sizeof number};
+        m.msg_iov = &io;
+        m.msg_iovlen = 1;
+        alignas(cmsghdr) char ctl[CMSG_SPACE(sizeof(int))];
+        if (number) {
+            m.msg_control = ctl;
+            m.msg_controllen = sizeof ctl;
+            cmsghdr* c = CMSG_FIRSTHDR(&m);
+            c->cmsg_level = SOL_SOCKET;
+            c->cmsg_type = SCM_RIGHTS;
+            c->cmsg_len = CMSG_LEN(sizeof(int));
+            memcpy(CMSG_DATA(c), &fd, sizeof fd);
+            if (g_record >= 0) {
+                g_arena_fds[number] = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+                u32 kind = q.kind;
+                record(RArena, u32(q.size >> 32), u32(q.size), &kind, sizeof kind);
+            }
+        }
+        if (sendmsg(0, &m, MSG_NOSIGNAL) < 0) _exit(0);
+        if (fd >= 0) close(fd);
+    }
+}
+
+void one(const Command* c) {
+    if (g_verbose) log("[gpu] command %u, %u bytes", u32(c->op), c->size);
+    if (g_record < 0) return run(c);
+    if (c->op == Op::Pad) return;
+    g_commands.append(reinterpret_cast<const char*>(c), c->size);
+    if (c->op != Op::Flush) return;
+    record_submission();
+    done(static_cast<const FlushCmd*>(c)->serial);
+}
+
+[[noreturn]] void ring_loop() {
+    u32 tail = g_header->tail;
+    for (;;) {
+        u32 head = __atomic_load_n(&g_header->head, __ATOMIC_ACQUIRE);
+        if (head == tail) {
+            // A little patience first: waking takes longer than most waits.
+            for (int i = 0; i < 2000 && head == tail; ++i) {
+                __builtin_ia32_pause();
+                head = __atomic_load_n(&g_header->head, __ATOMIC_ACQUIRE);
+            }
+            while (head == tail) {
+                g_header->sleeping = 1;
+                __atomic_thread_fence(__ATOMIC_SEQ_CST);
+                head = __atomic_load_n(&g_header->head, __ATOMIC_ACQUIRE);
+                if (head != tail) break;
+                syscall(SYS_futex, &g_header->sleeping, FUTEX_WAIT, 1, nullptr, nullptr, 0);
+                head = __atomic_load_n(&g_header->head, __ATOMIC_ACQUIRE);
+            }
+            g_header->sleeping = 0;
+        }
+        while (tail != head) {
+            auto* c = reinterpret_cast<const Command*>(g_ring + (tail & (kRingSize - 1)));
+            if (c->size < sizeof(Command) || c->size > kRingSize || (c->size & 7)) die("a broken command");
+            one(c);
+            tail += c->size;
+            __atomic_store_n(&g_header->tail, tail, __ATOMIC_RELEASE);
+        }
+    }
+}
+
+int replay(const char* file) {
+    FILE* f = fopen(file, "rb");
+    if (!f) return perror(file), 1;
+    u32 head[4];
+    std::vector<u64> data;
+    while (fread(head, sizeof head, 1, f) == 1) {
+        data.resize(head[3] / 8 + 1);
+        if (fread(data.data(), 1, head[3], f) != head[3]) return log("%s ends early", file), 1;
+        if (head[0] == RArena) {
+            u64 size = u64(head[1]) << 32 | head[2];
+            int fd = new_memory(size);
+            if (fd < 0 || !add_arena(fd, size)) return log("no memory"), 1;
+            close(fd);
+        } else if (head[0] == RMemory) {
+            memcpy(at({head[1], head[2]}), data.data(), head[3]);
+        } else {
+            auto* p = reinterpret_cast<const u8*>(data.data());
+            u32 serial = 0;
+            for (u32 i = 0; i < head[3];) {
+                auto* c = reinterpret_cast<const Command*>(p + i);
+                if (c->op == Op::Flush) serial = static_cast<const FlushCmd*>(c)->serial;
+                run(c);
+                i += c->size;
+            }
+            // The program may have waited for this one, before it wrote what comes next.
+            for (u32 seen; int((seen = g_header->completed) - serial) < 0;) syscall(SYS_futex, &g_header->completed, FUTEX_WAIT, seen, nullptr, nullptr, 0);
+        }
+    }
+    fclose(f);
+    return 0;
+}
+
+void listen_thread() {
+    std::string m;
+    while (link::receive(m)) told(m);
+    die("the browser has gone");
+}
+
+}  // namespace
+
+void done(u32 serial) {
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    g_header->completed = serial;
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    if (g_header->waiting || g_replay) wake(&g_header->completed);
+}
+
+void die(const char* why) {
+    log("[gpu] %s", why);
+    if (g_header) {
+        g_header->lost = 1;
+        g_header->ready = 1;
+        wake(&g_header->ready);
+        g_header->completed = g_header->completed + 1;  // whoever waits looks again
+        wake(&g_header->completed);
+    }
+    _exit(1);
+}
+
+}  // namespace web
+
+using namespace web;
+
+int main(int argc, char** argv) {
+    prctl(PR_SET_NAME, "pntgpu");
+    signal(SIGPIPE, SIG_IGN);
+    g_verbose = getenv("POCKETNT_GPU_LOG") != nullptr;
+    g_replay = argc > 2 && !strcmp(argv[1], "--replay");
+    void* m = mmap(nullptr, kHeader + kRingSize, PROT_READ | PROT_WRITE, g_replay ? MAP_SHARED | MAP_ANONYMOUS : MAP_SHARED, g_replay ? -1 : 1, 0);
+    if (m == MAP_FAILED) return 1;
+    g_header = static_cast<Header*>(m);
+    g_ring = static_cast<u8*>(m) + kHeader;
+    const char* folder = getenv("POCKETNT_GPU_RECORD");
+    if (folder && !g_replay) {
+        std::string name = std::string(folder) + "/" + std::to_string(getpid()) + ".gpu";
+        g_record = open(name.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+        if (g_record < 0) die("the recording cannot be made");
+        for (u32 i = 1; i < 116; ++i) g_header->formats[i] = Sampled | Target | Blendable | Vertex | Storage | Filtered;
+        for (u32 i : {19, 20, 40, 44, 45, 53, 55, 39}) g_header->formats[i] = Sampled | Depth;
+        g_header->max_samples = 4;
+        g_header->timestamp_frequency = 1000000000;
+    } else {
+        const char* name = getenv("WEBNT_GPU");
+        if (!name || !link::open(name)) die("no browser with WebGPU looks at the desktop");
+        std::string hello;
+        if (!link::receive(hello)) die("the browser has gone");
+        told(hello);
+        start();
+        std::thread(listen_thread).detach();
+    }
+    if (g_replay) return replay(argv[2]);
+    std::thread(socket_thread).detach();
+    g_header->ready = 1;
+    wake(&g_header->ready);
+    ring_loop();
+}

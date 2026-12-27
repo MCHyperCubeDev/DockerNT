@@ -5,9 +5,12 @@
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 #include <cerrno>
+#include <cstddef>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <thread>
@@ -257,6 +260,26 @@ std::string gpu_program() {
     return {};
 }
 
+// On a computer the GPU is that of the browser that shows the desktop: the gateway has a socket of this name for as long
+// as there is one that can draw (web/desktop/gateway.py).
+bool gpu_reached() {
+#if defined(__x86_64__)
+    if (getenv("POCKETNT_GPU_RECORD")) return true;
+    const char* name = getenv("WEBNT_GPU");
+    sockaddr_un a{};
+    const size_t n = name ? strlen(name) : 0;
+    if (!n || n >= sizeof a.sun_path) return false;
+    a.sun_family = AF_UNIX;
+    std::memcpy(a.sun_path + 1, name, n);
+    const int s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    const bool there = s >= 0 && connect(s, reinterpret_cast<sockaddr*>(&a), static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + 1 + n)) == 0;
+    if (s >= 0) ::close(s);
+    return there;
+#else
+    return true;
+#endif
+}
+
 [[noreturn]] void exec_gpu(std::vector<int>& fds) {
     int n = static_cast<int>(fds.size());
     for (int& fd : fds) fd = fcntl(fd, F_DUPFD_CLOEXEC, 200);
@@ -382,7 +405,7 @@ void spawn_init(const std::vector<std::string>& kernel_args) {
 }
 
 bool gpu_available() {
-    static const bool yes = !gpu_program().empty();
+    static const bool yes = !gpu_program().empty() && gpu_reached();
     return yes;
 }
 
