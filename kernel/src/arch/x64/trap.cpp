@@ -99,12 +99,134 @@ static void on_fault(int sig,siginfo_t* si,void* raw){
     if(sig==SIGSEGV||sig==SIGBUS){r.NumberParameters=2;r.ExceptionInformation[0]=(uc->uc_mcontext.gregs[REG_ERR]&16)?8:(uc->uc_mcontext.gregs[REG_ERR]&2)?1:0;r.ExceptionInformation[1]=reinterpret_cast<u64>(si->si_addr);}
     raise_exception(uc,r);
 }
-struct Thread::Callout{};
+struct Thread::Callout {
+    sigjmp_buf back;
+    std::vector<u8> out;
+    NTSTATUS status = st::SUCCESS;
+};
 constexpr size_t kAltStack=512*1024;
 static void set_signal_stack(void* p){stack_t s{};s.ss_sp=p;s.ss_size=kAltStack;s.ss_flags=SS_AUTODISARM;if(sigaltstack(&s,nullptr))fatal("sigaltstack: %s",strerror(errno));}
-NTSTATUS user_callback(Call&,u32,const void*,u32,std::vector<u8>*){return st::NOT_SUPPORTED;}
-u64 guest_call(Call&,u64,std::initializer_list<u64>){return 0;}
-NTSYS(NtCallbackReturn){return st::NO_CALLBACK_ACTIVE;}
+
+static bool prepare_callback_stack(Thread* th) {
+    if(!th || th->callouts.size()>=64)return false;
+    while(th->callout_stacks.size()<=th->callouts.size()){
+        void* p=mmap(nullptr,kAltStack,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+        if(p==MAP_FAILED)return false;
+        th->callout_stacks.push_back(p);
+    }
+    return true;
+}
+
+static void run_callout(Call& c,Context& entry,Thread::Callout& co) {
+    Thread* th=c.th;
+    const auto depth=th->callouts.size();
+    th->callouts.push_back(&co);
+    const u32 locked=win32k::user_unlock_all();
+    ucontext_t* previous=th->in_call.exchange(nullptr);
+    // Each nested call has its own SIGSYS stack. The outer handler's original
+    // ucontext and signal frame remain intact until the syscall returns.
+    if(sigsetjmp(co.back,1)==0){
+        set_signal_stack(th->callout_stacks[depth]);
+        pn_x64_enter_context(&entry);
+    }
+    th->in_call.store(previous);
+    win32k::user_relock(locked);
+    th->callouts.pop_back();
+}
+
+// Native AMD64 dispatcher ABI: 32 bytes of home space, followed by the
+// argument pointer, length and callback ordinal; then the interrupted machine
+// frame. Layout cross-checked against the publicly documented Wine x64
+// dispatcher (dlls/ntdll/signal_x86_64.c). Execution uses Microsoft's ntdll.
+struct CallbackFrame {
+    u64 home[4];
+    u64 buffer;
+    u32 length, ordinal;
+    u64 rip, cs, flags, rsp, ss;
+};
+static_assert(offsetof(CallbackFrame,buffer)==0x20 && offsetof(CallbackFrame,rip)==0x30 &&
+              offsetof(CallbackFrame,rsp)==0x48 && sizeof(CallbackFrame)==0x58);
+
+NTSTATUS user_callback(Call& c,u32 api,const void* in,u32 len,std::vector<u8>* out) {
+    if(!c.th || !g_ntdll.KiUserCallbackDispatcher)return st::NOT_SUPPORTED;
+    if(c.th->callouts.size()>=64)return st::STACK_OVERFLOW;
+    if(!prepare_callback_stack(c.th))return st::NO_MEMORY;
+    const u64 need=0x80+align_up(u64{len},16);
+    if(c.sp()<need+32)return st::STACK_OVERFLOW;
+    const u64 sp=align_down(c.sp()-need,16);
+    if(!AddressSpace::get().writable(sp-8,need+8))return st::STACK_OVERFLOW;
+    Context entry;context_from_uc(c.uc,entry);
+    CallbackFrame frame{};
+    frame.buffer=sp+0x60;frame.length=len;frame.ordinal=api;
+    frame.rip=entry.Rip;frame.cs=entry.SegCs;frame.flags=entry.EFlags;frame.rsp=entry.Rsp;frame.ss=entry.SegSs;
+    std::memcpy(gp<void>(sp),&frame,sizeof(frame));
+    if(len)std::memcpy(gp<void>(frame.buffer),in,len);
+    entry.Rsp=sp;entry.Rip=g_ntdll.KiUserCallbackDispatcher;
+    auto co=std::make_unique<Thread::Callout>();
+    run_callout(c,entry,*co);
+    if(out)*out=std::move(co->out);
+    return co->status;
+}
+
+// Return bridge for direct guest calls. Store the function's RAX result in a
+// separate stack slot and invoke the real NtCallbackReturn using the x64 ABI.
+static u64 guest_return_stub() {
+    static const u64 stub=[]{
+        const u64 svc=pe_export(g_ntdll.base,"NtCallbackReturn");
+        if(!svc)fatal("ntdll has no NtCallbackReturn");
+        u64 base=0,size=kPage;
+        auto& as=AddressSpace::get();
+        if(!nt_success(as.allocate(base,size,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE)))fatal("no memory for the guest call stub");
+        u8 code[]={
+            0x48,0x83,0xec,0x30,                  // sub rsp, 30h
+            0x48,0x89,0x44,0x24,0x20,             // mov [rsp+20h], rax
+            0x48,0x8d,0x4c,0x24,0x20,             // lea rcx, [rsp+20h]
+            0xba,0x08,0x00,0x00,0x00,             // mov edx, 8
+            0x45,0x31,0xc0,                       // xor r8d, r8d
+            0x48,0xb8,0,0,0,0,0,0,0,0,           // mov rax, svc
+            0xff,0xd0,0xcc                       // call rax; int3
+        };
+        std::memcpy(code+24,&svc,8);
+        std::memcpy(gp<void>(base),code,sizeof(code));
+        u32 old=0;
+        if(!nt_success(as.protect(base,size,PAGE_EXECUTE_READ,old)))fatal("cannot protect guest call stub");
+        return base;
+    }();
+    return stub;
+}
+
+u64 guest_call(Call& c,u64 fn,std::initializer_list<u64> args) {
+    if(!c.th || !fn || args.size()>8 || !prepare_callback_stack(c.th))return 0;
+    if(c.sp()<0x200)return 0;
+    // As at the entry of an ordinary Microsoft ABI function: RSP % 16 == 8,
+    // return address at RSP and up to eight arguments with home space.
+    const u64 sp=align_down(c.sp()-0x100,16)+8;
+    if(!AddressSpace::get().writable(sp-8,0x80))return 0;
+    Context entry;context_from_uc(c.uc,entry);
+    entry.Rip=fn;entry.Rsp=sp;
+    *gp<u64>(sp)=guest_return_stub();
+    u64* regs[]={&entry.Rcx,&entry.Rdx,&entry.R8,&entry.R9};
+    size_t i=0;
+    for(u64 arg:args){
+        if(i<4)*regs[i]=arg;
+        else *gp<u64>(sp+0x28+8*(i-4))=arg;
+        ++i;
+    }
+    auto co=std::make_unique<Thread::Callout>();
+    run_callout(c,entry,*co);
+    u64 result=0;
+    if(co->out.size()==sizeof result)std::memcpy(&result,co->out.data(),sizeof result);
+    return result;
+}
+
+NTSYS(NtCallbackReturn){
+    if(!c.th || c.th->callouts.empty())return st::NO_CALLBACK_ACTIVE;
+    auto* co=c.th->callouts.back();
+    const u64 p=c.arg(0);const u32 n=c.arg32(1);
+    co->status=static_cast<NTSTATUS>(c.arg32(2));
+    if(p && n && AddressSpace::get().readable(p,n))co->out.assign(gp<u8>(p),gp<u8>(p)+n);
+    siglongjmp(co->back,1);
+}
 extern "C" char __executable_start;
 void log_own_stack(ucontext_t* u){logf("[x64] thread %d pc %llx",gettid(),(unsigned long long)u->uc_mcontext.gregs[REG_RIP]);}
 static std::atomic<int> g_stop_seen{0};
