@@ -148,6 +148,11 @@ void show_popup(Window* w, const Rect& r);
 Rect default_client_rect(Window* w, const Rect& r);
 // The width of a window's frame, without the caption and the edges of the client area.
 i32 frame_width(const Window* w);
+// What is seen of a top-level window. Its sizing border is there for the mouse only, except at the top: the outline is
+// at the inner edge of it, and around that is the shadow, as far as kShadow (at 96 DPI) goes.
+constexpr i32 kShadow = 22;
+Rect seen_rect(const Window* w);
+bool casts_shadow(const Window* w);
 // The version of Windows this process's program says it is made for, as 0x0A00.
 u32 program_version();
 void offset_window(Window* w, i32 dx, i32 dy);  // with its children
@@ -282,7 +287,8 @@ void update_now(Call& c, Window* w);
 void erase_now(Call& c, Window* w);
 // A part of the screen (screen coordinates) looks different: the host composes it again.
 void damage(const Rect& r);
-void damage(Window* w);  // the whole top-level window
+void damage(Window* w);  // the whole top-level window, with its shadow
+void damage_around(const Rect& r);  // where a window is or was, with its shadow
 // Where a window can draw: its rectangle or client area, less what covers it.
 std::vector<Rect> visible_region(Window* w, bool whole, bool clip_children, bool clip_siblings = true);
 

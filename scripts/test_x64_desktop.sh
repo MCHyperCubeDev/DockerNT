@@ -22,7 +22,8 @@ print(f'[picture {sys.argv[2]}]', *textwrap.wrap(base64.b64encode(out.getvalue()
 E
 }
 picture desktop --wait 90
-picture notepad --run notepad.exe --wait 45 --settle 4 --input 't Hello from Windows on Linux, without a virtual machine.'
+# Moved by its caption, away from the corner.
+picture notepad --run notepad.exe --wait 45 --settle 4 --input 'm 300 15 0' --input 'm 300 15 1' --input 'm 360 60 1' --input 'm 420 95 1' --input 'm 420 95 0' --input 't Hello from Windows on Linux, without a virtual machine.'
 picture explorer --run 'explorer.exe C:\Windows' --wait 45 --settle 8
 picture taskmgr --run taskmgr.exe --wait 45 --settle 6
 picture start --settle 0 --input 'k 91 1' --input 'k 91 0'

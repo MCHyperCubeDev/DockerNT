@@ -284,19 +284,55 @@ void lay_over(Window* w, const Rect& r0) {
     for (size_t i = kids.size(); i-- > 0;) lay_over(kids[i], r);
 }
 
+// The shadow of a window, on what is behind it in those places. It is a little lower than the window.
+void draw_shadow(Window* w, const Rects& where) {
+    const i32 low = dp(4), soft = dp(kShadow) - low;
+    const Rect s = offset(seen_rect(w), 0, low);
+    const u32 deep = w->nc_active ? 120 : 60;
+    // From 0 to 256 across an edge, d being how far inside it a pixel is.
+    auto edge = [&](i32 d) {
+        const i32 t = std::clamp((d + soft) * 256 / (2 * soft), 0, 256);
+        return static_cast<u32>(t * t / 256 * (768 - 2 * t) / 256);
+    };
+    std::vector<u32> across;
+    for (const Rect& r : where) {
+        across.clear();
+        for (i32 x = r.left; x < r.right; ++x) across.push_back(edge(x - s.left) * edge(s.right - 1 - x) / 256);
+        for (i32 y = r.top; y < r.bottom; ++y) {
+            const u32 down = edge(y - s.top) * edge(s.bottom - 1 - y) / 256 * deep;
+            u32* to = frame_pixels() + size_t(y) * g_to.w;
+            for (i32 x = r.left; x < r.right; ++x)
+                if (const u32 a = across[static_cast<size_t>(x - r.left)] * down >> 16) to[x] = mix(0, to[x], a);
+        }
+    }
+}
+
 void compose(const Rect& dirty) {
     Rects left{dirty};
-    struct Later { Window* w; Rects r; };
+    struct Later { Window* w; Rects r; bool shadow = false; };
     std::vector<Later> later;
     if (ready()) {
         for (Window* w = desktop()->first_child(); w && !left.empty(); w = w->next()) {
             if (!w->visible() || !w->surf || w->destroying || view_of(w) != g_to.view) continue;
             if (w->layered && !(w->layered & 8)) continue;  // not told how to look yet
-            Rects mine = intersect_with(left, w->rect());
-            if (mine.empty()) continue;
+            const Rect seen = seen_rect(w);
+            Rects mine = intersect_with(left, seen);
+            // Its shadow falls on what is left without it.
+            auto shadow = [&] {
+                if (!casts_shadow(w)) return;
+                const i32 n = dp(kShadow);
+                Rects around = intersect_with(left, Rect{seen.left - n, seen.top - n, seen.right + n, seen.bottom + n});
+                subtract(around, seen);
+                if (!around.empty()) later.push_back({w, around, true});
+            };
+            if (mine.empty()) {
+                shadow();
+                continue;
+            }
             if (w->has_shape) mine = intersect_all(mine, shifted(Rects(w->shape.begin(), w->shape.end()), w->rect().left, w->rect().top));
             if ((w->layered & ~0x88 && !((w->layered & 7) == 2 && w->alpha == 255)) || see_through(w)) {
                 later.push_back({w, mine});
+                shadow();
                 continue;
             }
             for (const Rect& r : mine) {
@@ -305,6 +341,7 @@ void compose(const Rect& dirty) {
                 if (w->overlays) lay_over(w, r);
                 subtract(left, r);
             }
+            shadow();
         }
     }
     const u32* bg = g_to.view ? nullptr : reinterpret_cast<const u32*>(display().background);
@@ -314,11 +351,16 @@ void compose(const Rect& dirty) {
             if (bg) std::memcpy(to + r.left, bg + size_t(y) * g_to.w + r.left, size_t(r.width()) * 4);
             else std::fill(to + r.left, to + r.right, 0x00202020);
         }
-    for (size_t i = later.size(); i-- > 0;)
+    for (size_t i = later.size(); i-- > 0;) {
+        if (later[i].shadow) {
+            draw_shadow(later[i].w, later[i].r);
+            continue;
+        }
         for (const Rect& r : later[i].r) {
             blend_window(later[i].w, r);
             if (later[i].w->overlays) lay_over(later[i].w, r);
         }
+    }
     if (ready()) draw_caret(frame_pixels(), g_to.w, g_to.h, dirty);
 }
 

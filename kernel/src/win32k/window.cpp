@@ -102,6 +102,25 @@ i32 frame_width(const Window* w) {
     return edge || modal ? 3 : (s & WS_BORDER) ? 1 : 0;
 }
 
+Rect seen_rect(const Window* w) {
+    Rect r = w->rect();
+    const u32 s = w->style();
+    if (w->child() || !w->top_level() || w->view_w || w->has_shape || (w->layered & 5) || (s & (WS_MINIMIZE | WS_MAXIMIZE))) return r;
+    if (!(s & WS_THICKFRAME) && ((s & WS_CAPTION) != WS_CAPTION || w->thin)) return r;
+    // Where a program has made it part of its client area, it is the program's to draw.
+    const i32 n = frame_width(w) - 1;
+    const Rect& cl = w->client();
+    if (cl.left - r.left > n) r.left += n;
+    if (r.right - cl.right > n) r.right -= n;
+    if (r.bottom - cl.bottom > n) r.bottom -= n;
+    return r;
+}
+
+bool casts_shadow(const Window* w) {
+    const Rect a = seen_rect(w), &b = w->rect();
+    return a.left != b.left || a.right != b.right || a.bottom != b.bottom;
+}
+
 namespace {
 
 // Whose the desktop is for programs: a thread of the session's csrss (stand_ins in ke.hpp).
@@ -695,7 +714,7 @@ NTSYS(NtUserCreateWindowEx) {
 
 // What w covered in its parent (or on the screen) shows again.
 static void uncover(Window* w, const Rect& r) {
-    if (w->parent() == desktop()) damage(r);
+    if (w->parent() == desktop()) damage_around(r);
     else if (w->parent() && really_visible(w->parent())) invalidate(w->parent(), &r, true, true);
 }
 
