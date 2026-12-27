@@ -95,7 +95,15 @@ try {
       await wait(5000);
       open('one.html', 'First article');
       await wait(4000);
-      const before = small(await page.screenshot()), light = before.reduce((a, b) => a + b, 0) / before.length;
+      // What is there when the article has all its pictures: until then it still changes by itself.
+      let before = small(await page.screenshot());
+      for (let i = 0, same = 0; i < 30 && same < 3; ++i) {
+        await wait(1000);
+        const now = small(await page.screenshot());
+        same = difference(before, now) < 1 ? same + 1 : 0;
+        before = now;
+      }
+      const light = before.reduce((a, b) => a + b, 0) / before.length;
       result(light > 150, `${name} goes on after the page was loaded again during a video, ${light.toFixed(0)} light`);
       for (const [how, query] of [['the page is loaded again', 'any'], ['it is loaded once more', 'any'], ['a browser without WebGPU takes over', '0']]) {
         await page.goto(`${address}?gpu=${query}`);
