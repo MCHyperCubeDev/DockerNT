@@ -1,0 +1,8 @@
+AudioEndpointBuilder: automatic
+  runs
+Audiosrv: automatic
+  runs
+  stopped
+  started
+exit code 0
+[exit 0]

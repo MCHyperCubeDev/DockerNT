@@ -726,7 +726,8 @@ static const std::map<std::u16string, std::u16string>& regrouped() {
     static const std::map<std::u16string, std::u16string> groups = {
         {u"EVENTSYSTEM", u"LocalService"}, {u"EVENTLOG", u"LocalService"}, {u"DHCP", u"LocalService"},
         {u"SSDPSRV", u"LocalService"}, {u"NETPROFM", u"LocalService"}, {u"WINHTTPAUTOPROXYSVC", u"LocalService"},
-        {u"PROFSVC", u"netsvcs"}, {u"CAMSVC", u"appmodel"}};
+        {u"PROFSVC", u"netsvcs"}, {u"CAMSVC", u"appmodel"},
+        {u"AUDIOSRV", u"DcomLaunch"}, {u"AUDIOENDPOINTBUILDER", u"DcomLaunch"}};  // ours, which only run
     return groups;
 }
 
@@ -764,7 +765,7 @@ static void fix_service(RegNode& n) {
         std::erase_if(n.values, [](auto& v) { return upcase(v.name) == u"GROUP"; });  // one in a group cannot be delayed
     }
     static const std::unordered_set<std::u16string> automatic = {u"RPCSS", u"RPCEPTMAPPER", u"DCOMLAUNCH", u"POWER",
-                                                                 u"DNSCACHE", u"NSI", u"LSM"};
+                                                                 u"DNSCACHE", u"NSI", u"LSM", u"AUDIOSRV", u"AUDIOENDPOINTBUILDER"};
     RegValue *start = nullptr, *account = nullptr;
     u32 type = 0;
     for (auto& v : n.values) {
@@ -863,6 +864,12 @@ void reg_load(RegNode& n) {
     if (n.parent && n.parent->parent && upcase(n.parent->name) == u"SERVICES" &&
         upcase(n.parent->parent->name).compare(0, 10, u"CONTROLSET") == 0)
         fix_service(n);
+    // The services for sound are our own library, as is what programs load (driver/audio/service.cpp).
+    if (n.parent && n.parent->parent && upcase(n.name) == u"PARAMETERS" && upcase(n.parent->parent->name) == u"SERVICES" &&
+        (upcase(n.parent->name) == u"AUDIOSRV" || upcase(n.parent->name) == u"AUDIOENDPOINTBUILDER")) {
+        n.values.clear();
+        set_sz(n, u"ServiceDll", u"%SystemRoot%\\System32\\pntaudio.dll", reg::REG_EXPAND_SZ);
+    }
     if (n.parent && upcase(n.name) == u"CONTROL" && upcase(n.parent->name).compare(0, 10, u"CONTROLSET") == 0) {
         set_dword(n, u"AutostartDelay", 1);  // seconds, for services with DelayedAutostart
         // With this much memory each service would get a process of its own. No phone has 64 GB.

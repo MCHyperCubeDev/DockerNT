@@ -50,7 +50,7 @@ try {
     let pictures = 0, pictureBytes = 0, presents = 0;
     page.on('websocket', s => s.on('framereceived', ({payload}) => {
       if (typeof payload === 'string') presents += payload.startsWith('k ');
-      else ++pictures, pictureBytes += payload.length;
+      else if (payload.readUInt16LE(4)) ++pictures, pictureBytes += payload.length;
     }));
     page.on('pageerror', e => console.log(`[page] ${e}`));
     await page.goto(`${address}?gpu=${gpu}`);
