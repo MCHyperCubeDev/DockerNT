@@ -42,6 +42,7 @@ def main():
     print('\n'.join(out.splitlines()[-100:]))
     if r.returncode!=0 or 'Microsoft Windows [Version' not in out:
         raise SystemExit(f'cmd.exe boot not verified (exit {r.returncode}); inspect cmd-boot.log')
+    print(next(line for line in out.splitlines() if 'Microsoft Windows [Version' in line))
     print('PASS: genuine Microsoft cmd.exe /c ver completed natively')
 
 if __name__=='__main__': main()

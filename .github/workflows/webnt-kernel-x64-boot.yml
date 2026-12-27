@@ -30,11 +30,16 @@ jobs:
           sudo sysctl kernel.yama.ptrace_scope=0
       - name: Import official Windows x64 root and attempt cmd.exe
         run: python3 scripts/test_kernel_x64_boot.py
-      - name: Upload diagnostic logs only
+      - name: Attempt actual Windows Win32 About dialog
+        run: python3 scripts/test_kernel_x64_gui.py
+      - name: Upload diagnostic logs and verified GUI frame only
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: webnt-x64-boot-log
-          path: build/kernel-x64/cmd-boot.log
+          path: |
+            build/kernel-x64/cmd-boot.log
+            build/kernel-x64/gui-test/winver.log
+            build/kernel-x64/gui-test/winver.bmp
           if-no-files-found: warn
           retention-days: 7
