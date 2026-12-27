@@ -33,6 +33,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Tools
         run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet  # room for Windows with Edge, and Chrome
           sudo apt-get update -q
           sudo apt-get install -y -q ninja-build ccache zlib1g-dev p7zip-full ffmpeg
           pip install --break-system-packages ziglang==0.17.0
@@ -71,6 +72,7 @@ jobs:
           cat /tmp/fetch.txt
           echo "ESD=$(python3 scripts/test_x64_media.py --fetch-only | tail -1)" >> "$GITHUB_ENV"
       - name: Install it
+        id: install
         run: |
           ./scripts/install_x64.sh "$ESD" pnt --edge
           rm "$ESD"
@@ -79,7 +81,7 @@ jobs:
       - name: In the browser
         run: timeout 600 ./scripts/test_webgpu_x64.sh --live pnt build/browser-tool
       - name: How much is sent
-        if: always()
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           WEBNT_GPU_PACK: 1  # as when the browser is somewhere else
         run: timeout 600 ./scripts/test_webgpu_x64.sh --traffic pnt build/browser-tool
