@@ -38,6 +38,7 @@ bool open(const char* name);  // the gateway's socket (web/desktop/gateway.py); 
 size_t send(const std::string& message);  // how many bytes that took
 void pack_from_now_on();
 bool receive(std::string& message);  // the next one; false when the browser has gone
+bool failed();                       // it is there still, and has given up this connection: its GPU was lost
 // The gateway has a socket for as long as somebody looks at the desktop: a connection to it, or -1.
 int next_viewer();
 void say_lost(int viewer);  // closes that: the windows are drawn again, by which their programs find out

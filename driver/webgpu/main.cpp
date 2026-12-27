@@ -227,13 +227,11 @@ void listen_thread() {
     while (link::receive(m)) told(m);
     // What the program has on the GPU is gone. It is told when somebody looks again: it asks for a GPU at once then, and gets
     // the processor when there is none.
-    g_header->left = 1;
+    g_header->left = !link::failed();
     away();
-    // The page's end takes a moment to arrive at the gateway. If somebody is there still, only this connection has failed.
-    usleep(100000);
-    int viewer = link::next_viewer(), waited = 0;
-    if (viewer >= 0) g_header->left = 0;
-    while (viewer < 0 && ((viewer = link::next_viewer()) < 0)) {
+    usleep(100000);  // the page's end takes a moment to arrive at the gateway too
+    int viewer, waited = 0;
+    while ((viewer = link::next_viewer()) < 0) {
         usleep(200000);
         // Loading the page again takes a moment. Chrome ends a GPU process that says nothing for longer.
         waited = unanswered() ? waited + 1 : 0;

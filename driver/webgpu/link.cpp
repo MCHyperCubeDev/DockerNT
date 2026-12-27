@@ -23,6 +23,7 @@ namespace {
 
 int g_socket = -1;
 std::string g_name;
+bool g_failed = false;
 std::mutex g_mu;
 
 bool read_all(void* to, size_t n) {
@@ -122,6 +123,8 @@ int next_viewer() {
     return s >= 0 || g_name.empty() ? s : reach(g_name + "-none");
 }
 
+bool failed() { return g_failed; }
+
 void say_lost(int viewer) {
     (void)!::send(viewer, "lost\n", 5, MSG_NOSIGNAL);
     close(viewer);
@@ -174,7 +177,12 @@ bool receive(std::string& message) {
             memcpy(&part[i], &x, 4);
         }
         for (; m && i < n; ++i) part[i] = char(part[i] ^ char(mask[i & 3]));
-        if (kind == 8) return false;
+        if (kind == 8) {
+            // Browsers say 1001, going away, when the page is closed or loaded again (RFC 6455, 7.4.1). gpu.js gives no reason.
+            const int code = n < 2 ? 0 : u8(part[0]) << 8 | u8(part[1]);
+            g_failed = code != 1001;
+            return false;
+        }
         if (kind == 9) frame(10, part.data(), n);
         if (kind > 2) continue;
         if (kind) packed = h[0] & 64;

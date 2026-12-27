@@ -13,7 +13,7 @@ import sys
 import time
 
 LIBC = ctypes.CDLL(None)
-AT = {name: i * 4 for i, name in enumerate(('head', 'tail', 'completed', 'sleeping', 'waiting', 'lost', 'ready'))}  # Header, driver/common/protocol.hpp
+AT = {name: i * 4 for i, name in enumerate(('head', 'tail', 'completed', 'sleeping', 'waiting', 'lost', 'ready'))} | {'left': 232}  # Header, driver/common/protocol.hpp
 HEADER, RING = 4096, 16 << 20
 
 
@@ -59,7 +59,7 @@ def run(program, viewer, reads=False, late=False):
 
     def flush(serial):
         put(1, serial, 0)
-        struct.pack_into('<I', shared, AT['head'], at)
+        ctypes.c_uint32.from_address(address + AT['head']).value = at  # at once: pack_into writes zeros first, and pntgpu may see them
         struct.pack_into('<I', shared, AT['sleeping'], 0)
         LIBC.syscall(202, ctypes.c_void_p(address + AT['sleeping']), 1, 1, None, None, 0)  # FUTEX_WAKE
     if reads:  # a copy from memory into a buffer that the program reads
@@ -119,7 +119,34 @@ def begin(program):
     print('ok      the page is loaded again while the program starts')
 
 
+def closes(program, code, left):
+    """The browser closes the connection while the gateway is there: the page is loaded again at once (1001), or its GPU was lost."""
+    name = f'closes{os.getpid()}{code}'
+    gateway = listener(name)
+    memory = os.memfd_create('ring')
+    os.ftruncate(memory, HEADER + RING)
+    kernel, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    gpu = subprocess.Popen([program], stdin=theirs, stdout=memory, env={'WEBNT_GPU': name})
+    theirs.close()
+    shared = mmap.mmap(memory, HEADER + RING)
+    get = lambda what: struct.unpack_from('<I', shared, AT[what])[0]  # noqa: E731
+    browser, _ = gateway.accept()
+    hello = b'webgpu\nnumber 3'
+    browser.sendall(bytes([0x82, len(hello)]) + hello)
+    assert until(lambda: get('ready')) and not get('lost'), 'it did not start'
+    why = struct.pack('>H', code) if code else b''
+    mask = b'\x12\x34\x56\x78'
+    browser.sendall(bytes([0x88, 0x80 | len(why)]) + mask + bytes(a ^ b for a, b in zip(why, mask)))
+    assert until(lambda: get('lost')), 'the program does not find out'
+    assert get('left') == left, f'closed with {code}, and left is {get("left")}'
+    kernel.close()
+    assert until(lambda: gpu.poll() is not None), 'it outlives the program'
+    print(f'ok      the browser {"has gone and is back at once" if left else "has lost its GPU"}')
+
+
 begin(sys.argv[1])
+closes(sys.argv[1], 1001, 1)
+closes(sys.argv[1], 0, 0)
 for which in ('', '-none'):
     run(sys.argv[1], which)
     run(sys.argv[1], which, reads=True)
