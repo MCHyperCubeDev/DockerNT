@@ -5,6 +5,7 @@ line with a delay and a bandwidth, looks at the film of stand_in.py.
     tests/x64/desktop/far.py [gateway.py]
 """
 import asyncio
+import hmac
 import os
 import struct
 import subprocess
@@ -47,6 +48,10 @@ async def pipe(reader, writer, delay, rate):
     finally:
         taking.cancel()
         writer.close()
+
+
+END = int(time.time()) + 3600
+COOKIE = f'webnt={END}.' + hmac.new(b'c', str(END).encode(), 'sha256').hexdigest()
 
 
 async def look(cookie, delay, megabits):
@@ -109,7 +114,7 @@ async def main():
                     break
                 except OSError:
                     await asyncio.sleep(0.1)
-            rate, age, late, used = await look('webnt=c', delay, megabits)
+            rate, age, late, used = await look(COOKIE, delay, megabits)
         finally:
             gateway.kill()
             host.kill()
