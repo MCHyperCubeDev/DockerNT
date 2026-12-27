@@ -39,6 +39,8 @@ jobs:
           build/browser-tool/node_modules/.bin/playwright install --with-deps chromium
       - name: Present real Windows frame in browser WebGPU and compare all pixels
         run: node tests/x64/browser_capture.mjs
+      - name: Live browser mouse interaction with actual Windows dialog
+        run: python3 scripts/test_kernel_x64_live.py
       - name: Upload diagnostic logs and verified GUI frame only
         if: always()
         uses: actions/upload-artifact@v4
@@ -52,5 +54,10 @@ jobs:
             build/kernel-x64/gui-test/winver-incomplete.png
             build/kernel-x64/gui-test/WebNT-winver.html
             build/kernel-x64/gui-test/WebNT-winver-browser.png
+            build/kernel-x64/live-test/winver.log
+            build/kernel-x64/live-test/native-before.png
+            build/kernel-x64/live-test/native-after.png
+            build/kernel-x64/live-test/browser-before.png
+            build/kernel-x64/live-test/browser-after.png
           if-no-files-found: warn
           retention-days: 7

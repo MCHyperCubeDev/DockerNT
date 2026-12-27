@@ -1,0 +1,44 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<title>WebNT live</title><style>
+:root{color-scheme:dark;font:14px system-ui;background:#14191f;color:#e8edf2}
+body{margin:0;padding:16px;display:grid;justify-items:center;gap:10px}
+header{width:min(1024px,100%);display:flex;justify-content:space-between}
+canvas{max-width:100%;height:auto;outline:1px solid #46566a;touch-action:none}
+</style></head><body><header><strong>WebNT · 实时原生 Windows 会话</strong><span id="state">等待客体画面</span></header>
+<canvas id="screen" width="1024" height="768" tabindex="0"></canvas>
+<script type="module">
+const canvas=document.querySelector('#screen'), status=document.querySelector('#state'), ctx=canvas.getContext('2d',{alpha:false});
+const token='__SESSION_TOKEN__', hdr={'X-WebNT-Token':token};
+let tag='', frame=0, queue=Promise.resolve(), lastButton=0;
+async function present(){
+ try{
+  const response=await fetch('/frame',{headers:{...hdr,...(tag?{'If-None-Match':tag}:{})},cache:'no-store'});
+  if(response.ok){
+   const img=await createImageBitmap(await response.blob());
+   if(canvas.width!==img.width||canvas.height!==img.height){canvas.width=img.width;canvas.height=img.height;}
+   ctx.drawImage(img,0,0);img.close();tag=response.headers.get('ETag')||'';
+   document.body.dataset.frames=String(++frame);status.textContent='实时帧 '+frame+' · '+canvas.width+'×'+canvas.height;
+   document.body.dataset.ready='true';
+  }
+ }catch(e){status.textContent='连接错误: '+e.message}
+ setTimeout(present,150);
+}
+function emit(event){
+ queue=queue.then(async()=>{
+  const r=await fetch('/input',{method:'POST',headers:{...hdr,'Content-Type':'application/json'},body:JSON.stringify(event)});
+  if(!r.ok)throw Error('input '+r.status);
+ }).catch(e=>status.textContent=e.message);
+}
+function pointer(e){
+ const r=canvas.getBoundingClientRect();
+ const x=Math.min(canvas.width-1,Math.max(0,Math.floor((e.clientX-r.left)*canvas.width/r.width)));
+ const y=Math.min(canvas.height-1,Math.max(0,Math.floor((e.clientY-r.top)*canvas.height/r.height)));
+ lastButton=e.buttons&7;emit({type:'pointer',x,y,buttons:lastButton});
+}
+canvas.addEventListener('pointerdown',e=>{canvas.focus();canvas.setPointerCapture(e.pointerId);pointer(e);e.preventDefault();});
+canvas.addEventListener('pointerup',pointer);canvas.addEventListener('pointermove',e=>{if(e.buttons||lastButton)pointer(e);});
+canvas.addEventListener('contextmenu',e=>e.preventDefault());
+function key(e,down){const vk=e.keyCode;if(vk>0&&vk<255){emit({type:'key',vk,down});e.preventDefault();}}
+canvas.addEventListener('keydown',e=>key(e,true));canvas.addEventListener('keyup',e=>key(e,false));
+present();
+</script></body></html>
