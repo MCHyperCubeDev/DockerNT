@@ -808,7 +808,6 @@ struct Factory final : Object<IClassFactory> {
     HRESULT STDMETHODCALLTYPE CreateInstance(IUnknown* outer, REFIID id, void** out) override {
         if (!out) return E_POINTER;
         *out = nullptr;
-        missing("(asked for the devices)", id);
         return outer ? CLASS_E_NOAGGREGATION : hand_out(new Enumerator, id, out);
     }
     HRESULT STDMETHODCALLTYPE LockServer(WINBOOL lock) override {
