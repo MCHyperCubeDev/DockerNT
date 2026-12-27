@@ -7,7 +7,7 @@
   "catalog": "https://download.microsoft.com/download/94d0e279-394d-40cf-a23a-3f466694fe27/products.xml",
   "catalog_page": "https://www.microsoft.com/en-us/download/details.aspx?id=108844",
   "filename": "26300.9457.260913-1737.26h2_ge_release_svc_refresh_CLIENTCONSUMER_RET_x64FRE_en-us.esd",
-  "url": "https://dl.delivery.mp.microsoft.com/filestreamingservice/files/3d9e62bb-e92f-443e-94da-fc4e03021048/26300.9457.260913-1737.26h2_ge_release_svc_refresh_CLIENTCONSUMER_RET_x64FRE_en-us.esd",
+  "url": "http://dl.delivery.mp.microsoft.com/filestreamingservice/files/3d9e62bb-e92f-443e-94da-fc4e03021048/26300.9457.260913-1737.26h2_ge_release_svc_refresh_CLIENTCONSUMER_RET_x64FRE_en-us.esd",
   "size": 6205178813,
   "sha256": "f70f55d199fcfde2b19303254bd6853d04c089e5c2aa2907de3e3a44001c1300"
 }

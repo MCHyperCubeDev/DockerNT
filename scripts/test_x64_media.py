@@ -18,7 +18,7 @@ FILES = ['ntdll.dll', 'win32u.dll', 'kernel32.dll', 'kernelbase.dll', 'apisetsch
 
 def validate_spec(spec):
     url = urllib.parse.urlsplit(spec['url'])
-    if (url.scheme != 'https' or url.hostname != 'dl.delivery.mp.microsoft.com'
+    if (url.scheme not in ('http', 'https') or url.hostname != 'dl.delivery.mp.microsoft.com'
             or url.username or url.password or url.port or url.query or url.fragment
             or not url.path.startswith('/filestreamingservice/files/')
             or url.path.rsplit('/', 1)[-1] != spec['filename']
@@ -51,7 +51,10 @@ def download(directory, spec):
         return final
     if not part.exists() or part.stat().st_size < spec['size']:
         print(f'Downloading Microsoft {spec["release"]} {spec["architecture"]}: {spec["size"]} bytes', flush=True)
-        subprocess.run(['curl', '--fail', '--show-error', '--location', '--proto', '=https', '--proto-redir', '=https',
+        # The Microsoft HTTPS catalog explicitly publishes an HTTP ESD URL.
+        # The pinned SHA-256 and size below authenticate the downloaded bytes;
+        # never disable TLS verification for HTTPS redirects.
+        subprocess.run(['curl', '--fail', '--show-error', '--no-progress-meter', '--location', '--proto', '=http,https', '--proto-redir', '=http,https',
                         '--retry', '3', '--retry-delay', '2', '--connect-timeout', '20', '--max-time', '1500',
                         '--continue-at', '-', '--output', str(part), spec['url']], check=True)
     verify(part, spec)
