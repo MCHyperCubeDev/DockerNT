@@ -139,6 +139,10 @@ static void draw() {
     }
     if (g_items.empty() && !g_typed.empty())
         c.text(ui::word(ui::Word::NoMatch), {v.left, v.top, v.right, v.top + px(60)}, ui::kFaint, ui::font(12), DT_CENTER);
+    if (g_looking && g_all.empty()) {  // the first time this takes a while
+        const bool chinese = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_CHINESE;
+        c.text(chinese ? L"正在加载应用…" : L"Loading apps…", {v.left, v.top + px(90), v.right, v.top + px(150)}, ui::kFaint, ui::font(12), DT_CENTER);
+    }
     int tall = v.bottom - v.top;
     if (g_height > tall) {  // where the view is in the whole
         int len = std::max(px(24), tall * tall / g_height), at = v.top + (tall - len) * g_scroll / (g_height - tall);

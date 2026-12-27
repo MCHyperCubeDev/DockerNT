@@ -35,11 +35,11 @@ try {
   const page = await context.newPage();
   page.on('pageerror', e => { throw e; });
   await page.goto(url);
-  await page.fill('#password', 'wrong');
-  await page.click('button');
-  await page.waitForSelector('#wrong:target');
-  await page.fill('#password', 'right & proper');
-  await page.click('button');
+  await page.fill('input[type=password]', 'wrong');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('text=not the password');
+  await page.fill('input[type=password]', 'right & proper');
+  await page.keyboard.press('Enter');
   const pixel = (x, y) => page.evaluate(([x, y]) => [...document.getElementById('screen').getContext('2d').getImageData(x, y, 1, 1).data], [x, y]);
   await until('the picture, with its colours', async () => String(await pixel(300, 200).catch(() => '')) === '32,64,96,255');
   await until('the size of the page', () => told.includes('z 640 480\n'));
@@ -62,6 +62,23 @@ try {
   await until('keys', () => told.includes('k 160 1\nk 65 1\nk 65 0\nk 160 0\n'));
   await page.keyboard.insertText('记事本');
   await until('text of an input method', () => told.includes('t 记事本\n'));
+
+  const mixed = page.evaluate(async () => {
+    const canvas = document.getElementById('screen'), paint = canvas.getContext('2d');
+    const seen = new Set();
+    let mixed = 0;
+    for (const end = performance.now() + 2500; performance.now() < end; await new Promise(requestAnimationFrame)) {
+      const colours = new Set([5, 125, 245, 365, 475].map(y => String(paint.getImageData(300, y, 1, 1).data)));
+      if (colours.size > 1) ++mixed;
+      for (const c of colours) seen.add(c);
+    }
+    return [mixed, seen.size];
+  });
+  await page.keyboard.press('F9');
+  const [torn, colours] = await mixed;
+  assert.ok(colours >= 3, `${colours} colours came`);
+  assert.equal(torn, 0, 'a picture was shown that was not whole');
+  console.log('ok      only whole pictures, while all of it changes all the time');
 
   const cookie = (await context.cookies())[0];
   assert.ok(cookie.httpOnly && cookie.sameSite === 'Strict');

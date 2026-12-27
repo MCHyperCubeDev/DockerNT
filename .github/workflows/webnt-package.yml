@@ -1,0 +1,182 @@
+# The package to run WebNT with, in Docker and directly, and the two ways it gets Windows: the download, on Linux, and the files of
+# the running Windows, in WSL 2. The package has our own programs only; nothing of Windows is cached or uploaded.
+name: WebNT package
+on:
+  push:
+    branches: [main, 'claude/**']
+    paths:
+      - 'launch/**'
+      - 'kernel/**'
+      - 'setup/**'
+      - 'shell/**'
+      - 'web/desktop/**'
+      - 'web/ui/**'
+      - 'scripts/build_pages.sh'
+      - 'scripts/*_package.sh'
+      - 'scripts/run_desktop_x64.sh'
+      - 'scripts/win11_x64_image*.json'
+      - 'tests/x64/*.py'
+      - '.github/workflows/webnt-package.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: webnt-package-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Room for Windows  # the runner's disk is nearly full of tools that we do not use
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet; df -h /
+      - name: Tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q ninja-build ccache shellcheck
+          pip install --break-system-packages ziglang==0.17.0
+          printf '#!/bin/sh\nexec python3 -m ziglang "$@"\n' | sudo tee /usr/local/bin/zig >/dev/null
+          sudo chmod +x /usr/local/bin/zig
+      - uses: actions/cache@v4  # what the compilers made of our own sources
+        with:
+          path: |
+            ~/.cache/zig
+            ~/.cache/ccache
+          key: webnt-compilers-${{ github.sha }}
+          restore-keys: webnt-compilers-
+      - run: shellcheck launch/*.sh scripts/*_package.sh scripts/build_pages.sh
+      - name: Build
+        env:
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+        run: ./scripts/build_package.sh
+      - run: python3 tests/x64/test_live.py
+      - run: python3 tests/x64/test_fetch.py
+      - name: The page that asks where Windows comes from
+        run: |
+          npm --prefix build/browser-tool install --no-save --ignore-scripts --no-audit --no-fund playwright@1.66.1
+          build/browser-tool/node_modules/.bin/playwright install --with-deps chromium >/dev/null
+          node tests/x64/desktop/setup.mjs build/browser-tool
+      - uses: actions/upload-artifact@v4
+        with:
+          name: webnt-x64
+          path: build/package/webnt/
+          retention-days: 7
+
+  linux:
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        how: [docker, direct]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Room for Windows  # the runner's disk is nearly full of tools that we do not use
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet; df -h /
+      - uses: actions/download-artifact@v4
+        with: {name: webnt-x64, path: webnt}
+      - name: Tools
+        run: |
+          pip install --break-system-packages -q pillow
+          sudo sysctl kernel.yama.ptrace_scope=1  # as Ubuntu has it
+      - name: Said on the command line, in English
+        if: matrix.how == 'direct'
+        run: POCKETNT_DPI=144 bash webnt/webnt.sh start --direct --source download --language en-US
+      - name: Chosen in the browser, in Chinese
+        if: matrix.how == 'docker'
+        run: |
+          bash webnt/webnt.sh start --docker &
+          until [[ $(docker inspect -f '{{.State.Running}}' webnt 2>/dev/null) == true ]] && curl -sfo /dev/null http://127.0.0.1:8080/; do sleep 1; done
+          WEBNT_PASSWORD=$(docker exec webnt cat /data/password) python3 tests/x64/choose.py http://127.0.0.1:8080 download zh-CN
+          wait $!
+      - run: ./scripts/test_package.sh out ${{ matrix.how == 'direct' && '~/.local/share/webnt' || '' }}
+      - name: In a browser
+        run: |
+          export WEBNT_PASSWORD=$(docker exec webnt cat /data/password 2>/dev/null || cat ~/.local/share/webnt/password)
+          npm --prefix build/browser-tool install --no-save --ignore-scripts --no-audit --no-fund playwright@1.66.1
+          build/browser-tool/node_modules/.bin/playwright install --with-deps chromium >/dev/null
+          node tests/x64/desktop/windows.mjs http://127.0.0.1:8080/ out build/browser-tool
+      - name: After it was cut off while it wrote its caches
+        if: matrix.how == 'direct'
+        run: |
+          bash webnt/webnt.sh stop --direct
+          find ~/.local/share/webnt/rootfs -path '*/Caches/*' -type f -printf '%s %P\n' | sort | tee /tmp/caches.txt
+          grep -q '^16384 .*cversions' /tmp/caches.txt  # what the shell maps when it starts
+          find ~/.local/share/webnt/rootfs -path '*/Caches/cversions*' -type f -exec truncate -s 0 {} +
+          bash webnt/webnt.sh start --direct
+          mkdir out/again
+          at=~/.local/share/webnt
+          python3 $at/app/scripts/desktop_picture.py webnt out/again/desktop.png --wait 90
+          python3 $at/app/scripts/desktop_picture.py webnt out/again/explorer.png --run 'explorer.exe C:\Windows' --wait 60
+          cp $at/out/desktop.log out/again/
+          grep -B3 -A3 'access violation' out/again/desktop.log || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "webnt-${{ matrix.how }}-linux-logs", path: out/, if-no-files-found: warn, retention-days: 7}
+
+  windows:
+    needs: package
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run: {shell: pwsh}
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: webnt-x64, path: webnt}
+      - name: Docker in WSL 2
+        run: |
+          $env:WSL_UTF8 = 1
+          wsl --version
+          wsl --install -d Ubuntu-24.04 --no-launch
+          wsl --set-default Ubuntu-24.04
+          Start-Sleep 20
+          wsl -l -v
+          wsl -d Ubuntu-24.04 -u root --exec bash tests/x64/prepare_wsl.sh
+          if ($LASTEXITCODE) { exit 1 }
+          # Docker Desktop keeps its WSL running. Here it would end when no program of Windows uses it.
+          Start-Process wsl -WindowStyle Hidden -ArgumentList '-d', 'Ubuntu-24.04', '-u', 'root', '--exec', 'sleep', 'infinity'
+          # What Docker Desktop would have put there.
+          mkdir shim | Out-Null
+          "@python `"$PWD\tests\x64\docker_in_wsl.py`" %*" | Out-File -Encoding ascii shim\docker.cmd
+          "$PWD\shim" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      - name: Protect lsass, as a Windows 11 that was set up lately does
+        run: reg add HKLM\SYSTEM\CurrentControlSet\Control\Lsa /v RunAsPPL /t REG_DWORD /d 2 /f
+      - name: Take the files of this Windows, chosen in the browser
+        run: |
+          (Get-Command docker).Source
+          $p = Start-Process cmd -ArgumentList '/c', 'webnt\webnt.cmd start -NoBrowser < nul' -NoNewWindow -PassThru
+          for ($i = 0; $i -lt 180; ++$i) { try { Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8080/ | Out-Null; break } catch { Start-Sleep 1 } }
+          $env:WEBNT_PASSWORD = docker exec webnt cat /data/password
+          python tests\x64\choose.py http://127.0.0.1:8080 local
+          if ($LASTEXITCODE) { exit 1 }
+          $p.WaitForExit(60000)
+          if (Get-ChildItem $env:TEMP -Filter 'webnt-*') { throw 'the copy of the registry is still there' }
+          docker inspect -f '{{json .Mounts}}' webnt
+      - run: wsl -d Ubuntu-24.04 -u root --exec bash scripts/test_package.sh out/docker
+      - name: Again, without Docker
+        run: |
+          cmd /c "webnt\webnt.cmd stop < nul"
+          cmd /c "webnt\webnt.cmd start -Direct -Source local -NoBrowser < nul"
+          if ($LASTEXITCODE) { exit 1 }
+          Start-Sleep 30  # WSL would have ended by then if nothing kept it
+          (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8080/).StatusCode
+          if (Get-ChildItem $env:TEMP -Filter 'webnt-*') { throw 'the copy of the registry is still there' }
+      - run: wsl -d Ubuntu-24.04 -u root --exec bash scripts/test_package.sh out/direct /root/.local/share/webnt
+      - name: In a browser of this Windows
+        run: |
+          $env:WEBNT_PASSWORD = wsl -d Ubuntu-24.04 -u root --exec cat /root/.local/share/webnt/password
+          npm --prefix build/browser-tool install --no-save --ignore-scripts --no-audit --no-fund playwright@1.66.1
+          build\browser-tool\node_modules\.bin\playwright.cmd install chromium | Out-Null
+          node tests/x64/desktop/windows.mjs http://127.0.0.1:8080/ out build/browser-tool
+      - if: failure()
+        run: |
+          wsl -d Ubuntu-24.04 -u root --exec bash tests/x64/wsl_state.sh
+          Get-ChildItem $env:TEMP\wsl-crashes -ErrorAction SilentlyContinue
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: webnt-x64-windows-logs, path: out/, if-no-files-found: warn, retention-days: 7}

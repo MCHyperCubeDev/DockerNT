@@ -8,17 +8,22 @@ WEBNT_PASSWORD or made up and printed; and without a certificate it only listens
 or give --cert and --key. Needs nothing but Python.
 
 What goes over the WebSocket. To the browser, text: the session's own lines (kernel/src/win32k/host.cpp), of which it
-uses q, p, w, n and x, and "f <width> <height>" for the size of the screen. To the browser, binary: x, y, width and
-height as 16-bit little-endian numbers, then the pixels (BGRX) deflated; or four zeros, then sound: 48000 frames a second,
-left and right as 16-bit little-endian numbers. From the browser: "s 1" when it can play sound and "s 0" when not, "a" for each picture it has
+uses q, p, w, n and x, "f <width> <height>" for the size of the screen, and "s <percent>" for how large Windows draws. To
+the browser, binary: what changed, always whole: x, y, width, height, the rows in a strip and the number of strips as 16-bit
+little-endian numbers, the length of each strip as 32-bit ones, then the strips, their pixels (BGRX) deflated. Or four zeros,
+then sound: 48000 frames a second, left and right as 16-bit little-endian numbers. From the browser: "s 1" when it can play
+sound and "s 0" when not, "a" for each picture it has
 drawn, "z <width> <height>" for the size it wants, and input lines (kernel/src/win32k/input.cpp).
 """
 import argparse
 import asyncio
 import base64
+import contextlib
+import fcntl
 import hashlib
 import hmac
 import http
+import json
 import mmap
 import os
 import re
@@ -30,15 +35,28 @@ import sys
 import time
 import urllib.parse
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-FILES = {'/': ('index.html', 'text/html; charset=utf-8'), '/desktop.js': ('desktop.js', 'text/javascript; charset=utf-8'),
-         '/sound.js': ('sound.js', 'text/javascript; charset=utf-8')}
+SCRIPT = 'text/javascript; charset=utf-8'
+# For the page that asks for the password too. ui/ is what scripts/build_pages.sh makes of web/ui.
+PUBLIC = {'/text.js': ('text.js', SCRIPT)} | {
+    f'/ui/{f.name}': (f'ui/{f.name}', SCRIPT if f.suffix == '.js' else 'text/css; charset=utf-8')
+    for f in (HERE / 'ui').glob('*') if f.suffix in ('.js', '.css')}
 MOST = 1 << 20          # bytes in one message from the browser: the clipboard's text is the longest
+STRIPS = max(1, min(4, os.cpu_count() or 1))  # of a large picture, packed at the same time
 UNSEEN = 2              # pictures on the way that the browser has not drawn yet
 # What a browser may say to the session. Starting programs (r) is not among it: that is what the desktop is for.
 ALLOWED = re.compile(r'(?:k \d{1,3} [01]|c \d{1,7}|m -?\d{1,5} -?\d{1,5} [0-7]|[wh] -?\d{1,5}|z \d{1,4} \d{1,4}|f|[tp] [^\r\n\0]*)')
+
+
+PACKERS = ThreadPoolExecutor(STRIPS)
+
+
+def packed(pixels):
+    pack = zlib.compressobj(1)
+    return pack.compress(pixels) + pack.flush()
 
 
 class Session:
@@ -51,6 +69,7 @@ class Session:
         self.rest = b''
         self.fds = []
         self.memory = None
+        self.frame = -1
         self.sound = None       # what programs play: rate, frames in the ring, where their count is, where the ring is
         self.sound_memory = None
         self.width = self.height = self.stride = self.offset = 0
@@ -82,21 +101,22 @@ class Session:
             for line in out:
                 if line.startswith('f '):
                     self.width, self.height, self.stride, self.offset = map(int, line.split()[1:5])
-                    self.memory = self.mapped(self.memory)
+                    self.forget()
+                    self.frame = self.fds.pop(0)  # stays open, for its lock
+                    self.memory = self.mapped(self.frame)
                 elif line.startswith('S '):
                     self.sound = tuple(map(int, line.split()[1:5]))
-                    self.sound_memory = self.mapped(self.sound_memory)
+                    if self.sound_memory:
+                        self.sound_memory.close()
+                    fd = self.fds.pop(0)
+                    self.sound_memory = self.mapped(fd)
+                    os.close(fd)
             if out:
                 return out
 
-    def mapped(self, before):
-        if before:
-            before.close()
-        fd = self.fds.pop(0)
-        try:
-            return mmap.mmap(fd, os.fstat(fd).st_size, mmap.MAP_SHARED, mmap.PROT_READ)
-        finally:
-            os.close(fd)
+    @staticmethod
+    def mapped(fd):
+        return mmap.mmap(fd, os.fstat(fd).st_size, mmap.MAP_SHARED, mmap.PROT_READ)
 
     def played(self):
         """How many frames of sound there have ever been."""
@@ -108,27 +128,53 @@ class Session:
         parts = [(a, b)] if a < b else [(a, size), (0, b)]
         return b''.join(self.sound_memory[ring + x * 4:ring + y * 4] for x, y in parts)
 
-    def picture(self, x, y, w, h):
-        rows = memoryview(self.memory)
+    @contextlib.contextmanager
+    def still(self):
+        """While in it the host does not draw (kernel/src/win32k/host.cpp: Drawing). It waits, so only for as long as copying takes."""
+        fcntl.lockf(self.frame, fcntl.LOCK_SH, 1)
         try:
-            pack = zlib.compressobj(1)
-            parts = [struct.pack('<4H', x, y, w, h)]
-            for row in range(y, y + h):
-                at = self.offset + row * self.stride + x * 4
-                parts.append(pack.compress(rows[at:at + w * 4]))
-            parts.append(pack.flush())
-            return b''.join(parts)
+            yield
         finally:
-            rows.release()
+            fcntl.lockf(self.frame, fcntl.LOCK_UN, 1)
+
+    def copy(self, x, y, w, h):
+        """The pixels there, all of one moment; None if the frame has another size than we were told last."""
+        with self.still():
+            if struct.unpack_from('<2I', self.memory, 4) != (self.width, self.height):
+                return None
+            at = self.offset + y * self.stride + x * 4
+            if w * 4 == self.stride:
+                return self.memory[at:at + h * self.stride]
+            return b''.join([self.memory[row:row + w * 4] for row in range(at, at + h * self.stride, self.stride)])
+
+    async def picture(self, x, y, w, h):
+        loop = asyncio.get_running_loop()
+        try:
+            pixels = await loop.run_in_executor(None, self.copy, x, y, w, h)
+        except (ValueError, TypeError, OSError):  # another frame has come meanwhile
+            pixels = None
+        if pixels is None:
+            return None
+        rows = h if w * h < 1 << 16 else -(-h // STRIPS)
+        whole = memoryview(pixels)
+        strips = await asyncio.gather(*(loop.run_in_executor(PACKERS, packed, whole[at:at + rows * w * 4])
+                                        for at in range(0, len(pixels), rows * w * 4)))
+        return b''.join([struct.pack(f'<6H{len(strips)}I', x, y, w, h, rows, len(strips), *map(len, strips)), *strips])
+
+    def forget(self):
+        if self.memory:
+            self.memory.close()
+            os.close(self.frame)
+            self.memory = None
 
     def close(self):
         self.sock.close()
+        self.forget()
         for fd in self.fds:
             os.close(fd)
-        for memory in (self.memory, self.sound_memory):
-            if memory:
-                memory.close()
-        self.fds, self.memory, self.sound_memory = [], None, None
+        if self.sound_memory:
+            self.sound_memory.close()
+        self.fds, self.sound_memory = [], None
 
 
 class WebSocket:
@@ -177,9 +223,11 @@ class WebSocket:
 
 
 class Gateway:
-    def __init__(self, name, password, secure):
+    PAGES = {'/': ('index.html', 'text/html; charset=utf-8'), '/desktop.js': ('desktop.js', SCRIPT), '/sound.js': ('sound.js', SCRIPT)}
+
+    def __init__(self, name, password, secure, cookie=None):
         self.name, self.password, self.secure = name, password, secure
-        self.cookie = secrets.token_urlsafe(32)
+        self.cookie = cookie or secrets.token_urlsafe(32)
         self.viewer = None     # the task that serves who looks at the moment
         self.wrong = 0.0       # until when no password is tried
 
@@ -187,7 +235,7 @@ class Gateway:
         head = [f'HTTP/1.1 {status} {http.HTTPStatus(status).phrase}', f'Content-Type: {kind}', f'Content-Length: {len(body)}',
                 'Connection: close', 'Cache-Control: no-store', 'X-Content-Type-Options: nosniff', 'X-Frame-Options: DENY',
                 'Referrer-Policy: no-referrer',
-                "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; "
+                "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src data:; img-src data:; connect-src 'self'; "
                 "form-action 'self'; base-uri 'none'; frame-ancestors 'none'", *more]
         writer.write('\r\n'.join(head).encode() + b'\r\n\r\n' + body)
         await writer.drain()
@@ -210,20 +258,29 @@ class Gateway:
         finally:
             writer.close()
 
+    def told(self):
+        """What /state answers. setup.py, whose page waits for the desktop, has more to tell."""
+        return {'phase': 'desktop'}
+
     async def request(self, reader, writer, method, path, headers):
         if path == '/login' and method == 'POST':
             return await self.login(reader, writer, headers)
         if method != 'GET':
             return await self.answer(writer, 405)
+        if path in PUBLIC:
+            name, kind = PUBLIC[path]
+            return await self.answer(writer, 200, (HERE / name).read_bytes(), kind)
         if not self.known(headers):
             if path != '/':
                 return await self.answer(writer, 401)
-            return await self.answer(writer, 200, (HERE / 'login.html').read_bytes(), FILES['/'][1])
-        if path == '/session':
+            return await self.answer(writer, 200, (HERE / 'login.html').read_bytes(), self.PAGES['/'][1])
+        if path == '/state':
+            return await self.answer(writer, 200, json.dumps(self.told()).encode(), 'application/json')
+        if path == '/session' and self.name:
             return await self.session(reader, writer, headers)
-        if path not in FILES:
+        if path not in self.PAGES:
             return await self.answer(writer, 404)
-        name, kind = FILES[path]
+        name, kind = self.PAGES[path]
         await self.answer(writer, 200, (HERE / name).read_bytes(), kind)
 
     async def login(self, reader, writer, headers):
@@ -269,6 +326,9 @@ class Gateway:
             session = Session(self.name)
         except OSError:
             return await web.send('x 0')
+        # How large Windows draws, in percent: the page shows as many of its pixels in one of the browser's.
+        dpi = os.environ.get('POCKETNT_DPI', '')
+        await web.send(f's {int(dpi) * 100 // 96 if dpi.isdigit() else 100}')
         dirty = None            # what changed and has not been sent
         free = UNSEEN
         listens = False
@@ -313,8 +373,13 @@ class Gateway:
                 l, t, r, b = max(l, 0), max(t, 0), min(r, session.width), min(b, session.height)
                 dirty = None
                 if l < r and t < b:
-                    free -= 1
-                    await web.send(session.picture(l, t, r - l, b - t))
+                    size = session.width, session.height
+                    data = await session.picture(l, t, r - l, b - t)
+                    if data and size == (session.width, session.height):
+                        free -= 1
+                        await web.send(data)
+                    else:  # it has another size now, and all of it is to be drawn
+                        dirty = (0, 0, session.width, session.height)
 
         async def sounds():
             at = None           # the first frame that has not been sent
@@ -349,6 +414,18 @@ class Gateway:
             session.close()
 
 
+def password_of():
+    return os.environ.get('WEBNT_PASSWORD') or secrets.token_urlsafe(12)
+
+
+async def listen(gateway, host, port, tls=None):
+    server = await asyncio.start_server(gateway.connected, host, port, ssl=tls)
+    print(f'http{"s" if tls else ""}://{host}:{port}/', file=sys.stderr)
+    if 'WEBNT_PASSWORD' not in os.environ:
+        print(f'password: {gateway.password}', file=sys.stderr, flush=True)
+    return server
+
+
 async def main():
     parser = argparse.ArgumentParser(description='Shows a session of the kernel in a browser.')
     parser.add_argument('session', help='the NAME of pocketnt --session NAME')
@@ -356,25 +433,26 @@ async def main():
     parser.add_argument('--port', type=int, default=8080)
     parser.add_argument('--cert', help='certificate chain (PEM), for HTTPS')
     parser.add_argument('--key', help='its private key')
+    parser.add_argument('--container', action='store_true',
+                        help='listen on every address: this is a container, whose port is published on 127.0.0.1 only')
     parser.add_argument('--run', action='append', default=[], metavar='PROGRAM', help='start this in the session first')
     args = parser.parse_args()
-    if args.host not in ('127.0.0.1', '::1', 'localhost') and not args.cert:
+    if args.container:
+        args.host = '0.0.0.0'
+    elif args.host not in ('127.0.0.1', '::1', 'localhost') and not args.cert:
         parser.error('other computers can only be served with --cert and --key')
     tls = None
     if args.cert:
         tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
         tls.load_cert_chain(args.cert, args.key)
-    password = os.environ.get('WEBNT_PASSWORD') or secrets.token_urlsafe(12)
     if args.run:
         session = Session(args.session)
         for program in args.run:
             await session.send('r\t' + program)
         session.close()
-    gateway = Gateway(args.session, password, tls is not None)
-    server = await asyncio.start_server(gateway.connected, args.host, args.port, ssl=tls)
-    print(f'http{"s" if tls else ""}://{args.host}:{args.port}/', file=sys.stderr)
-    if 'WEBNT_PASSWORD' not in os.environ:
-        print(f'password: {password}', file=sys.stderr, flush=True)
+    # With WEBNT_COOKIE whoever is logged in stays so when this is started again.
+    gateway = Gateway(args.session, password_of(), tls is not None, os.environ.get('WEBNT_COOKIE'))
+    server = await listen(gateway, args.host, args.port, tls)
     async with server:
         await server.serve_forever()
 

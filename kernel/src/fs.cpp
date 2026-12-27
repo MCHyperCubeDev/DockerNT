@@ -21,7 +21,14 @@ void fs_init(const std::string& root) {
     g_root = root;
     while (g_root.size() > 1 && g_root.back() == '/') g_root.pop_back();
     g_volumes[0].host = g_root;
+#if defined(__x86_64__)
+    // Cloud host: never expose the host root as the convenience Z: drive.
+    g_volumes.back().host = g_root;
+    g_volumes.back().label = u"WebNT root";
+    g_volumes.back().listed = false;
+#else
     if (access("/", R_OK) != 0) g_volumes.back().listed = false;  // an app may not look there
+#endif
 }
 
 std::u16string Volume::device() const { return u"\\Device\\HarddiskVolume" + std::u16string(1, static_cast<char16_t>(u'0' + number)); }

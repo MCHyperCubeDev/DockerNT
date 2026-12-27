@@ -60,6 +60,8 @@ inline void set_result(ucontext_t* uc, u64 v) { uc->uc_mcontext.gregs[REG_RAX] =
 
 // The number in a system call stub of ntdll or win32u; nothing if it is no such stub.
 std::optional<u32> service_of_stub(u64 va);
+// Sees to it that a stub's system call comes here, whatever its number means to Linux.
+void hide_service(u64 va, u32 number);
 // The number of the system call that just trapped; nothing if Windows code would not make one that way.
 std::optional<u32> service_of_trap(const ucontext_t* uc);
 

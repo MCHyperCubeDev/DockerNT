@@ -16,16 +16,30 @@ async function inflate(bytes) {
   return new Uint8ClampedArray(await new Response(stream).arrayBuffer());
 }
 
+let screen = null;  // the size it is to have when the first picture of that size is there: until then the old one stays
+
 async function draw(data) {
-  const [x, y, width, height] = new Uint16Array(data, 0, 4);
-  const pixels = await inflate(new Uint8Array(data, 8));
-  for (let i = 0; i < pixels.length; i += 4) {
-    const blue = pixels[i];
-    pixels[i] = pixels[i + 2];
-    pixels[i + 2] = blue;
-    pixels[i + 3] = 255;
+  const [x, y, width, height, rows, strips] = new Uint16Array(data, 0, 6);
+  let at = 12 + strips * 4;
+  const parts = await Promise.all([...new Uint32Array(data, 12, strips)].map(async length => {
+    const pixels = await inflate(new Uint8Array(data, (at += length) - length, length));
+    const all = new Uint32Array(pixels.buffer);
+    for (let i = 0; i < all.length; ++i) {
+      const p = all[i];
+      all[i] = 0xff000000 | (p & 0xff) << 16 | p & 0xff00 | p >>> 16 & 0xff;
+    }
+    return new ImageData(pixels, width);
+  }));
+  // All at once from here on, so that the browser never shows a part of it.
+  if (screen) {
+    canvas.width = screen[0];
+    canvas.height = screen[1];
+    canvas.style.width = screen[0] / scale + 'px';
+    canvas.style.height = screen[1] / scale + 'px';
+    say.textContent = '';
+    screen = null;
   }
-  paint.putImageData(new ImageData(pixels, width, height), x, y);
+  parts.forEach((part, i) => paint.putImageData(part, x, y + i * rows));
   document.documentElement.dataset.pictures = Number(document.documentElement.dataset.pictures || 0) + 1;
   send('a');
 }
@@ -34,17 +48,18 @@ async function draw(data) {
 const kPointers = {0: 'none', 32513: 'text', 32514: 'wait', 32515: 'crosshair', 32642: 'nwse-resize', 32643: 'nesw-resize', 32644: 'ew-resize',
                    32645: 'ns-resize', 32646: 'move', 32648: 'not-allowed', 32649: 'pointer', 32650: 'progress', 32651: 'help'};
 let ended = '';
+let scale = 1;  // pixels of Windows in one of the page's: sharp where that is the screen's scale too
 
 function told(line) {
   const rest = line.slice(2);
   switch (line[0]) {
-  case 'f': {
-    const [width, height] = rest.split(' ').map(Number);
-    canvas.width = width;
-    canvas.height = height;
-    say.textContent = '';
+  case 's':
+    scale = Number(rest) / 100;
+    size();
     break;
-  }
+  case 'f':
+    screen = rest.split(' ').map(Number);
+    break;
   case 'q':
     canvas.style.cursor = kPointers[rest] ?? 'default';
     break;
@@ -52,10 +67,10 @@ function told(line) {
     navigator.clipboard?.writeText(rest.replace(/\\(.)/g, (_, c) => c === 'n' ? '\n' : c)).catch(() => {});  // if the browser lets us
     break;
   case 'x':
-    ended = 'Windows has ended.';
+    ended = text('Windows has ended.', 'Windows 已结束运行。');
     break;
   case 't':
-    ended = 'The desktop is open in another window.';
+    ended = text('The desktop is open in another window.', '桌面已在另一个窗口中打开。');
     break;
   }
 }
@@ -85,14 +100,12 @@ socket.onmessage = ({data}) => {
   }
   last = last.then(() => typeof data === 'string' ? told(data) : draw(data)).catch(error => console.error(error));
 };
-socket.onclose = () => last.then(() => { say.textContent = ended || 'The connection was lost. Reload the page to connect again.'; });
+socket.onclose = () => last.then(() => { say.textContent = ended || text('The connection was lost. Reload the page to connect again.', '连接已断开，刷新页面可重新连接。'); });
+
+socket.onopen = listen;
 
 let resizing = 0;
-const size = () => send(`z ${Math.max(200, innerWidth)} ${Math.max(200, innerHeight)}`);
-socket.onopen = () => {
-  size();
-  listen();
-};
+const size = () => send(`z ${Math.max(200, Math.round(innerWidth * scale))} ${Math.max(200, Math.round(innerHeight * scale))}`);
 addEventListener('resize', () => {
   clearTimeout(resizing);
   resizing = setTimeout(size, 150);
@@ -103,7 +116,7 @@ addEventListener('resize', () => {
 // The browser's bits are left, right, middle, as the session's are.
 let at = '';
 function pointer(event) {
-  const line = `m ${Math.round(event.offsetX)} ${Math.round(event.offsetY)} ${event.buttons & 7}`;
+  const line = `m ${Math.round(event.offsetX * scale)} ${Math.round(event.offsetY * scale)} ${event.buttons & 7}`;
   if (line !== at) send(at = line);
 }
 for (const type of ['pointermove', 'pointerdown', 'pointerup']) canvas.addEventListener(type, event => {

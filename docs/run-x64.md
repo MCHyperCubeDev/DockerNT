@@ -1,0 +1,59 @@
+# Run WebNT on x64
+
+The package has our own programs only, once as a container image and once to run directly. Windows comes from one of two places the
+first time, and is kept in a Docker volume, `webnt-data`, or directly in `~/.local/share/webnt`:
+
+| Source | Where | What happens |
+| --- | --- | --- |
+| `download` | Linux, WSL, Windows | downloads the 6.2 GB image Microsoft publishes, checks its SHA-256, takes what is needed, deletes it |
+| `local` | Windows, WSL | copies the files of the Windows this computer runs |
+| a file | everywhere | takes them from an ISO, ESD or WIM file of Windows 11 Pro for x64 |
+
+All of them need a license for Windows 11.
+
+## Start
+
+|  | With Docker | Directly |
+| --- | --- | --- |
+| Windows | [Docker Desktop](https://www.docker.com/products/docker-desktop/), then `webnt.cmd` | WSL 2 with Ubuntu 24.04 (`wsl --install -d Ubuntu-24.04`), then `webnt.cmd -Direct` |
+| Linux or WSL | `./webnt.sh` | `./webnt.sh --direct` |
+
+Without an option they take Docker where it is there. The first time, their page asks where Windows
+comes from. Running directly needs Python 3; the
+kernel is built for Ubuntu 24.04, and looks up names on the network with that system's C library.
+
+They show the address and the password of the page. `stop`, `reinstall` and `uninstall` are the other commands;
+`--source`, `--port` and `--language` (`-Source`, `-Port`) the options. On a server the port is not open to others: reach it with
+`ssh -L 8080:127.0.0.1:8080 SERVER`.
+
+## How the page gets the files of this computer
+
+A browser cannot give a page `C:\Windows`, and a container gets no more folders once it runs. So the first time the starting
+script gives the folders below to a container that only asks and installs (`web/desktop/setup.py`), and stays to have Windows write
+the copy of its registry when the page wants it. When Windows is installed that container ends, and the desktop's takes its place.
+
+## What `local` reads
+
+- The containers see `C:\Windows`, `C:\Users\Default`, the common Start menu, Edge's program folder and the copy of the registry, all read-only, and only
+  while the files are copied. The desktop itself runs without any folder of the computer.
+- A running Windows keeps its registry locked. An administrator can have it write a copy (`reg save`), so Windows asks for
+  permission once. `SYSTEM`, `SOFTWARE` and `DEFAULT` are copied to a temporary folder and deleted when they are in the volume.
+- `SAM` and `SECURITY`, with the accounts and passwords, are not read. lsass makes new ones.
+- Installed programs do not come along, nor their shortcuts, and no personal folder.
+- Nothing older than Windows 11 24H2 has been tried.
+
+## What the programs may do
+
+Directly, Windows programs can do whatever the user who started them can, and reach that user's files as drive Z:; in WSL that
+includes `/mnt/c`. In a container they see the container only:
+
+`--cap-drop ALL --security-opt no-new-privileges`, as user 1000, under Docker's own seccomp filter: the kernel needs no more. The
+port is published on 127.0.0.1 only.
+
+## Build
+
+`scripts/build_package.sh` on Ubuntu 24.04 makes `build/package/webnt-x64.zip`. `.github/workflows/webnt-package.yml` runs both ways.
+
+The pages (password, setup, the full-screen button) are in `web/ui`, made with Vue and
+[WinUIonWeb](https://github.com/Furry-Xiyi/WinUIonWeb) (MIT). `scripts/build_pages.sh` builds them into `web/desktop/ui`, with the
+licenses in `LICENSES.txt`; nothing is loaded from elsewhere when they run.

@@ -11,9 +11,14 @@ on:
       - 'driver/**'
       - 'web/desktop/**'
       - 'tests/x64/desktop/**'
-      - 'tests/guest/src/sound.cpp'
+      - 'tests/guest/src/sound*.cpp'
+      - 'launch/fetch.py'
+      - 'web/ui/**'
+      - 'tests/x64/browser_*.mjs'
+      - 'scripts/webnt_live.py'
       - 'scripts/*x64*'
       - 'scripts/desktop_picture.py'
+      - 'scripts/lib_x64_pictures.sh'
       - 'scripts/win11_x64_image.json'
       - '.github/workflows/webnt-windows-run.yml'
   workflow_dispatch:
@@ -24,6 +29,10 @@ concurrency:
   cancel-in-progress: true
 jobs:
   windows-programs:
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [en-us, zh-cn]  # Chinese: what has to do with sound, and the desktop in a browser
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -31,7 +40,7 @@ jobs:
       - name: Tools
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q ninja-build gcc-mingw-w64-x86-64 ccache
+          sudo apt-get install -y -q ninja-build gcc-mingw-w64-x86-64 ccache gdb
           pip install --break-system-packages ziglang==0.17.0
           printf '#!/bin/sh\nexec python3 -m ziglang "$@"\n' | sudo tee /usr/local/bin/zig >/dev/null
           sudo chmod +x /usr/local/bin/zig
@@ -43,21 +52,30 @@ jobs:
             ~/.cache/ccache
           key: webnt-compilers-${{ github.sha }}
           restore-keys: webnt-compilers-
+      - name: Begin to download Windows from Microsoft
+        run: |
+          nohup python3 launch/fetch.py ${{ matrix.language }} /tmp/windows.esd > /tmp/fetch.txt 2>&1 &
+          echo $! > /tmp/fetch.pid
       - name: Kernel, and a program of our own
         env:
           CMAKE_C_COMPILER_LAUNCHER: ccache
           CMAKE_CXX_COMPILER_LAUNCHER: ccache
         run: ./scripts/test_x64_kernel.sh
       - name: Shell and drivers
-        run: ./scripts/build_shell.sh x86_64 && ./scripts/build_driver.sh
+        run: ./scripts/build_shell.sh x86_64 && ./scripts/build_driver.sh && ./scripts/build_pages.sh
       - name: Get Windows from Microsoft
-        run: echo "ESD=$(python3 scripts/test_x64_media.py --fetch-only | tail -1)" >> "$GITHUB_ENV"
+        run: |
+          wait_for=$(cat /tmp/fetch.pid)
+          while kill -0 "$wait_for" 2>/dev/null; do sleep 1; done
+          grep -v '^done' /tmp/fetch.txt
+          python3 launch/fetch.py ${{ matrix.language }} /tmp/windows.esd
       - name: Install it
         run: |
-          ./scripts/install_x64.sh "$ESD" pnt
-          rm "$ESD"
+          ./scripts/install_x64.sh /tmp/windows.esd pnt
+          rm /tmp/windows.esd
           df -h . | tail -1
       - name: Console programs
+        if: matrix.language == 'en-us'
         run: ./scripts/test_x64_windows.sh pnt
       - name: Sound
         if: success() || failure()
@@ -70,16 +88,27 @@ jobs:
           echo "::add-mask::$WEBNT_PASSWORD"
           echo "WEBNT_PASSWORD=$WEBNT_PASSWORD" >> "$GITHUB_ENV"
           ./scripts/test_x64_desktop.sh pnt
+      - name: Chrome
+        if: (success() || failure()) && matrix.language == 'en-us'
+        run: ./scripts/test_x64_chrome.sh pnt
       - name: The desktop, in a browser
         if: success() || failure()
         run: |
           npm --prefix build/browser-tool install --no-save --ignore-scripts --no-audit --no-fund playwright@1.66.1
           build/browser-tool/node_modules/.bin/playwright install --with-deps chromium >/dev/null
-          node tests/x64/desktop/windows.mjs http://127.0.0.1:8080/ test pnt/out build/browser-tool
+          node tests/x64/desktop/windows.mjs http://127.0.0.1:8080/ pnt/out build/browser-tool test
+      - name: The About dialog, shown with WebGPU and closed with a click in the browser
+        if: (success() || failure()) && matrix.language == 'en-us'
+        run: |
+          sudo apt-get install -y -q libvulkan1 mesa-vulkan-drivers
+          npm --prefix build/browser-tool install --no-save --ignore-scripts --no-audit --no-fund playwright@1.66.1 pngjs@7.0.0
+          python3 scripts/test_kernel_x64_gui.py
+          node tests/x64/browser_capture.mjs
+          python3 scripts/test_kernel_x64_live.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: webnt-windows-logs
+          name: webnt-windows-logs-${{ matrix.language }}
           path: pnt/out/
           if-no-files-found: warn
           retention-days: 7
