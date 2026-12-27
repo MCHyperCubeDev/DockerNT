@@ -24,3 +24,8 @@ build-apk/
 *.jks
 *.keystore
 *.p12
+
+# Downloaded installation media (never commit)
+*.esd
+*.esd.part
+__pycache__/

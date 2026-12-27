@@ -39,4 +39,16 @@ Keep user-provided Windows files and data out of Git; the Windows license is ind
 
 ## Status
 
-Design and source baseline only. No x86-64 Windows guest, browser desktop or WebGPU backend has been run yet.
+**Native x64 milestone 1A:** `scripts/test_x64.sh` runs a real, self-authored AMD64 PE32+ fixture directly on Linux. The probe validates a separate guarded guest stack, GS-based TEB access, x64 NT-stub decoding, seccomp/SIGSYS dispatch, register and stack arguments and a 64-bit result. Unknown calls return `STATUS_NOT_IMPLEMENTED`. The original ARM64 stub decoder is also covered. This is a fixture-only execution environment, not a complete Windows loader or security sandbox.
+
+**Windows media integration:** `scripts/test_x64_media.py` automatically fetches and validates the pinned Windows 11 26H2 Professional x64 ESD published in Microsoft's official [products.xml](https://www.microsoft.com/en-us/download/details.aspx?id=108844). It selects an AMD64 Professional image using the WIM metadata, imports selected System32 files into `build/x64/media/rootfs` and inspects real ntdll/win32u exports. The image is ~6.2 GB; CI downloads it only on media-specific changes or manual workflow dispatch. Use only with an appropriate Windows license. Media and extracted DLLs are never committed, cached or uploaded as artifacts.
+
+### Run the current milestone
+
+```bash
+scripts/test_x64.sh
+# Optional: install wimtools, then fetch/import/inspect Windows media.
+python3 scripts/test_x64_media.py
+```
+
+The synthetic fixture and metadata/integrity tests run without Microsoft binaries. GitHub Actions runs them on x64 Linux. A genuine Windows program through ntdll, loader relocations/imports, thread/process support and the browser/WebGPU frontend still need implementation. Do not run untrusted programs or interpret the fixture as Windows application compatibility.

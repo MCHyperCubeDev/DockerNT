@@ -1,0 +1,30 @@
+# The large ESD is fetched only on media-specific changes or a manual run.
+# Never cache or publish the ESD, rootfs, DLLs or other Windows files.
+name: WebNT Windows x64 media integration
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/win11_x64_image.json'
+      - 'scripts/test_x64_media.py'
+      - '.github/workflows/webnt-windows-media.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: webnt-windows-media-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows-media-x64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install WIM tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y wimtools
+      - name: Build x64 native probe
+        run: scripts/test_x64.sh
+      - name: Download, verify and import official Microsoft x64 ESD
+        run: python3 scripts/test_x64_media.py

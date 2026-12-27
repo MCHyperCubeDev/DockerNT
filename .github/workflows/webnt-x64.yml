@@ -1,0 +1,27 @@
+name: WebNT x64 native smoke
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'kernel/**'
+      - 'tests/x64/**'
+      - 'scripts/test_x64*'
+      - 'scripts/win11_x64_image.json'
+      - '.github/workflows/webnt-x64.yml'
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: webnt-x64-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  native-x64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and execute native AMD64 PE fixture
+        run: scripts/test_x64.sh
+      - name: Validate Windows test media metadata
+        run: python3 scripts/test_x64_media.py --metadata-only

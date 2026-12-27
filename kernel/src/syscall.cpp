@@ -5,6 +5,7 @@
 
 
 #include "syscall.hpp"
+#include "arch/syscall_stubs.hpp"
 #include <unistd.h>
 
 
@@ -57,9 +58,9 @@ void bind_syscalls(u64 base, const char* image_name) {
     int bound = 0, total = 0;
     pe_exports(base, [&](const char* name, u64 va) {
         if (name[0] != 'N' || name[1] != 't') return;
-        u32 insn = *gp<u32>(va);
-        if ((insn & 0xFFE0001F) != 0xD4000001) return;  // svc #imm16
-        u32 ssn = (insn >> 5) & 0xFFFF;
+        auto service = arch::arm64_service(*gp<u32>(va));
+        if (!service) return;
+        u32 ssn = *service;
         ++total;
         auto it = registry().find(name);
         Slot& s = g_table[ssn];
