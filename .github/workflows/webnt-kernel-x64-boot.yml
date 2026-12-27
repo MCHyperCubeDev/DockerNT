@@ -35,7 +35,7 @@ jobs:
       - name: Install Chromium for verified GUI frame presentation
         run: |
           sudo apt-get install -y libvulkan1 mesa-vulkan-drivers
-          npm --prefix build/browser-tool install --no-save --ignore-scripts --no-audit --no-fund playwright@1.66.1
+          npm --prefix build/browser-tool install --no-save --ignore-scripts --no-audit --no-fund playwright@1.66.1 pngjs@7.0.0
           build/browser-tool/node_modules/.bin/playwright install --with-deps chromium
       - name: Present real Windows frame in browser WebGPU and compare all pixels
         run: node tests/x64/browser_capture.mjs
@@ -49,6 +49,7 @@ jobs:
             build/kernel-x64/gui-test/winver.log
             build/kernel-x64/gui-test/winver.bmp
             build/kernel-x64/gui-test/winver.png
+            build/kernel-x64/gui-test/winver-incomplete.png
             build/kernel-x64/gui-test/WebNT-winver.html
             build/kernel-x64/gui-test/WebNT-winver-browser.png
           if-no-files-found: warn

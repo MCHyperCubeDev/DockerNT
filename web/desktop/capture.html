@@ -5,7 +5,7 @@
 body{margin:0;display:grid;justify-items:center;gap:12px;padding:18px}
 header{width:min(1024px,100%);display:flex;justify-content:space-between;align-items:center}
 strong{font-size:18px}small{color:#a6b3c2}
-canvas{display:block;max-width:100%;height:auto;border:1px solid #48586a}
+canvas{display:block;max-width:100%;height:auto;outline:1px solid #48586a}
 </style></head><body>
 <header><div><strong>WebNT</strong> &nbsp; Windows 11 x64 · winver.exe<br><small>原生 NT 进程的真实捕获帧；仅回放，尚不可交互</small></div><small id="status">正在初始化 WebGPU…</small></header>
 <canvas id="screen" aria-label="Windows 客体的真实帧"></canvas>
@@ -48,6 +48,16 @@ try{
   if(Math.abs(bytes[p]-actual[q+(bgr?2:0)])>1||Math.abs(bytes[p+1]-actual[q+1])>1||Math.abs(bytes[p+2]-actual[q+(bgr?0:2)])>1)diff++;
  }
  readback.unmap();if(diff!==0)throw Error(diff+' framebuffer pixels differ');
+ // The presentation surface is transient. Render again after mapAsync and
+ // keep presenting so a browser screenshot sees an actual submitted frame.
+ function present(){
+  const encoder=device.createCommandEncoder();
+  const framePass=encoder.beginRenderPass({colorAttachments:[{view:target.getCurrentTexture().createView(),loadOp:'clear',storeOp:'store',clearValue:{r:0,g:0,b:0,a:1}}]});
+  framePass.setPipeline(pipeline);framePass.setBindGroup(0,bind);framePass.draw(3);framePass.end();device.queue.submit([encoder.finish()]);
+  requestAnimationFrame(present);
+ }
+ requestAnimationFrame(present);
+ await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
  status.textContent='WebGPU · '+w+'×'+h+' · GPU readback passed';
  document.body.dataset.ready='true';document.body.dataset.renderer='WebGPU';
 }catch(error){status.textContent=String(error);document.body.dataset.ready='error';console.error(error);}

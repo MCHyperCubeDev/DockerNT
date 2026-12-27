@@ -19,7 +19,7 @@ import time
 import zlib
 
 
-def frame_is_drawn(data):
+def frame_is_drawn(data, bounds=None):
     if len(data) < 54 or data[:2] != b'BM':
         return False
     offset, header, width, height, planes, bpp = struct.unpack_from('<IIiiHH', data, 10)
@@ -27,11 +27,26 @@ def frame_is_drawn(data):
         return False
     if planes != 1 or bpp != 32 or len(data) != offset + width * abs(height) * 4:
         return False
-    # Sample RGB, ignoring opacity. The empty desktop is not sufficient.
-    pixels = data[offset:]
-    colors = {pixels[i:i + 3] for i in range(0, len(pixels), 4 * 17)}
-    return len(colors) >= 16
-
+    if bounds is None:
+        return True
+    # Check inside the reported guest dialog, not the blue desktop gradient.
+    # A blank white client cannot satisfy this gate even when the border or
+    # background has many colors. Require both light and dark interior pixels.
+    x,y,w,h=bounds
+    x0=max(0,x+12); x1=min(width,x+w-12)
+    y0=max(0,y+12); y1=min(abs(height),y+h-12)
+    if x1<=x0 or y1<=y0:
+        return False
+    colors=set(); dark=0; light=0
+    for py in range(y0,y1,2):
+        row=py if height<0 else height-1-py
+        for px in range(x0,x1,2):
+            i=offset+4*(row*width+px)
+            rgb=data[i:i+3]
+            colors.add(rgb)
+            dark+=max(rgb)<110
+            light+=min(rgb)>190
+    return len(colors)>=5 and dark>=80 and light>=200
 
 
 def bmp_to_png(data):
@@ -63,7 +78,8 @@ def main():
     frame = args.out / 'frame.bmp'
     accepted = args.out / 'winver.bmp'
     png = args.out / 'winver.png'
-    for p in (frame, accepted, png):
+    diagnostic = args.out / 'winver-incomplete.png'
+    for p in (frame, accepted, png, diagnostic):
         p.unlink(missing_ok=True)
     env = os.environ | {'POCKETNT_GPU': '0', 'TZ': 'UTC',
                         'POCKETNT_SCREEN': str(frame.resolve()), 'POCKETNT_SCREEN_SIZE': '1024x768'}
@@ -74,17 +90,23 @@ def main():
         guest = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, env=env, start_new_session=True)
         try:
             deadline = time.monotonic() + 30
+            settled_at = None
             while time.monotonic() < deadline:
                 text = log.read_text(encoding='utf-8', errors='replace')
                 # The real dialog resource initially has the template title
                 # "About %s"; the application later fills in the product name.
-                window = re.search(r"\[win32k\] window [a-f0-9]+ 'About (?:%s|Windows[^']*)' class '#32770'", text, re.I)
+                window = re.search(r"\[win32k\] window [a-f0-9]+ 'About (?:%s|Windows[^']*)' class '#32770' at (-?\d+),(-?\d+) (\d+)x(\d+)", text, re.I)
                 button = re.search(r"\[win32k\] window [a-f0-9]+ 'OK' class 'Button'", text)
                 painted = 'NtGdiExtTextOutW(' in text and 'NtUserEndPaint(' in text
                 idle = 'NtUserWaitMessage(' in text
                 if frame.is_file() and window and button and painted and idle and guest.poll() is None:
+                    if settled_at is None:
+                        settled_at=time.monotonic()+2
+                    if time.monotonic()<settled_at:
+                        time.sleep(.2)
+                        continue
                     data = frame.read_bytes()
-                    if frame_is_drawn(data):
+                    if frame_is_drawn(data, tuple(int(n) for n in window.groups())):
                         accepted.write_bytes(data)
                         png.write_bytes(bmp_to_png(data))
                         # Keep a compact screenshot in the private CI log as an
@@ -98,6 +120,13 @@ def main():
                 if guest.poll() is not None:
                     break
                 time.sleep(.2)
+            if frame.is_file():
+                data=frame.read_bytes()
+                if frame_is_drawn(data):
+                    diagnostic.write_bytes(bmp_to_png(data))
+                    encoded=base64.b64encode(diagnostic.read_bytes()).decode()
+                    if len(encoded)<=100000:
+                        print('WINVER_INCOMPLETE_PNG_BASE64='+encoded,flush=True)
             print('GUI process result:', guest.poll(), flush=True)
             print('Window creation trace:', flush=True)
             print('\n'.join(line for line in text.splitlines() if '[win32k] window ' in line), flush=True)
