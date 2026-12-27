@@ -258,6 +258,9 @@ class Gateway:
             session = Session(self.name)
         except OSError:
             return await web.send('x 0')
+        # How large Windows draws, in percent: the page shows as many of its pixels in one of the browser's.
+        dpi = os.environ.get('POCKETNT_DPI', '')
+        await web.send(f's {int(dpi) * 100 // 96 if dpi.isdigit() else 100}')
         dirty = None            # what changed and has not been sent
         free = UNSEEN
         wake = asyncio.Event()

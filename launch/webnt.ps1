@@ -1,9 +1,10 @@
 ﻿# Runs the desktop in Docker, or without it in WSL 2.
-#   webnt [start|stop|reinstall|uninstall] [-Docker|-Direct] [-Source local|download|FILE] [-Port 8080] [-NoBrowser]
+#   webnt [start|stop|edge|reinstall|uninstall] [-Docker|-Direct] [-Source local|download|FILE] [-Port 8080] [-NoBrowser]
 # Without -Docker or -Direct it takes Docker if that is installed. -Direct takes the default distribution of WSL, or -Distro NAME.
 # Where Windows comes from is asked in the browser the first time, or said with -Source: "local" takes the files of the Windows this computer runs, "download"
 # is 6 GB from Microsoft, FILE is an ISO, ESD or WIM file. Nothing of this computer's Windows is changed: the containers see its folders
 # read-only, and only while the files are copied into a volume of Docker's or into WSL.
+# "edge" adds the Edge of this Windows to a Windows that was installed without.
 # "hives -Folder DIR" is for webnt.sh in WSL: only writes the copy of the registry.
 param([string]$Command = 'start', [string]$Source = '', [int]$Port = 8080, [switch]$NoBrowser, [switch]$Docker, [switch]$Direct,
       [string]$Distro = '', [string]$Folder)
@@ -157,8 +158,21 @@ function Start-Container([string]$What, [string[]]$Options = @()) {
     if (-not $NoBrowser) { Start-Process $url }
 }
 
+function Add-Edge {
+    $edge = Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application'
+    if (-not (Test-Path "$edge\msedge.exe")) { Stop-With 'This Windows has no Edge.' '本机没有安装 Edge。' }
+    if (-not (Test-Installed)) { Stop-With 'Install Windows first: webnt start' '请先安装 Windows：webnt start' }
+    Docker-Quietly rm -f $name | Out-Null
+    Say 'Copying Edge.' '正在复制 Edge。'
+    & docker run --rm @limits --network none -v "${volume}:/data" --mount "type=bind,source=$edge,target=/host/Program Files (x86)/Microsoft/Edge/Application,readonly" $image edge
+    if ($LASTEXITCODE) { Stop-With 'Edge could not be added.' '添加 Edge 失败。' }
+}
+
 function Start-Desktop {
-    Start-Container 'run'
+    # As large and with the same time as this Windows.
+    $dpi = (Get-ItemProperty 'HKCU:\Control Panel\Desktop\WindowMetrics' -ErrorAction SilentlyContinue).AppliedDPI
+    if (-not $dpi) { $dpi = 96 }
+    Start-Container 'run' @('-e', "POCKETNT_DPI=$dpi", '-e', "POCKETNT_ZONE=$([TimeZoneInfo]::Local.Id)")
     Say 'The first start takes a minute longer. To end it: webnt stop' '第一次启动会多花一分钟左右。结束运行：webnt stop'
 }
 
@@ -179,7 +193,7 @@ function Start-Direct {
         if ($Source -notin 'local', 'download') { $Source = & wsl.exe @in --exec wslpath -a ((Resolve-Path $Source).Path -replace '\\', '/') }
         $options += '--source', $Source
     }
-    $starting = $Command -in 'start', 'reinstall'
+    $starting = $Command -in 'start', 'edge', 'reinstall'
     if ($starting -and -not $NoBrowser) {
         # When the page is there. It may ask where Windows comes from, for which webnt.sh waits.
         $wait = "for (`$i = 0; `$i -lt 600; ++`$i) { try { Invoke-WebRequest -UseBasicParsing 'http://127.0.0.1:$Port/' | Out-Null; Start-Process 'http://127.0.0.1:$Port/'; break } catch { Start-Sleep 1 } }"
@@ -194,18 +208,24 @@ function Start-Direct {
     if ($starting) { Start-Process wsl.exe -WindowStyle Hidden -ArgumentList ($in + ('--cd', "`"$PSScriptRoot`"", '--exec', 'bash', './webnt.sh', 'wait', '--direct')) }
 }
 
-if ($Command -in 'start', 'stop', 'reinstall', 'uninstall' -and
+if ($Command -in 'start', 'stop', 'edge', 'reinstall', 'uninstall' -and
     ($Direct -or (-not $Docker -and -not (Get-Command docker -ErrorAction SilentlyContinue)))) {
     Start-Direct
     exit 0
 }
 
-if ($Command -in 'start', 'reinstall') { Say 'Runs in Docker.' '运行方式：Docker' }
+if ($Command -in 'start', 'edge', 'reinstall') { Say 'Runs in Docker.' '运行方式：Docker' }
 switch ($Command) {
     'start' {
         Test-Docker
         Install-Image
         if (-not (Test-Installed)) { Get-Windows }
+        Start-Desktop
+    }
+    'edge' {
+        Test-Docker
+        Install-Image
+        Add-Edge
         Start-Desktop
     }
     'reinstall' {
@@ -225,6 +245,6 @@ switch ($Command) {
         Docker-Quietly image rm $image | Out-Null
     }
     default {
-        Say 'webnt [start|stop|reinstall|uninstall] [-Docker|-Direct] [-Source local|download|FILE] [-Port 8080] [-NoBrowser]' 'webnt [start 启动|stop 停止|reinstall 重新安装|uninstall 删除] [-Docker|-Direct 不用 Docker] [-Source local|download|文件] [-Port 8080] [-NoBrowser]'
+        Say 'webnt [start|stop|edge|reinstall|uninstall] [-Docker|-Direct] [-Source local|download|FILE] [-Port 8080] [-NoBrowser]' 'webnt [start 启动|stop 停止|reinstall 重新安装|uninstall 删除] [-Docker|-Direct 不用 Docker] [-Source local|download|文件] [-Port 8080] [-NoBrowser]'
     }
 }

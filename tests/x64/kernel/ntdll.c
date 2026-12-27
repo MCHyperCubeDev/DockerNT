@@ -27,6 +27,8 @@ EXPORTED void LdrInitializeThunk(void* context, u64 base) {
 
 EXPORTED void RtlUserThreadStart(u32 (*start)(void*), void* param) {
     if (((u64)__builtin_frame_address(0) & 15) != 0) end(0xE0000003);
+    // Linux must not take these two for its own: STATUS_INVALID_HANDLE is the kernel's answer.
+    if ((u32)NT(NtSetEvent)(0x12345670ull, 0ull) != 0xC0000008 || (u32)NT(NtResetEvent)(0x12345670ull, 0ull) != 0xC0000008) end(0xE0000008);
     NT(NtTerminateThread)(0ull, (u64)start(param));
     end(0xE0000004);
 }

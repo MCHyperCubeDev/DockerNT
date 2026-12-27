@@ -80,7 +80,7 @@ jobs:
           sudo sysctl kernel.yama.ptrace_scope=1  # as Ubuntu has it
       - name: Said on the command line, in English
         if: matrix.how == 'direct'
-        run: bash webnt/webnt.sh start --direct --source download --language en-US
+        run: POCKETNT_DPI=144 bash webnt/webnt.sh start --direct --source download --language en-US
       - name: Chosen in the browser, in Chinese
         if: matrix.how == 'docker'
         run: |
@@ -149,6 +149,12 @@ jobs:
           (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8080/).StatusCode
           if (Get-ChildItem $env:TEMP -Filter 'webnt-*') { throw 'the copy of the registry is still there' }
       - run: wsl -d Ubuntu-24.04 -u root --exec bash scripts/test_package.sh out/direct /root/.local/share/webnt
+      - name: In a browser of this Windows
+        run: |
+          $env:WEBNT_PASSWORD = wsl -d Ubuntu-24.04 -u root --exec cat /root/.local/share/webnt/password
+          npm --prefix build/browser-tool install --no-save --ignore-scripts --no-audit --no-fund playwright@1.66.1
+          build\browser-tool\node_modules\.bin\playwright.cmd install chromium | Out-Null
+          node tests/x64/desktop/windows.mjs http://127.0.0.1:8080/ out build/browser-tool
       - if: failure()
         run: |
           wsl -d Ubuntu-24.04 -u root --exec bash tests/x64/wsl_state.sh

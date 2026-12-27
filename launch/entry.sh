@@ -6,6 +6,7 @@
 #   download LANGUAGE  makes it from the image Microsoft offers for download
 #   image              makes it from the ISO, ESD or WIM file WEBNT_IMAGE
 #   setup              asks for one of these three in the browser, at the same port as run (web/desktop/setup.py)
+#   edge               adds Edge to the root, from the Windows below WEBNT_HOST
 #   installed          whether there is a root
 # With WEBNT_RAW, for setup.py, the progress is written as it comes: "step NAME", "total N", "done N", "error TEXT".
 # A root that is there is replaced when the new one is complete.
@@ -78,6 +79,17 @@ local | download | image)
     rm -rf "$data/old" "$data/rootfs.images"  # what the kernel prepared of the old one's DLLs
     du -sm "$root" | awk '{ print "Windows takes " $1 " MB" }'
     ;;
+edge)
+    [[ -d $root ]] || { echo "There is no Windows yet." >&2; exit 1; }
+    from="${WEBNT_HOST:-/host}/Program Files (x86)/Microsoft/Edge/Application" to="$root/Program Files (x86)/Microsoft/Edge"
+    [[ -f $from/msedge.exe ]] || { echo "This computer's Windows has no Edge." >&2; exit 1; }
+    rm -rf "$to.new"
+    mkdir -p "$to.new/Application"
+    # Without the packed copy it keeps for repairs.
+    tar -C "$from" --exclude='./*/Installer' -cf - . | tar -C "$to.new/Application" --no-same-permissions -xf -
+    rm -rf "$to"
+    mv "$to.new" "$to"
+    ;;
 setup)
     secrets_of_page
     options=()
@@ -98,7 +110,7 @@ run)
     wait $desktop || true
     ;;
 *)
-    echo "usage: run | setup | local LANGUAGE | download LANGUAGE | image | installed" >&2
+    echo "usage: run | setup | local LANGUAGE | download LANGUAGE | image | edge | installed" >&2
     exit 2
     ;;
 esac

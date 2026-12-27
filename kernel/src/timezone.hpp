@@ -13,6 +13,7 @@ struct TimeZone {
     u16 standard_date[8] = {}, daylight_date[8] = {};    // TIME_FIELDS; no month: no daylight saving time
 };
 
+void timezone_choose(const char* zone);  // for this process and its children: "China Standard Time"
 void timezone_init();  // when the registry is there
 const TimeZone& timezone();
 // What to add to local time now, in 100 ns; id: 0 no daylight saving time, 1 standard time, 2 daylight time.

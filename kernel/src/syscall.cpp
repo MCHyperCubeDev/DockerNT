@@ -61,6 +61,7 @@ void bind_syscalls(u64 base, const char* image_name) {
         if (!service) return;
         u32 ssn = *service;
         ++total;
+        arch::hide_service(va, ssn);
         auto it = registry().find(name);
         Slot& s = g_table[ssn];
         if (it != registry().end()) {

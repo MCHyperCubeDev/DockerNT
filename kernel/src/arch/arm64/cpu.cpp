@@ -105,6 +105,7 @@ void merge_context(const Context& from, Context& to) {
 }
 
 std::optional<u32> service_of_stub(u64 va) { return arm64_service(*gp<u32>(va)); }
+void hide_service(u64, u32) {}  // the number is in the instruction, where Linux does not look
 std::optional<u32> service_of_trap(const ucontext_t* uc) { return arm64_service(*gp<u32>(pc(uc) - 4)); }
 
 void own_teb(u64) {}  // it is in x18, which enter() sets

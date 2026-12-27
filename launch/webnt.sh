@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Runs the desktop on x64 Linux or in WSL, in Docker or directly.
-#   ./webnt.sh [start|stop|reinstall|uninstall] [--docker|--direct] [--source download|local|FILE] [--port 8080] [--language zh-CN]
+#   ./webnt.sh [start|stop|edge|reinstall|uninstall] [--docker|--direct] [--source download|local|FILE] [--port 8080] [--language zh-CN]
 # Without --docker or --direct it takes Docker if that runs. Directly, everything is in ~/.local/share/webnt (WEBNT_DATA).
 # Where Windows comes from is asked in the browser the first time, or said with --source: download is 6 GB from Microsoft; local,
 # in WSL, takes the files of the Windows around it, read-only; FILE is an ISO, ESD or WIM file.
+# edge, in WSL, adds the Edge of the Windows around it to a Windows that was installed without.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 image=webnt volume=webnt-data name=webnt
@@ -11,10 +12,10 @@ image=webnt volume=webnt-data name=webnt
 limits=(--cap-drop ALL --security-opt no-new-privileges)
 data=${WEBNT_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/webnt}
 command=start how='' source='' port=8080 language=${LC_ALL:-${LC_MESSAGES:-${LANG:-en_US}}}
-usage() { sed -n '3,6s/^# *//p' "$0"; exit "$1"; }
+usage() { sed -n '3,7s/^# *//p' "$0"; exit "$1"; }
 while (($#)); do
     case $1 in
-    start | stop | reinstall | uninstall | wait) command=$1 ;;
+    start | stop | edge | reinstall | uninstall | wait) command=$1 ;;
     --docker | --direct) how=${1#--} ;;
     --source | --port | --language)
         [[ $# -ge 2 ]] || usage 2
@@ -221,7 +222,19 @@ launch() {
 }
 
 start() {
-    launch run
+    local all options=()
+    if command -v powershell.exe >/dev/null; then  # as large and with the same time as the Windows around
+        # shellcheck disable=SC2016  # PowerShell expands these
+        all=$(windows -Command '[TimeZoneInfo]::Local.Id; (Get-ItemProperty "HKCU:\Control Panel\Desktop\WindowMetrics").AppliedDPI')
+        { read -r POCKETNT_ZONE; read -r POCKETNT_DPI; } <<< "$all" || true
+    else
+        POCKETNT_ZONE='' POCKETNT_DPI=${POCKETNT_DPI:-96}
+        [[ $how == direct || ! -L /etc/localtime ]] || options=(-e "TZ=$(readlink -f /etc/localtime | sed 's|.*/zoneinfo/||')")
+    fi
+    [[ $POCKETNT_DPI =~ ^[0-9]+$ ]] || POCKETNT_DPI=96
+    if [[ $POCKETNT_ZONE ]]; then export POCKETNT_ZONE; options+=(-e POCKETNT_ZONE); else unset POCKETNT_ZONE; fi
+    export POCKETNT_DPI
+    launch run "${options[@]}" -e POCKETNT_DPI
     if [[ $how == direct ]] && command -v powershell.exe >/dev/null; then
         say 'WSL ends with its last window: leave one open.' '关闭所有 WSL 窗口后 WSL 会停止，请保留一个窗口。'
     fi
@@ -246,6 +259,15 @@ reinstall)
     start
     ;;
 stop) stop ;;
+edge)
+    command -v powershell.exe >/dev/null || die 'Only WSL has a Windows to take Edge from.' '只有在 WSL 里才能提取本机的 Edge。'
+    load_image
+    find_windows
+    say 'Copying Edge.' '正在复制 Edge。'
+    WEBNT_HOST=$host entry --network none "${mounts[@]}" -- edge || die 'Edge could not be added.' '添加 Edge 失败。'
+    forget_windows
+    start
+    ;;
 wait) while [[ $how == direct ]] && running; do sleep 2; done ;;  # for webnt.ps1: keeps WSL up
 uninstall)
     confirm_loss

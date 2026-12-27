@@ -34,14 +34,21 @@ async function draw(data) {
 const kPointers = {0: 'none', 32513: 'text', 32514: 'wait', 32515: 'crosshair', 32642: 'nwse-resize', 32643: 'nesw-resize', 32644: 'ew-resize',
                    32645: 'ns-resize', 32646: 'move', 32648: 'not-allowed', 32649: 'pointer', 32650: 'progress', 32651: 'help'};
 let ended = '';
+let scale = 1;  // pixels of Windows in one of the page's: sharp where that is the screen's scale too
 
 function told(line) {
   const rest = line.slice(2);
   switch (line[0]) {
+  case 's':
+    scale = Number(rest) / 100;
+    size();
+    break;
   case 'f': {
     const [width, height] = rest.split(' ').map(Number);
     canvas.width = width;
     canvas.height = height;
+    canvas.style.width = width / scale + 'px';
+    canvas.style.height = height / scale + 'px';
     say.textContent = '';
     break;
   }
@@ -68,8 +75,7 @@ socket.onmessage = ({data}) => {
 socket.onclose = () => last.then(() => { say.textContent = ended || text('The connection was lost. Reload the page to connect again.', '连接已断开，刷新页面可重新连接。'); });
 
 let resizing = 0;
-const size = () => send(`z ${Math.max(200, innerWidth)} ${Math.max(200, innerHeight)}`);
-socket.onopen = size;
+const size = () => send(`z ${Math.max(200, Math.round(innerWidth * scale))} ${Math.max(200, Math.round(innerHeight * scale))}`);
 addEventListener('resize', () => {
   clearTimeout(resizing);
   resizing = setTimeout(size, 150);
@@ -80,7 +86,7 @@ addEventListener('resize', () => {
 // The browser's bits are left, right, middle, as the session's are.
 let at = '';
 function pointer(event) {
-  const line = `m ${Math.round(event.offsetX)} ${Math.round(event.offsetY)} ${event.buttons & 7}`;
+  const line = `m ${Math.round(event.offsetX * scale)} ${Math.round(event.offsetY * scale)} ${event.buttons & 7}`;
   if (line !== at) send(at = line);
 }
 for (const type of ['pointermove', 'pointerdown', 'pointerup']) canvas.addEventListener(type, event => {

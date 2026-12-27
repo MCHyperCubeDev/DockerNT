@@ -19,6 +19,7 @@
 #include "nls.hpp"
 #include "nt/token.hpp"
 #include "thread.hpp"
+#include "timezone.hpp"
 #include "spawn.hpp"
 #include "vm.hpp"
 #include "win32k/session.hpp"
@@ -45,6 +46,7 @@ static void usage() {
                  "  POCKETNT_ROOT         the root, when --root is not given\n"
                  "  POCKETNT_SCREEN       where the display is written, as a 32bpp BMP\n"
                  "  POCKETNT_SCREEN_SIZE  WIDTHxHEIGHT of the display (default 1280x800)\n"
+                 "  POCKETNT_ZONE         its time zone by Windows' name for it (default: that of this system)\n"
                  "  POCKETNT_DPI          its DPI, 96 to 480 (default 96)\n"
                  "  POCKETNT_INPUT        a FIFO or growing file of input lines (see win32k/input.cpp)\n"
                  "  POCKETNT_SESSION      set for programs that join a running session\n"
@@ -121,6 +123,7 @@ int main(int argc, char** argv) {
             g_config.screen_h = h;
         }
     }
+    if (const char* zone = std::getenv("POCKETNT_ZONE")) timezone_choose(zone);  // before anything asks for the time
     if (const char* dpi = std::getenv("POCKETNT_DPI")) {
         if (const int v = std::atoi(dpi); v >= 96 && v <= 480) g_config.dpi = static_cast<u32>(v);
     }

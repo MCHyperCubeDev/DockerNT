@@ -255,6 +255,17 @@ i64 timezone_bias(u32& id) {
     return -static_cast<i64>(now) * 600'000'000;
 }
 
+void timezone_choose(const char* zone) {
+    for (auto& p : kPlaces) {
+        if (strcasecmp(p.zone, zone) != 0) continue;
+        const std::string_view all = p.places;
+        setenv("TZ", std::string(all.substr(0, all.find(' '))).c_str(), 1);
+        tzset();
+        return;
+    }
+    PN_INFO("[time] no such zone: %s", zone);
+}
+
 void timezone_init() {
     RegistryLock lk;
     std::shared_ptr<RegNode> all, current;

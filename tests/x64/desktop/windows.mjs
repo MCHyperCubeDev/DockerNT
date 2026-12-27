@@ -40,7 +40,7 @@ try {
     await page.setViewportSize({width, height});
     await page.waitForFunction(([w, h]) => {
       const c = document.getElementById('screen').getBoundingClientRect();
-      return c.width === w && c.height === h && document.getElementById('screen').width === w;
+      return Math.abs(c.width - w) < 1 && Math.abs(c.height - h) < 1;
     }, [width, height], {timeout: 15000});
     await page.waitForTimeout(4000);
     await picture(page, `desktop_${width}x${height}`);
@@ -48,12 +48,25 @@ try {
   await page.mouse.move(960, 2);
   await page.click('#full');
   await page.waitForFunction(() => document.fullscreenElement);
-  await page.waitForFunction(() => document.getElementById('screen').width === innerWidth && document.getElementById('screen').height === innerHeight);
+  await page.waitForFunction(() => {
+    const c = document.getElementById('screen').getBoundingClientRect();
+    return Math.abs(c.width - innerWidth) < 1 && Math.abs(c.height - innerHeight) < 1;
+  });
   console.log(`ok      full screen: ${await page.evaluate(() => `${innerWidth}x${innerHeight}`)}`);
   await page.evaluate(() => document.exitFullscreen());
   await page.keyboard.press('Meta');
   await page.waitForTimeout(4000);
+  // Icons of what is pinned: without them the row is of one colour. The first time they take a while.
+  const pinned = () => page.evaluate(() => {
+    const c = document.getElementById('screen'), scale = c.width / c.getBoundingClientRect().width;
+    const [x, y, w, h] = [30, innerHeight - 570, 560, 40].map(n => Math.round(n * scale));
+    return new Set(new Uint32Array(c.getContext('2d').getImageData(x, y, w, h).data.buffer)).size;
+  });
+  const began = Date.now();
+  while (await pinned() < 100 && Date.now() - began < 60000) await page.waitForTimeout(1000);
   await picture(page, 'start');
+  if (await pinned() < 100) throw new Error('the Start menu has no programs');
+  console.log(`ok      programs in the Start menu, after ${Math.round((Date.now() - began) / 1000)} s`);
   console.log('PASS: something drew a desktop, and the browser shows it. Look at the pictures.');
 } finally {
   await browser.close();
