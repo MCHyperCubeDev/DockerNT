@@ -183,11 +183,11 @@ NTSYS(NtGdiGetTextCharsetInfo) {
     return sets[0];
 }
 
-// NtGdiGetCharSet(hdc, *codepage) -> charset
+// NtGdiGetCharSet(hdc, *codepage) -> charset. x64's gdi32 passes the first only: what is in the second's place is left over.
 NTSYS(NtGdiGetCharSet) {
     auto f = font_of(c);
     u8 cs = f ? font_charsets(*f->file)[0] : 0;
-    if (c.arg(1)) *gp<u32>(c.arg(1)) = cs == 134 ? 936 : 1252;
+    if (arch::kMachine != 0x8664 && c.arg(1)) *gp<u32>(c.arg(1)) = cs == 134 ? 936 : 1252;
     return cs;
 }
 

@@ -28,6 +28,7 @@ constexpr const char* kName = "ARM64";     // %PROCESSOR_ARCHITECTURE%
 inline u64 pc(const ucontext_t* uc) { return uc->uc_mcontext.pc; }
 inline u64 sp(const ucontext_t* uc) { return uc->uc_mcontext.sp; }
 inline u64 frame(const ucontext_t* uc) { return uc->uc_mcontext.regs[29]; }  // the innermost of a chain of {next, return address}
+inline u64 host_frame(const ucontext_t* uc) { return uc->uc_mcontext.regs[29]; }  // the same of the kernel's own code
 inline u64 link(const ucontext_t* uc) { return uc->uc_mcontext.regs[30]; }
 inline void set_teb(ucontext_t* uc, u64 teb) { uc->uc_mcontext.regs[18] = teb; }
 // An argument of a system call. shadow: an x64 program's, whose stack has two more slots.
@@ -45,6 +46,7 @@ constexpr const char* kName = "AMD64";
 inline u64 pc(const ucontext_t* uc) { return static_cast<u64>(uc->uc_mcontext.gregs[REG_RIP]); }
 inline u64 sp(const ucontext_t* uc) { return static_cast<u64>(uc->uc_mcontext.gregs[REG_RSP]); }
 inline u64 frame(const ucontext_t*) { return 0; }  // x64 code keeps no such chain: callers() reads the stack instead
+inline u64 host_frame(const ucontext_t* uc) { return static_cast<u64>(uc->uc_mcontext.gregs[REG_RBP]); }  // the kernel's does
 inline u64 link(const ucontext_t*) { return 0; }
 inline void set_teb(ucontext_t*, u64) {}  // GS has it, which no context changes
 // rcx is in r10: the instruction itself needs rcx. The others are above the return address and the room for the first four.

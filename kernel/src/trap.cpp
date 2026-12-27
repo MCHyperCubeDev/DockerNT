@@ -101,10 +101,33 @@ bool deliver_apc(ucontext_t* uc, u32 status_for_x0) {
     return true;
 }
 
+// Where the kernel's own code is, through its chain of frames: offsets into the file, for addr2line.
+static std::string host_callers(const ucontext_t* uc) {
+    extern const char start[] asm("__ehdr_start");
+    const u64 base = reinterpret_cast<u64>(start);
+    std::string out;
+    char b[32];
+    auto add = [&](u64 pc) {
+        if (!host_pc(pc)) return false;
+        std::snprintf(b, sizeof b, " kernel+%llx", (unsigned long long)(pc - base));
+        out += b;
+        return true;
+    };
+    if (!add(arch::pc(uc))) return out;
+    u64 at = arch::host_frame(uc), frame[2];
+    for (int n = 0; n < 24 && at; ++n) {
+        iovec to{frame, sizeof frame}, from{reinterpret_cast<void*>(at), sizeof frame};
+        if (process_vm_readv(getpid(), &to, 1, &from, 1, 0) != static_cast<ssize_t>(sizeof frame) || !add(frame[1] - 1) || frame[0] <= at) break;
+        at = frame[0];
+    }
+    return out;
+}
+
 static void dump_and_die(const char* what, siginfo_t* si, ucontext_t* uc) {
     logf("[crash] %s in %s code: addr=%llx pc=%llx lr=%llx sp=%llx", what,
          host_pc(arch::pc(uc)) ? "kernel" : "Windows", (unsigned long long)si->si_addr, (unsigned long long)arch::pc(uc),
          (unsigned long long)arch::link(uc), (unsigned long long)arch::sp(uc));
+    if (std::string s = host_callers(uc); !s.empty()) logf("  in%s", s.c_str());
     arch::log_registers(uc);
     _exit(128 + si->si_signo);
 }

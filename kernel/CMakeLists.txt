@@ -22,7 +22,7 @@ target_compile_options(pocketnt PRIVATE
 # Far from where programs are: those that cannot be moved are for 0x400000, where static programs are too.
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
   # The checks glibc adds take a longjmp from a signal's stack to a thread's own for a mistake.
-  target_compile_options(pocketnt PRIVATE -fPIE -U_FORTIFY_SOURCE -fno-omit-frame-pointer)
+  target_compile_options(pocketnt PRIVATE -fPIE -U_FORTIFY_SOURCE -fno-omit-frame-pointer -g1)
   target_link_options(pocketnt PRIVATE -static-pie -Wl,-z,noexecstack)
 else()
   # x18 holds the Windows TEB while Windows code runs; the kernel must never use it.

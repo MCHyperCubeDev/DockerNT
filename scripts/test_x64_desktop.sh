@@ -26,5 +26,6 @@ picture notepad --run notepad.exe --wait 45 --settle 4 --input 't Hello from Win
 picture explorer --run 'explorer.exe C:\Windows' --wait 45 --settle 8
 picture taskmgr --run taskmgr.exe --wait 45 --settle 6
 picture start --settle 0 --input 'k 91 1' --input 'k 91 0'
+./scripts/crashes_x64.sh "$dir/out/desktop.log"
 [[ $failed == 0 ]] || tail -120 "$dir/out/desktop.log" | cut -c1-300
 exit $failed
