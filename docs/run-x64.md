@@ -68,6 +68,7 @@ then on. Of the sources a platform has `download` and an uploaded file.
 | Storage | `/data`, 15 GB: 10.7 GB while it installs, 4.6 GB afterwards |
 | Memory | 4 GB |
 | `WEBNT_PASSWORD` | the page's password: 12 characters or more, not only digits, 6 different ones; without it one is made up and written to the log |
+| `WEBNT_GPU` | `0`: the processor always draws |
 | `WEBNT_ADDRESS` | the page's address, only if the log says that a proxy hides it |
 
 Before it asks for Windows, it looks whether Windows programs can run there at all (`pocketnt --check DIR`), and says in the log and on

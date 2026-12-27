@@ -96,5 +96,7 @@ for what in state session desktop.js sound.js gpu.js gpu/1; do
     [[ $(curl -s "http://127.0.0.1:9000/$what" -o /dev/null -w '%{http_code}') == 401 ]] || { echo "$what needs no password"; exit 1; }
 done
 in_browser
+node tests/x64/desktop/edge.mjs https://localhost:8443/ "$out" build/browser-tool
+most
 sudo du -sm "$folder/data" | cut -f1 | sed 's/$/ MB of storage are used/'
 echo "PASS: deployed twice, Windows installed once"
