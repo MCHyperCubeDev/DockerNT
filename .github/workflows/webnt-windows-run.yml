@@ -13,6 +13,7 @@ on:
       - 'tests/x64/desktop/windows.mjs'
       - 'scripts/*x64*'
       - 'scripts/desktop_picture.py'
+      - 'scripts/lib_x64_pictures.sh'
       - 'scripts/win11_x64_image.json'
       - '.github/workflows/webnt-windows-run.yml'
   workflow_dispatch:
@@ -42,6 +43,10 @@ jobs:
             ~/.cache/ccache
           key: webnt-compilers-${{ github.sha }}
           restore-keys: webnt-compilers-
+      - name: Begin to download Windows from Microsoft
+        run: |
+          nohup python3 scripts/test_x64_media.py --fetch-only > /tmp/fetch.txt 2>&1 &
+          echo $! > /tmp/fetch.pid
       - name: Kernel, and a program of our own
         env:
           CMAKE_C_COMPILER_LAUNCHER: ccache
@@ -50,7 +55,11 @@ jobs:
       - name: Shell and drivers
         run: ./scripts/build_shell.sh x86_64 && ./scripts/build_driver.sh
       - name: Get Windows from Microsoft
-        run: echo "ESD=$(python3 scripts/test_x64_media.py --fetch-only | tail -1)" >> "$GITHUB_ENV"
+        run: |
+          wait_for=$(cat /tmp/fetch.pid)
+          while kill -0 "$wait_for" 2>/dev/null; do sleep 1; done
+          cat /tmp/fetch.txt
+          echo "ESD=$(python3 scripts/test_x64_media.py --fetch-only | tail -1)" >> "$GITHUB_ENV"
       - name: Install it
         run: |
           ./scripts/install_x64.sh "$ESD" pnt
@@ -66,6 +75,9 @@ jobs:
           echo "::add-mask::$WEBNT_PASSWORD"
           echo "WEBNT_PASSWORD=$WEBNT_PASSWORD" >> "$GITHUB_ENV"
           ./scripts/test_x64_desktop.sh pnt
+      - name: Chrome
+        if: success() || failure()
+        run: ./scripts/test_x64_chrome.sh pnt
       - name: The desktop, in a browser
         if: success() || failure()
         run: |

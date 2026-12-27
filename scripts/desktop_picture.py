@@ -9,6 +9,7 @@ lines (kernel/src/win32k/input.cpp) come after that. Fails if it does not come t
 """
 import argparse
 import asyncio
+import re
 import struct
 import sys
 import time
@@ -51,14 +52,16 @@ async def main():
     parser.add_argument('--size', default='1280x800')
     parser.add_argument('--wait', type=float, default=60, help='seconds for something to be drawn')
     parser.add_argument('--settle', type=float, default=8, help='seconds more')
-    parser.add_argument('--run', help='a program to start, with arguments')
+    parser.add_argument('--run', help='a program to start, with arguments: tabs between them, or spaces if there is no tab')
+    parser.add_argument('--title', default='', help='a regular expression for what the title of its window comes to')
     parser.add_argument('--input', action='append', default=[])
     args = parser.parse_args()
     session = Session(args.session)
     await session.send('z ' + args.size.replace('x', ' '))
-    program = args.run.split()[0] if args.run else ''
+    words = args.run.split('\t' if '\t' in args.run else None) if args.run else []
+    program = words[0].rpartition('\\')[2] if words else ''
     if program:
-        await session.send('r\t' + args.run.replace(' ', '\t'))
+        await session.send('\t'.join(['r', *words]))
     windows = {}
 
     async def follow():
@@ -72,7 +75,7 @@ async def main():
 
     def there():
         return (session.memory and colours(session) >= 20 and
-                (not program or any(path.lower().endswith('\\' + program.lower()) for path, _ in windows.values())))
+                (not program or any(path.lower().endswith('\\' + program.lower()) and re.search(args.title, title) for path, title in windows.values())))
 
     following = asyncio.ensure_future(follow())
     until = time.monotonic() + args.wait
@@ -94,7 +97,7 @@ async def main():
     for path, title in windows.values():
         print(f'    {title}  ({path})')
     if not came:
-        raise SystemExit(f'{program} has shown no window' if program and n >= 20 else 'nothing has drawn a desktop')
+        raise SystemExit(f'{program} has not shown the window' if program and n >= 20 else 'nothing has drawn a desktop')
 
 
 if __name__ == '__main__':

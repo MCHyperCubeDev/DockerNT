@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Puts Google's Chrome for x64 on the Windows whose desktop scripts/test_x64_desktop.sh left running, and opens pages in it.
+#   scripts/test_x64_chrome.sh DIR
+# Chrome comes from Google's installer for companies. It is unpacked, not installed: no updater, nothing in the registry.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+dir=$1 failed=0
+. scripts/lib_x64_pictures.sh
+to="$dir/rootfs/Program Files/Google/Chrome/Application"
+if [[ ! -f $to/chrome.exe ]]; then
+    work=$(mktemp -d)
+    curl -fsSL --retry 3 -o "$work/chrome.msi" https://dl.google.com/chrome/install/googlechromestandaloneenterprise64.msi || exit 1
+    # Archives in archives, down to the one that has the program.
+    for _ in 1 2 3 4 5 6; do
+        exe=$(find "$work" -name chrome.exe -path '*Chrome-bin*' | head -1)
+        [[ -n $exe ]] && break
+        while IFS= read -r -d '' f; do
+            7z x -y -bd -o"$f.d" "$f" >/dev/null 2>&1
+            rm -f "$f"
+        done < <(find "$work" -type f -size +20M -print0)
+    done
+    [[ -n $exe ]] || { echo 'no chrome.exe in the installer'; find "$work" -type f -size +1M | head -30; exit 1; }
+    mkdir -p "$to"
+    cp -r "$(dirname "$exe")/." "$to/"
+    rm -rf "$work"
+fi
+echo "Chrome $(cd "$to" && ls -d [0-9]*.*/ | tr -d /)"
+chrome='C:\Program Files\Google\Chrome\Application\chrome.exe'
+common=$'--no-first-run\t--no-default-browser-check\t--enable-logging'
+begin=$(wc -l < "$dir/out/desktop.log")
+picture chrome --run "$chrome"$'\t'"$common"$'\thttps://example.com/' --title 'Example Domain' --wait 90 --settle 6
+if [[ $failed == 0 ]]; then
+    picture chrome_wikipedia --run "$chrome"$'\thttps://en.wikipedia.org/wiki/Windows_NT' --title 'Windows NT' --wait 60 --settle 8
+    picture chrome_version --run "$chrome"$'\tchrome://version' --title 'Version' --wait 30 --settle 8
+fi
+tail -n "+$begin" "$dir/out/desktop.log" > "$dir/out/chrome.log"
+./scripts/crashes_x64.sh "$dir/out/chrome.log"
+echo '--- what Chrome says'
+find "$dir/rootfs/Users" -name chrome_debug.log -exec tail -40 {} + | cut -c1-300
+echo '--- what the kernel lacks'
+grep -aE 'not supported|not handled|not implemented|unknown|exception|terminat|crash' "$dir/out/chrome.log" | sed -E 's/^<[0-9]+> //' | sort | uniq -c | sort -nr | head -60 | cut -c1-260
+[[ $failed == 0 ]] || { echo '--- end of the log'; tail -150 "$dir/out/chrome.log" | cut -c1-260; }
+exit $failed
