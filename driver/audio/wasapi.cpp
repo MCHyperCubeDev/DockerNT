@@ -670,13 +670,16 @@ struct EndpointVolume final : Object<IAudioEndpointVolumeEx, IAudioMeterInformat
 
 // ---- devices ---------------------------------------------------------------------------------
 
+// PKEY_DeviceClass_IconPath: the volume mixer leaves out a device without one.
+constexpr PROPERTYKEY kIconPath = {{0x259ABFFC, 0x50A7, 0x47CE, {0xAF, 0x08, 0x68, 0xC9, 0xA7, 0xD7, 0x33, 0x66}}, 12};
+
 struct Properties final : Object<IPropertyStore> {
     explicit Properties(bool recording) : recording(recording) {}
     void* find(REFIID id) override { return IsEqualIID(id, __uuidof(IPropertyStore)) ? static_cast<IPropertyStore*>(this) : nullptr; }
     static const PROPERTYKEY* keys(DWORD& n) {
         static const PROPERTYKEY all[] = {
             PKEY_Device_FriendlyName, PKEY_Device_DeviceDesc, PKEY_DeviceInterface_FriendlyName, PKEY_AudioEngine_DeviceFormat,
-            PKEY_AudioEngine_OEMFormat, PKEY_AudioEndpoint_FormFactor, PKEY_AudioEndpoint_GUID, PKEY_AudioEndpoint_PhysicalSpeakers,
+            PKEY_AudioEngine_OEMFormat, PKEY_AudioEndpoint_FormFactor, PKEY_AudioEndpoint_GUID, PKEY_AudioEndpoint_PhysicalSpeakers, kIconPath,
         };
         n = sizeof all / sizeof all[0];
         return all;
@@ -710,6 +713,7 @@ struct Properties final : Object<IPropertyStore> {
         if (is(PKEY_Device_FriendlyName)) return text(recording ? L"Microphone (Android)" : L"Speakers (Android)");
         if (is(PKEY_Device_DeviceDesc)) return text(recording ? L"Microphone" : L"Speakers");
         if (is(PKEY_DeviceInterface_FriendlyName)) return text(L"Android");
+        if (is(kIconPath)) return text(recording ? L"%windir%\\system32\\mmres.dll,-3014" : L"%windir%\\system32\\mmres.dll,-3010");
         if (is(PKEY_AudioEndpoint_FormFactor)) return number(recording ? Microphone : Speakers);
         if (is(PKEY_AudioEndpoint_PhysicalSpeakers)) return number(SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT);
         if (is(PKEY_AudioEndpoint_GUID)) return text((recording ? kMicrophoneId : kSpeakerId) + 17);

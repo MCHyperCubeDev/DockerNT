@@ -7,24 +7,19 @@
 #include <atomic>
 #include <cstring>
 
-// Into the kernel's log: what a program asks for and does not get.
-inline HRESULT missing(const char* what, REFGUID id, HRESULT hr = E_NOINTERFACE) {
-#if defined(__x86_64__) && !defined(__arm64ec__)
-    using Print = ULONG(__cdecl*)(ULONG component, ULONG level, const char*, ...);
-    static const auto print = reinterpret_cast<Print>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "DbgPrintEx"));
-    if (print)  // ~0: of no component, so that no filter is asked
-        print(~0u, 0, "pntaudio: no %s {%08X-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X}\n", what, static_cast<UINT>(id.Data1), id.Data2, id.Data3, id.Data4[0],
-              id.Data4[1], id.Data4[2], id.Data4[3], id.Data4[4], id.Data4[5], id.Data4[6], id.Data4[7]);
-#endif
-    return hr;
-}
-
 // For now: the kernel's log shows the keys that a program opens.
-inline void called(const char* what, unsigned long n = 0) {
-    char name[96];
-    wsprintfA(name, "pntaudio %s %x", what, n);
+inline void called(const char* what, unsigned long n = 0, const GUID& id = GUID{}) {
+    char name[160];
+    wsprintfA(name, "pntaudio %s %x %08X-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X", what, n, id.Data1, id.Data2, id.Data3, id.Data4[0], id.Data4[1],
+              id.Data4[2], id.Data4[3], id.Data4[4], id.Data4[5], id.Data4[6], id.Data4[7]);
     HKEY key;
     if (!RegOpenKeyExA(HKEY_CURRENT_USER, name, 0, KEY_READ, &key)) RegCloseKey(key);
+}
+
+// What a program asks for and does not get.
+inline HRESULT missing(const char* what, REFGUID id, HRESULT hr = E_NOINTERFACE) {
+    called(what, 0, id);
+    return hr;
 }
 
 extern std::atomic<LONG> g_objects;  // that exist: the library stays loaded for them
