@@ -84,7 +84,7 @@ jobs:
       - run: ./scripts/test_package.sh out ${{ matrix.how == 'direct' && '~/.local/share/webnt' || '' }}
       - uses: actions/upload-artifact@v4
         if: always()
-        with: {name: webnt-${{ matrix.how }}-linux-logs, path: out/, if-no-files-found: warn, retention-days: 7}
+        with: {name: "webnt-${{ matrix.how }}-linux-logs", path: out/, if-no-files-found: warn, retention-days: 7}
 
   windows:
     needs: package
