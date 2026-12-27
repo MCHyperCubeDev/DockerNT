@@ -55,6 +55,7 @@ async def main():
     parser.add_argument('--run', help='a program to start, with arguments: tabs between them, or spaces if there is no tab')
     parser.add_argument('--title', default='', help='a regular expression for what the title of its window comes to')
     parser.add_argument('--input', action='append', default=[])
+    parser.add_argument('--then', default='', help='what the title of a window comes to after the input lines')
     args = parser.parse_args()
     session = Session(args.session)
     await session.send('z ' + args.size.replace('x', ' '))
@@ -82,10 +83,16 @@ async def main():
     while time.monotonic() < until and not following.done() and not there():
         await asyncio.sleep(0.5)
     came = there()
+    wanted = 'the window'
     await asyncio.sleep(args.settle)
     if args.input and not following.done():
         for line in args.input:
             await session.send(line)
+        until = time.monotonic() + args.wait
+        while args.then and came and not any(re.search(args.then, title) for _, title in windows.values()):
+            if time.monotonic() > until or following.done():
+                came, wanted = False, f'"{args.then}"'
+            await asyncio.sleep(0.5)
         await asyncio.sleep(3)
     ended = following.done()
     following.cancel()
@@ -97,7 +104,7 @@ async def main():
     for path, title in windows.values():
         print(f'    {title}  ({path})')
     if not came:
-        raise SystemExit(f'{program} has not shown the window' if program and n >= 20 else 'nothing has drawn a desktop')
+        raise SystemExit(f'{program} has not shown {wanted}' if program and n >= 20 else 'nothing has drawn a desktop')
 
 
 if __name__ == '__main__':

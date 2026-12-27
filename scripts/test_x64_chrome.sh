@@ -31,7 +31,10 @@ begin=$(wc -l < "$dir/out/desktop.log")
 picture chrome --run "$chrome"$'\t'"$common"$'\thttps://example.com/' --title 'Example Domain' --wait 90 --settle 6
 if [[ $failed == 0 ]]; then
     picture chrome_wikipedia --run "$chrome"$'\thttps://en.wikipedia.org/wiki/Windows_NT' --title 'Windows NT' --wait 60 --settle 8
-    picture chrome_version --run "$chrome"$'\tchrome://version' --title 'Version' --wait 30 --settle 8
+    # Typed into the address bar of a new tab, as a user does: Ctrl+T, the address, Enter.
+    picture chrome_typed --run "$chrome"$'\thttps://example.com/' --title 'Example Domain' --wait 40 --settle 4 \
+        --input 'k 162 1' --input 'k 84 1' --input 'k 84 0' --input 'k 162 0' --input 't chrome://version' \
+        --input 'k 13 1' --input 'k 13 0' --then 'About Version'
 fi
 tail -n "+$begin" "$dir/out/desktop.log" > "$dir/out/chrome.log"
 ./scripts/crashes_x64.sh "$dir/out/chrome.log"
