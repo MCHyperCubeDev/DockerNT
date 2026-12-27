@@ -298,9 +298,18 @@ int main(int argc, char** argv) {
         if (const char* samples = getenv("POCKETNT_GPU_SAMPLES")) g_header->max_samples = u32(atoi(samples));
     } else {
         const char* name = getenv("WEBNT_GPU");
-        if (!name || !link::open(name)) die("no browser with WebGPU looks at the desktop");
         std::string hello;
-        if (!link::receive(hello)) die("the browser has gone");
+        // The page may be loaded again right now, before or after it was asked. The kernel waits for five seconds.
+        for (int tries = 0; name;) {
+            const bool there = link::open(name);
+            if (there && link::receive(hello)) break;
+            if (!there) g_header->left = 1;
+            tries += there ? 10 : 1;
+            if (tries > 40) name = nullptr;
+            usleep(100000);
+        }
+        if (!name) die("no browser with WebGPU looks at the desktop");
+        g_header->left = 0;
         told(hello);
         start();
         std::thread(listen_thread).detach();

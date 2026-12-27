@@ -95,6 +95,31 @@ def run(program, viewer, reads=False, late=False):
           f'{" late" if late else ""}{", while the program reads" if reads else ""}')
 
 
+def begin(program):
+    """The page is loaded again while the program starts: the first browser goes without a word, the next one comes later."""
+    name = f'begin{os.getpid()}'
+    gateway = listener(name)
+    memory = os.memfd_create('ring')
+    os.ftruncate(memory, HEADER + RING)
+    kernel, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    gpu = subprocess.Popen([program], stdin=theirs, stdout=memory, env={'WEBNT_GPU': name})
+    theirs.close()
+    gateway.accept()[0].close()
+    gateway.close()
+    time.sleep(1)
+    gateway = listener(name)
+    browser, _ = gateway.accept()
+    hello = b'webgpu\nnumber 2'
+    browser.sendall(bytes([0x82, len(hello)]) + hello)
+    shared = mmap.mmap(memory, HEADER + RING)
+    get = lambda what: struct.unpack_from('<I', shared, AT[what])[0]  # noqa: E731
+    assert until(lambda: get('ready')) and not get('lost'), 'it does not start'
+    kernel.close()
+    assert until(lambda: gpu.poll() is not None), 'it outlives the program'
+    print('ok      the page is loaded again while the program starts')
+
+
+begin(sys.argv[1])
 for which in ('', '-none'):
     run(sys.argv[1], which)
     run(sys.argv[1], which, reads=True)

@@ -128,9 +128,10 @@ void say_lost(int viewer) {
 }
 
 bool open(const char* name) {
-    g_socket = reach(name);
-    if (g_socket < 0) return false;
+    if (g_socket >= 0) close(g_socket);
     g_name = name;
+    g_socket = reach(g_name);
+    if (g_socket < 0) return false;
     // The kernel only looks whether the socket is there: this is what tells the gateway that somebody wants the GPU.
     constexpr auto kLength = ssize_t(sizeof kHello - 1);
     return ::send(g_socket, kHello, size_t(kLength), MSG_NOSIGNAL) == kLength;
