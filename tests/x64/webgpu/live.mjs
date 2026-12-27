@@ -10,7 +10,7 @@ const [address, cookie] = process.argv.slice(2);
 const {chromium} = createRequire(path.join(process.cwd(), 'x.js'))('playwright');
 const browser = await chromium.launch({channel: 'chromium', args: [
   '--use-gl=angle', '--use-angle=swiftshader', '--use-vulkan=swiftshader', '--use-webgpu-adapter=swiftshader', '--enable-features=Vulkan',
-  '--disable-vulkan-surface', '--enable-unsafe-webgpu', '--enable-unsafe-swiftshader', '--disable-dev-shm-usage']});
+ '--enable-unsafe-webgpu', '--enable-unsafe-swiftshader', '--disable-dev-shm-usage']});
 let failed = 0;
 const result = (good, what) => { console.log(`${good ? 'PASS' : 'FAIL'}  ${what}`); if (!good) failed = 1; };
 // Scenes with what the browser's WebGPU has nothing for (driver/webgpu/draw.cpp).

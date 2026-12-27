@@ -11,7 +11,7 @@ let playwright;
 for (const at of [process.cwd(), '/tmp']) try { playwright ??= createRequire(path.join(at, 'x.js'))('playwright'); } catch {}
 const browser = await playwright.chromium.launch({channel: process.env.CHROME_CHANNEL ?? 'chromium', args: [
   '--use-gl=angle', '--use-angle=swiftshader', '--use-vulkan=swiftshader', '--use-webgpu-adapter=swiftshader', '--enable-features=Vulkan',
-  '--disable-vulkan-surface', '--enable-unsafe-webgpu', '--enable-unsafe-swiftshader', '--disable-dev-shm-usage']});
+ '--enable-unsafe-webgpu', '--enable-unsafe-swiftshader', '--disable-dev-shm-usage']});
 let code = 1;
 try {
   const context = await browser.newContext({viewport: {width: 1280, height: 720}});
