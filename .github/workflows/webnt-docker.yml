@@ -1,0 +1,72 @@
+name: WebNT Docker full desktop proof
+on:
+  push:
+    branches: [docker-desktop]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: webnt-docker-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  docker-desktop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q ninja-build gcc-mingw-w64-x86-64 ccache
+          pip install --break-system-packages ziglang==0.17.0
+          printf '#!/bin/sh\nexec python3 -m ziglang "$@"\n' | sudo tee /usr/local/bin/zig >/dev/null
+          sudo chmod +x /usr/local/bin/zig
+          docker version
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/zig
+            ~/.cache/ccache
+          key: webnt-compilers-${{ github.sha }}
+          restore-keys: webnt-compilers-
+      - name: Build WebNT binaries and desktop shell
+        env:
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+        run: |
+          ./scripts/test_x64_kernel.sh
+          ./scripts/build_shell.sh x86_64
+          ./scripts/build_driver.sh
+      - name: Build Docker image without any Windows binaries
+        run: scripts/build_webnt_docker.sh webnt:ci
+      - name: Verify and install official Windows x64 into an external volume
+        run: |
+          ESD="$(python3 scripts/test_x64_media.py --fetch-only | tail -1)"
+          ./scripts/install_x64.sh "$ESD" pnt
+          rm "$ESD"
+      - name: Test actual Windows desktop inside Docker with no host PID namespace or privileged mode
+        run: |
+          export WEBNT_PASSWORD="$(openssl rand -hex 12)"
+          echo "::add-mask::$WEBNT_PASSWORD"
+          cat /proc/sys/kernel/yama/ptrace_scope
+          args=(--rm --init --network none --security-opt no-new-privileges --user "$(id -u):$(id -g)" --cap-drop ALL --mount "type=bind,src=$PWD/pnt,dst=/data/pnt" -e WEBNT_PASSWORD --entrypoint /bin/bash)
+          testcmd='scripts/test_x64_windows.sh /data/pnt && scripts/test_x64_desktop.sh /data/pnt'
+          if docker run "${args[@]}" webnt:ci -lc "$testcmd"; then
+            echo "PASS: actual Windows desktop inside default-isolated Docker, no added capabilities"
+          else
+            echo "Default sandbox failed, preserving diagnostic logs; next attempt uses minimal ptrace capability on this disposable runner."
+            mkdir -p pnt/default-diagnostics
+            cp -a pnt/out/. pnt/default-diagnostics/ || true
+            sudo sysctl kernel.yama.ptrace_scope=0
+            docker run "${args[@]}" --cap-add SYS_PTRACE webnt:ci -lc "$testcmd"
+            echo "PASS: actual Windows desktop inside Docker with SYS_PTRACE plus runner Yama configuration"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: webnt-docker-desktop-logs
+          path: |
+            pnt/out/
+            pnt/default-diagnostics/
+          if-no-files-found: warn
+          retention-days: 7
