@@ -70,7 +70,7 @@ entry() {
 }
 
 running() {  # directly: whether the desktop runs, and its process
-    pid=$(cat "$data/pid" 2>/dev/null) && [[ $(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null) =~ /entry.sh\ |/setup.py\  ]]
+    pid=$(cat "$data/pid" 2>/dev/null) && [[ $(tr '\0' ' ' 2>/dev/null < "/proc/$pid/cmdline") =~ /entry.sh\ |/setup.py\  ]]
 }
 
 stop() {

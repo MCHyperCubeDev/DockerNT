@@ -110,8 +110,8 @@ jobs:
           bash webnt/webnt.sh start --direct
           mkdir out/again
           at=~/.local/share/webnt
-          python3 $at/app/scripts/desktop_picture.py webnt out/again/desktop.png --wait 90
-          python3 $at/app/scripts/desktop_picture.py webnt out/again/explorer.png --run 'explorer.exe C:\Windows' --wait 60
+          python3 scripts/desktop_picture.py webnt out/again/desktop.png --wait 90
+          python3 scripts/desktop_picture.py webnt out/again/explorer.png --run 'explorer.exe C:\Windows' --wait 60
           cp $at/out/desktop.log out/again/
           grep -B3 -A3 'access violation' out/again/desktop.log || true
       - uses: actions/upload-artifact@v4
