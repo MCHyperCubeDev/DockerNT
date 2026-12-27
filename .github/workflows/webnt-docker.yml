@@ -37,6 +37,12 @@ jobs:
           ./scripts/test_x64_kernel.sh
           ./scripts/build_shell.sh x86_64
           ./scripts/build_driver.sh
+      - uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cache/zig
+            ~/.cache/ccache
+          key: webnt-compilers-${{ github.sha }}
       - name: Build Docker image without any Windows binaries
         run: scripts/build_webnt_docker.sh webnt:ci
       - name: Verify and install official Windows x64 into an external volume

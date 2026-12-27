@@ -6,7 +6,7 @@ COPY build/ build/
 COPY scripts/ scripts/
 COPY web/ web/
 COPY docker-entrypoint.sh ./
-RUN chmod +x docker-entrypoint.sh && useradd -m -u 1000 -s /bin/bash webnt && install -d -o webnt -g webnt /data
+RUN chmod +x docker-entrypoint.sh && useradd -m -u 10001 -s /bin/bash webnt && install -d -o webnt -g webnt /data
 USER webnt
 VOLUME ["/data"]
 EXPOSE 8080
