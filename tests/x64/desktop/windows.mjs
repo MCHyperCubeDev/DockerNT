@@ -102,7 +102,7 @@ try {
   if (window.length < 20) throw new Error('Notepad has not come');
   const usual = astray(window);
   let x = window[Math.floor(window.length / 2)][0] + 250;
-  let y = Math.max(8, window[0][1] - 36);  // its caption, above the menu
+  let y = window[0][1] + 10;  // its caption, which is white too
   await page.mouse.move(x, y);
   await page.mouse.down();
   let worst = 0, places = new Set(), looks = 0;
