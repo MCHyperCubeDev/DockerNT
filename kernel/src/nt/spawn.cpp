@@ -63,9 +63,7 @@ void set_create_state(u64 ci, u32 state) {
 
 // Waits for the child's exit report and makes the process and its thread signaled.
 void reap(std::shared_ptr<Process> proc, std::shared_ptr<Thread> th) {
-    sigset_t all;
-    sigfillset(&all);
-    pthread_sigmask(SIG_BLOCK, &all, nullptr);  // Ctrl+C belongs to the Windows threads
+    block_signals();  // Ctrl+C belongs to the Windows threads
     ExitMsg m{};
     size_t got = 0;
     while (got < sizeof(m)) {

@@ -45,6 +45,7 @@ if [[ $failed == 0 ]]; then
         --input 'k 13 1' --input 'k 13 0' --then 'About Version'
 fi
 # From the beginning and with an empty profile, several times: what goes wrong only now and then shows here.
+# The first page stays for a while, since Chrome starts more of its processes in the ten seconds after it.
 # The second page is from this computer: no site should have to serve a test that often, and Wikipedia soon refuses to.
 mkdir -p "$dir/out/pages"
 printf '<!doctype html><title>The second page</title><h1>The second page</h1><script>document.title += " " + 6 * 7</script>' > "$dir/out/pages/second.html"
@@ -55,9 +56,10 @@ for i in $(seq 25); do
     [[ $hung == 0 ]] || break
     ./scripts/desktop_picture.py test "$dir/out/end.png" --wait 4 --settle 0 --run $'taskkill.exe\t/f\t/im\tchrome.exe' >/dev/null 2>&1  # shows no window
     new="$chrome"$'\t'"$common"$'\t--user-data-dir=C:\\Users\\Public\\chrome'"$i"
-    for page in 'https://example.com/|Example Domain' 'http://127.0.0.1:8099/second.html|The second page 42'; do
-        ./scripts/desktop_picture.py test "$dir/out/again.png" --run "$new"$'\t'"${page%|*}" --title "${page#*|}" --wait 45 --settle 1 && continue
-        echo "FAIL  Chrome, time $i, ${page%|*}"
+    for page in '10|https://example.com/|Example Domain' '1|http://127.0.0.1:8099/second.html|The second page 42'; do
+        IFS='|' read -r stay address title <<< "$page"
+        ./scripts/desktop_picture.py test "$dir/out/again.png" --run "$new"$'\t'"$address" --title "$title" --wait 45 --settle "$stay" && continue
+        echo "FAIL  Chrome, time $i, $address"
         failed=1 hung=1
         break 2
     done
@@ -71,6 +73,7 @@ fi
 tail -n "+$begin" "$dir/out/desktop.log" > "$dir/out/chrome.log"
 ./scripts/crashes_x64.sh "$dir/out/chrome.log"
 echo '--- what Linux ended'
+[[ ! -s $died ]] || { echo 'FAIL  Linux ended a process of the kernel'; failed=1; }
 while IFS= read -r line; do
     cut -c1-900 <<< "$line"
     [[ $line != '  in kernel+'* ]] || grep -oE 'kernel\+[0-9a-f]+' <<< "$line" | sed 's/kernel+/0x/' | xargs addr2line -Cfpe build/linux-x64/pocketnt | sed 's/^/      /; s| at .*/kernel/src/| at |' | cut -c1-200

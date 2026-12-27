@@ -27,5 +27,11 @@ typedef unsigned char u8;
     SERVICE(NtGetContextThread, 0x1e)         \
     SERVICE(NtCallbackReturn, 0x1f)           \
     SERVICE(NtYieldExecution, 0x20)           \
+    SERVICE(NtCreateIoCompletion, 0x21)       \
+    SERVICE(NtSetIoCompletion, 0x22)          \
+    SERVICE(NtRemoveIoCompletion, 0x23)       \
+    SERVICE(NtCreateJobObject, 0x24)          \
+    SERVICE(NtSetInformationJobObject, 0x25)  \
+    SERVICE(NtAssignProcessToJobObject, 0x26) \
     SERVICE(NtSetEvent, 0x14f)                \
     SERVICE(NtResetEvent, 0x150)

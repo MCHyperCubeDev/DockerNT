@@ -611,6 +611,13 @@ void trap_thread_init(Thread* th) {
     pthread_sigmask(SIG_SETMASK, &all, nullptr);
 }
 
+void block_signals() {
+    sigset_t most;
+    sigfillset(&most);
+    for (int s : {SIGSEGV, SIGBUS, SIGILL, SIGTRAP, SIGFPE, SIGABRT}) sigdelset(&most, s);
+    pthread_sigmask(SIG_SETMASK, &most, nullptr);
+}
+
 // ---- threads -----------------------------------------------------------------------------
 
 static std::mutex g_threads_mu;
