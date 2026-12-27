@@ -60,6 +60,9 @@ function told(line) {
   case 'f':
     screen = rest.split(' ').map(Number);
     break;
+  case 'g':
+    new Worker('gpu.js', {name: `gpu ${rest}`}).postMessage({address: `${socket.url.replace(/session$/, 'gpu/')}${rest}`});
+    break;
   case 'q':
     canvas.style.cursor = kPointers[rest] ?? 'default';
     break;
@@ -81,6 +84,14 @@ socket.onmessage = ({data}) => {
   last = last.then(() => typeof data === 'string' ? told(data) : draw(data)).catch(error => console.error(error));
 };
 socket.onclose = () => last.then(() => { say.textContent = ended || text('The connection was lost. Reload the page to connect again.', '连接已断开，刷新页面可重新连接。'); });
+
+// Programs draw with this computer's GPU when it has one. A browser that only pretends to is slower than the server.
+socket.addEventListener('open', async () => {
+  const wanted = new URLSearchParams(location.search).get('gpu');  // 0: never; any: also one that pretends
+  if (wanted === '0' || !navigator.gpu) return;
+  const adapter = await navigator.gpu.requestAdapter({powerPreference: 'high-performance'}).catch(() => null);
+  if (adapter && (wanted === 'any' || !adapter.info?.isFallbackAdapter)) send('g');
+});
 
 let resizing = 0;
 const size = () => send(`z ${Math.max(200, Math.round(innerWidth * scale))} ${Math.max(200, Math.round(innerHeight * scale))}`);
