@@ -29,7 +29,7 @@ crash = next((i for i, l in enumerate(own) if '[exception]' in l), None)
 last = next((i for i in range(len(own) - 1, 0, -1) if re.search(r'\[image\].*MMDevApi', own[i], re.I)), 0)
 print('--- before', 'the crash' if crash else 'the end')
 show([l for l in (own[max(0, crash - 60):crash + 12] if crash else own[max(0, last - 30):last + 900]) if not dull.search(l)][:260])
-print('--- classes')
-show(l for l in own if re.search(r"\[win32k\].*class|\[sxs\]", l))
+print('--- calls')
+show(l for l in own if 'pntaudio ' in l)
 P
 done

@@ -19,6 +19,14 @@ inline HRESULT missing(const char* what, REFGUID id, HRESULT hr = E_NOINTERFACE)
     return hr;
 }
 
+// For now: the kernel's log shows the keys that a program opens.
+inline void called(const char* what, unsigned long n = 0) {
+    char name[96];
+    wsprintfA(name, "pntaudio %s %x", what, n);
+    HKEY key;
+    if (!RegOpenKeyExA(HKEY_CURRENT_USER, name, 0, KEY_READ, &key)) RegCloseKey(key);
+}
+
 extern std::atomic<LONG> g_objects;  // that exist: the library stays loaded for them
 
 // An object with the interfaces Is; the first one is also its IUnknown.
