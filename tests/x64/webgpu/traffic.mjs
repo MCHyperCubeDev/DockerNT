@@ -60,7 +60,7 @@ try {
     await wait(2000);
     const open = (file, title) => spawnSync('python3', [path.join(root, 'scripts/desktop_picture.py'), 'test', path.join(dir, 'out/traffic.png'), '--size', '1920x1080',
       '--settle', '0', '--wait', '90', '--title', title, '--run', [program, '--no-first-run', '--no-default-browser-check', '--start-maximized',
-        `--user-data-dir=C:\\Users\\Public\\${name}${gpu}`, `http://127.0.0.1:8099/${file}`].join('\t')], {stdio: 'inherit'}).status === 0;
+        '--enable-logging', `--user-data-dir=C:\\Users\\Public\\${name}${gpu}`, `http://127.0.0.1:8099/${file}`].join('\t')], {stdio: 'inherit'}).status === 0;
     const measure = async (what, seconds, action) => {
       const from = fs.statSync(log).size, began = Date.now();
       pictures = pictureBytes = presents = 0;
@@ -74,6 +74,7 @@ try {
         `packed ${mbit(sum[4])}; pictures ${mbit(pictureBytes)} Mbit/s; ${(presents / time).toFixed(1)} presents and ${(pictures / time).toFixed(1)} pictures a second`);
       console.log(table.at(-1));
     };
+    const begun = fs.statSync(log).size;
     let there;
     await measure('start', 20, async () => { there = open('one.html', 'First article'); });
     result(there, `${name} starts, gpu=${gpu}`);
@@ -90,6 +91,11 @@ try {
       result((await page.evaluate(() => document.querySelectorAll('#behind canvas').length) > 0) === (gpu !== '0'), `${name} is drawn ${gpu === '0' ? 'by the processor' : 'by the browser\'s GPU'}`);
     }
     if (there && gpu !== '0') {
+      // Every end of the GPU process that is not about the page takes the program nearer to drawing with the processor.
+      const ends = fs.readFileSync(log, 'latin1').slice(begun).match(/\[gpu\] the program ends with 0x\w+/g);
+      result(!ends, `${name} needs one GPU process until then${ends ? ': ' + ends.join(', ') : ''}`);
+      const told = path.join(dir, `rootfs/Users/Public/${name}${gpu}/chrome_debug.log`);
+      if (ends && fs.existsSync(told)) console.log(fs.readFileSync(told, 'latin1').split('\n').filter(l => /ERROR|WARNING|FATAL/.test(l)).slice(0, 60).map(l => '  ' + l.slice(0, 300)).join('\n'));
       // The page is loaded again, as when a connection broke; then by a browser without WebGPU. What the program had on the GPU is gone.
       await page.reload();  // while it draws all the time, and reads
       await wait(5000);

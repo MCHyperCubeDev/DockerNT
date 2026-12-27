@@ -15,6 +15,9 @@ enum Table { Images, Buffers, Views, Shaders, Layouts, Blends, Depths, Rasters, 
 
 constexpr HRESULT kStillDrawing = HRESULT(0x887B0001);  // DXGI_DDI_ERR_WASSTILLDRAWING, not DXGI's own
 
+// Video: a plane of brightness, and below it one of color with half the width and height. The GPU has them as two images.
+constexpr u32 kNv12 = 103, kPlaneFormat[2] = {61, 49};  // R8, R8G8
+
 struct FormatInfo {
     u8 bytes, block;
 };
@@ -24,6 +27,7 @@ FormatInfo format_info(u32 f) {
     if (f < sizeof k) return {k[f], 1};
     if (f >= 70 && f <= 84) return {u8(f <= 72 || (f >= 79 && f <= 81) ? 8 : 16), 4};
     if (f >= 94 && f <= 99) return {16, 4};
+    if (f == kNv12) return {1, 1};  // of the first plane
     return {u8(f == 85 || f == 86 || f == 115 ? 2 : 4), 1};
 }
 u32 max_u(u32 a, u32 b) { return a > b ? a : b; }
@@ -37,6 +41,7 @@ struct Surface {  // of a resource that is shown: a copy the kernel can read
 };
 struct Resource {
     u32 id;
+    u32 color;        // the image of the second plane
     bool buffer, staging;
     u8 usage;
     bool gpu_writes;  // the GPU may have written to it since the processor did
@@ -54,7 +59,15 @@ struct Resource {
         Part p{0, max_u(1, width >> mip), max_u(1, height >> mip), max_u(1, depth >> mip), 0, 0};
         p.row = (p.w + f.block - 1) / f.block * f.bytes;
         p.slice = (p.h + f.block - 1) / f.block * p.row;
+        if (format == kNv12) p.slice += p.h / 2 * p.row;
         return p;
+    }
+    u32 planes() const { return format == kNv12 ? 2 : 1; }
+    // One of them, as a texture of its own; only for what the GPU has, not for memory.
+    Resource plane(u32 i) const {
+        Resource r = *this;
+        if (format == kNv12) r.format = kPlaneFormat[i], r.id = i ? color : id, r.width >>= i, r.height >>= i;
+        return r;
     }
     // Subresource s of a texture that lies in memory: all levels of one layer, then the next.
     Part linear(u32 s) const {
@@ -184,6 +197,12 @@ void upload(Use& u, const Resource& r, u32 sub, const Box* box, const void* data
     auto p = r.part(sub % r.mips);
     Box b = box ? *box : Box{0, 0, 0, INT(p.w), INT(p.h), INT(p.d)};
     if (b.right <= b.left || b.bottom <= b.top || b.back <= b.front) return;
+    if (r.planes() > 1) {
+        Box half{b.left / 2, b.top / 2, b.front, b.right / 2, b.bottom / 2, b.back};
+        upload(u, r.plane(0), sub, &b, data, row, slice);
+        upload(u, r.plane(1), sub, &half, static_cast<const u8*>(data) + size_t(row) * u32(b.bottom - b.top), row, slice);
+        return;
+    }
     u32 w = u32(b.right - b.left), h = u32(b.bottom - b.top), d = u32(b.back - b.front);
     u32 bytes = (w + f.block - 1) / f.block * f.bytes, rows = (h + f.block - 1) / f.block, skip;
     Slice s = take_texels(u.c, bytes * rows * d, f.bytes, skip);
@@ -271,13 +290,17 @@ void create_resource_in(Use& u, const CreateResourceArgs* a, Handle to) {
         return;
     }
     r.id = u.c.new_id(Images);
-    auto& k = u.add<ImageCmd>(Op::CreateImage);
-    k.id = r.id, k.format = r.format;
-    k.dimension = r.dimension == kTexture1D ? 1 : r.dimension == kTexture3D ? 3 : 2;
-    k.width = r.width, k.height = r.height, k.depth = r.depth, k.mips = r.mips, k.layers = r.layers, k.samples = r.samples;
-    k.bind = r.bind | (a->misc & 1 ? 0x28 : 0);
-    k.misc = r.dimension == kCube ? 4 : 0;
-    u.c.push();
+    if (r.planes() > 1) r.color = u.c.new_id(Images);
+    for (u32 i = 0; i < r.planes(); ++i) {
+        const Resource of = r.plane(i);
+        auto& k = u.add<ImageCmd>(Op::CreateImage);
+        k.id = of.id, k.format = of.format;
+        k.dimension = r.dimension == kTexture1D ? 1 : r.dimension == kTexture3D ? 3 : 2;
+        k.width = of.width, k.height = of.height, k.depth = r.depth, k.mips = r.mips, k.layers = r.layers, k.samples = r.samples;
+        k.bind = r.bind | (a->misc & 1 ? 0x28 : 0);
+        k.misc = r.dimension == kCube ? 4 : 0;
+        u.c.push();
+    }
     if (a->data && r.samples == 1)
         for (u32 s = 0; s < r.mips * r.layers; ++s) upload(u, r, s, nullptr, a->data[s].memory, a->data[s].row, a->data[s].slice);
 }
@@ -288,7 +311,7 @@ void create_resource(Handle h, const CreateResourceArgs* a, Handle to, Handle ru
     }
     auto& r = *static_cast<Resource*>(to.p);
     // What is shared (2, or one of the later kinds) or shown has to be known to the kernel.
-    if ((a->misc & 2) && !r.buffer && format_info(r.format).bytes == 4) make_surface(dev(h), r, runtime.p);
+    if ((a->misc & 2) && !r.buffer && (format_info(r.format).bytes == 4 || r.planes() > 1)) make_surface(dev(h), r, runtime.p);
 }
 void destroy_resource(Handle h, Handle o) {
     auto& r = *static_cast<Resource*>(o.p);
@@ -304,6 +327,10 @@ void destroy_resource(Handle h, Handle o) {
             u.object(r.buffer ? Op::DestroyBuffer : Op::DestroyImage, r.id);
             u.c.free_id(r.buffer ? Buffers : Images, r.id);
         }
+        if (r.color) {
+            u.object(Op::DestroyImage, r.color);
+            u.c.free_id(Images, r.color);
+        }
         u.c.give(r.memory);
         if (r.surface) {
             u.c.give(r.surface->memory);
@@ -311,7 +338,7 @@ void destroy_resource(Handle h, Handle o) {
             resource = r.surface->resource;
             delete r.surface;
         }
-        r.id = 0;
+        r.id = r.color = 0;
     }
     if (allocation) {
         struct { HANDLE resource; UINT count; const UINT* list; } a{resource, resource ? 0u : 1u, &allocation};
@@ -355,7 +382,8 @@ void unmap(Handle h, Handle o, UINT sub) {
     if (r.buffer || r.staging) return;
     Use u(h);  // a dynamic texture
     auto p = r.linear(sub);
-    transfer(u, Op::ImageUpload, r, sub, 0, 0, 0, p.w, p.h, p.d, r.memory.place(p.offset), p.row, p.slice);
+    for (u32 i = 0; i < r.planes(); ++i)
+        transfer(u, Op::ImageUpload, r.plane(i), sub, 0, 0, 0, p.w >> i, p.h >> i, p.d, r.memory.place(p.offset + i * p.h * p.row), p.row, p.slice);
 }
 BOOL staging_busy(Handle h, Handle o) {
     Use u(h);
@@ -399,6 +427,39 @@ void update(Handle h, Handle o, UINT sub, const Box* box, const void* data, UINT
     u.c.give(s);
 }
 
+// Where in memory a texel of one plane is.
+u32 place_of(const Resource& r, u32 sub, u32 plane, u32 x, u32 y, u32 z, Resource::Part& q) {
+    auto f = format_info(r.plane(plane).format);
+    q = r.linear(sub);
+    return q.offset + plane * q.h * q.row + z * q.slice + y / f.block * q.row + x / f.block * f.bytes;
+}
+void copy_plane(Use& u, Resource& to, u32 to_sub, u32 x, u32 y, u32 z, Resource& from, u32 from_sub, const Box& b, u32 plane) {
+    const u32 w = u32(b.right - b.left), h = u32(b.bottom - b.top), d = u32(b.back - b.front);
+    const u32 left = u32(b.left), top = u32(b.top), front = u32(b.front);
+    Resource::Part q;
+    if (to.staging && from.staging) {
+        u.c.wait(from.busy);
+        u.c.wait(to.busy);
+        auto f = format_info(from.plane(plane).format);
+        Resource::Part r;
+        u32 at = place_of(from, from_sub, plane, left, top, front, q), dst = place_of(to, to_sub, plane, x, y, z, r);
+        copy_rows(u.c.at(to.memory) + dst, r.row, r.slice, u.c.at(from.memory) + at, q.row, q.slice, (w + f.block - 1) / f.block * f.bytes, (h + f.block - 1) / f.block, d);
+    } else if (to.staging) {
+        u32 at = place_of(to, to_sub, plane, x, y, z, q);
+        transfer(u, Op::ImageReadback, from.plane(plane), from_sub, left, top, front, w, h, d, to.memory.place(at), q.row, q.slice);
+        to.busy = u.c.serial();
+    } else if (from.staging) {
+        u32 at = place_of(from, from_sub, plane, left, top, front, q);
+        transfer(u, Op::ImageUpload, to.plane(plane), to_sub, x, y, z, w, h, d, from.memory.place(at), q.row, q.slice);
+        from.busy = u.c.serial();
+    } else {
+        auto& k = u.add<CopyImageCmd>(Op::CopyImage);
+        k.to = to.plane(plane).id, k.to_mip = to_sub % to.mips, k.to_layer = to_sub / to.mips, k.x = x, k.y = y, k.z = z;
+        k.from = from.plane(plane).id, k.from_mip = from_sub % from.mips, k.from_layer = from_sub / from.mips;
+        k.fx = left, k.fy = top, k.fz = front, k.w = w, k.h = h, k.d = d, k.format = 0;
+        u.c.push();
+    }
+}
 void copy_part(Use& u, Resource& to, u32 to_sub, u32 x, u32 y, u32 z, Resource& from, u32 from_sub, const Box* box) {
     if (to.buffer) {
         u32 a = box ? u32(box->left) : 0, b = box ? u32(box->right) : from.bytes;
@@ -409,35 +470,8 @@ void copy_part(Use& u, Resource& to, u32 to_sub, u32 x, u32 y, u32 z, Resource& 
     auto p = from.part(from_sub % from.mips);
     Box b = box ? *box : Box{0, 0, 0, INT(p.w), INT(p.h), INT(p.d)};
     if (b.right <= b.left || b.bottom <= b.top || b.back <= b.front) return;
-    u32 w = u32(b.right - b.left), h = u32(b.bottom - b.top), d = u32(b.back - b.front);
-    auto offset = [](const Resource& r, u32 sub, u32 x, u32 y, u32 z, Resource::Part& q) {
-        auto f = format_info(r.format);
-        q = r.linear(sub);
-        return q.offset + z * q.slice + y / f.block * q.row + x / f.block * f.bytes;
-    };
-    Resource::Part q;
-    if (to.staging && from.staging) {
-        u.c.wait(from.busy);
-        u.c.wait(to.busy);
-        auto f = format_info(from.format);
-        Resource::Part r;
-        u32 at = offset(from, from_sub, u32(b.left), u32(b.top), u32(b.front), q), dst = offset(to, to_sub, x, y, z, r);
-        copy_rows(u.c.at(to.memory) + dst, r.row, r.slice, u.c.at(from.memory) + at, q.row, q.slice, (w + f.block - 1) / f.block * f.bytes, (h + f.block - 1) / f.block, d);
-    } else if (to.staging) {
-        u32 at = offset(to, to_sub, x, y, z, q);
-        transfer(u, Op::ImageReadback, from, from_sub, u32(b.left), u32(b.top), u32(b.front), w, h, d, to.memory.place(at), q.row, q.slice);
-        to.busy = u.c.serial();
-    } else if (from.staging) {
-        u32 at = offset(from, from_sub, u32(b.left), u32(b.top), u32(b.front), q);
-        transfer(u, Op::ImageUpload, to, to_sub, x, y, z, w, h, d, from.memory.place(at), q.row, q.slice);
-        from.busy = u.c.serial();
-    } else {
-        auto& k = u.add<CopyImageCmd>(Op::CopyImage);
-        k.to = to.id, k.to_mip = to_sub % to.mips, k.to_layer = to_sub / to.mips, k.x = x, k.y = y, k.z = z;
-        k.from = from.id, k.from_mip = from_sub % from.mips, k.from_layer = from_sub / from.mips;
-        k.fx = u32(b.left), k.fy = u32(b.top), k.fz = u32(b.front), k.w = w, k.h = h, k.d = d, k.format = 0;
-        u.c.push();
-    }
+    for (u32 i = 0; i < min_u(to.planes(), from.planes()); ++i)
+        copy_plane(u, to, to_sub, x >> i, y >> i, z, from, from_sub, Box{b.left >> i, b.top >> i, b.front, b.right >> i, b.bottom >> i, b.back}, i);
 }
 void copy_region(Handle h, Handle to, UINT to_sub, UINT x, UINT y, UINT z, Handle from, UINT from_sub, const Box* box) {
     Use u(h);
@@ -473,7 +507,7 @@ void create_view(Use& u, ViewKind kind, const ViewArgs* a, const UINT* v, void* 
     o.of = &r;
     o.id = u.c.new_id(Views);
     ViewCmd k{};
-    k.id = o.id, k.resource = r.id, k.kind = kind, k.format = a->format, k.mips = 1;
+    k.id = o.id, k.resource = r.color && (a->format == 49 || a->format == 50) ? r.color : r.id, k.kind = kind, k.format = a->format, k.mips = 1;
     enum { DBuffer = 1, D1, D2, D2MS, D3, DCube, D1A, D2A, D2MSA, DCubeA };
     bool ms = r.samples > 1;
     switch (a->dimension) {
