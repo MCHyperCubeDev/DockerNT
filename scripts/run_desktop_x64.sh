@@ -5,7 +5,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 cd "$1"
 shift
-name=webnt-$$
+name=${WEBNT_SESSION:-webnt-$$}
 mkdir -p out
 ./pocketnt --root rootfs --log out/desktop.log "${WEBNT_LOG:--v}" --no-console --session "$name" > out/desktop.txt 2>&1 < /dev/null &
 kernel=$!

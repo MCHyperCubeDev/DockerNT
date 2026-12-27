@@ -9,7 +9,7 @@ const {chromium} = createRequire(path.resolve(tools, 'x.js'))('playwright');
 const picture = async (page, name) => {
   await page.screenshot({path: path.join(out, `${name}.png`)});
   const small = await page.screenshot({type: 'jpeg', quality: 60});
-  console.log(`[picture ${name}] ${small.toString('base64').replace(/.{1,4000}/g, '$&\n')}[end of ${name}]`);
+  console.log(`[picture ${name}]\n${small.toString('base64').replace(/.{1,4000}/g, '$&\n')}[end of ${name}]`);
 };
 const browser = await chromium.launch();
 try {
@@ -18,21 +18,22 @@ try {
   await page.goto(url);
   await page.fill('#password', process.env.WEBNT_PASSWORD);
   await page.click('button');
-  // How many colours there are, looked at coarsely: before anything has drawn, there is one.
+  // How many colours the busiest line has: the kernel's own background has one or two in a line.
   const colours = () => page.evaluate(() => {
     const c = document.getElementById('screen');
     if (!c?.width) return 0;
-    const d = new Uint32Array(c.getContext('2d').getImageData(0, 0, c.width, c.height).data.buffer), all = new Set();
-    for (let i = 0; i < d.length; i += 7) all.add(d[i]);
-    return all.size;
+    const d = new Uint32Array(c.getContext('2d').getImageData(0, 0, c.width, c.height).data.buffer);
+    let most = 0;
+    for (let y = 0; y < c.height; y += 7) most = Math.max(most, new Set(d.subarray(y * c.width, (y + 1) * c.width)).size);
+    return most;
   });
   let n = 0;
-  for (let i = 0; i < 60 && (n = await colours()) < 50; ++i) await page.waitForTimeout(1000);
+  for (let i = 0; i < 60 && (n = await colours()) < 20; ++i) await page.waitForTimeout(1000);
   await page.waitForTimeout(8000);  // the rest of the desktop
   await picture(page, 'desktop');
   n = await colours();
-  console.log(`${n} colours, ${await page.evaluate(() => document.documentElement.dataset.pictures)} pictures, "${await page.textContent('#say')}"`);
-  if (n < 50) throw new Error('nothing has drawn a desktop');
+  console.log(`${n} colours in one line, ${await page.evaluate(() => document.documentElement.dataset.pictures)} pictures, "${await page.textContent('#say')}"`);
+  if (n < 20) throw new Error('nothing has drawn a desktop');
   await page.keyboard.press('Meta');
   await page.waitForTimeout(4000);
   await picture(page, 'start');
