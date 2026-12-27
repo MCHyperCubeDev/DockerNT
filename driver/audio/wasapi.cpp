@@ -589,7 +589,7 @@ HRESULT Client::GetService(REFIID id, void** out) {
     if (IsEqualIID(id, __uuidof(IAudioStreamVolume))) return hand_out(new StreamVolume(this), id, out);
     if (IsEqualIID(id, __uuidof(IAudioSessionControl)) || IsEqualIID(id, __uuidof(ISimpleAudioVolume)) || IsEqualIID(id, __uuidof(IChannelAudioVolume)))
         return hand_out(new SessionObject(session), id, out);
-    return E_NOINTERFACE;
+    return missing("service of a client", id);
 }
 
 namespace {
@@ -721,6 +721,7 @@ struct Properties final : Object<IPropertyStore> {
             v->blob.pBlobData = reinterpret_cast<BYTE*>(f);
             return S_OK;
         }
+        missing("property", key.fmtid);
         return S_OK;  // empty
     }
     HRESULT STDMETHODCALLTYPE SetValue(REFPROPERTYKEY, REFPROPVARIANT) override { return E_ACCESSDENIED; }
@@ -743,7 +744,7 @@ struct Device final : Object<IMMDevice, IMMEndpoint> {
         if (IsEqualIID(id, __uuidof(IAudioEndpointVolume)) || IsEqualIID(id, __uuidof(IAudioEndpointVolumeEx)) || IsEqualIID(id, __uuidof(IAudioMeterInformation)))
             return hand_out(new EndpointVolume, id, out);
         if (IsEqualIID(id, __uuidof(IAudioSessionManager)) || IsEqualIID(id, __uuidof(IAudioSessionManager2))) return hand_out(new SessionManager, id, out);
-        return E_NOINTERFACE;
+        return missing("interface of a device", id);
     }
     HRESULT STDMETHODCALLTYPE OpenPropertyStore(DWORD, IPropertyStore** out) override { return out ? *out = new Properties(recording), S_OK : E_POINTER; }
     HRESULT STDMETHODCALLTYPE GetId(LPWSTR* id) override {
@@ -869,6 +870,6 @@ extern "C" HRESULT WINAPI PntActivateAudioInterfaceAsync(LPCWSTR path, REFIID id
 extern "C" HRESULT WINAPI PntGetClassObject(REFCLSID cls, REFIID id, void** out) {
     if (!out) return E_POINTER;
     *out = nullptr;
-    return IsEqualCLSID(cls, __uuidof(MMDeviceEnumerator)) ? hand_out(new Factory, id, out) : CLASS_E_CLASSNOTAVAILABLE;
+    return IsEqualCLSID(cls, __uuidof(MMDeviceEnumerator)) ? hand_out(new Factory, id, out) : missing("class", cls, CLASS_E_CLASSNOTAVAILABLE);
 }
 extern "C" HRESULT WINAPI PntCanUnloadNow() { return g_objects ? S_FALSE : S_OK; }

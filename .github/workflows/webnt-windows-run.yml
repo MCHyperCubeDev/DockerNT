@@ -80,6 +80,9 @@ jobs:
       - name: Sound
         if: success() || failure()
         run: ./scripts/test_x64_sound.sh pnt
+      - name: What the sound panels ask for
+        if: success() || failure()
+        run: ./scripts/panels_x64.sh pnt
       - name: The desktop and programs on it, as pictures from the kernel
         if: success() || failure()
         run: |
