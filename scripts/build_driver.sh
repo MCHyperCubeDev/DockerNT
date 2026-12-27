@@ -16,7 +16,7 @@ echo "[driver] build/guest/pntd3d$to.dll"
 # pntaudio.dll, the audio library programs find where Windows' own would need a sound card's driver.
 zig c++ -target $cpu-windows-gnu -std=c++20 -O2 -s -fno-exceptions -fno-rtti -fms-extensions -shared \
     -Wall -Wno-unused-parameter -Wno-missing-field-initializers \
-    -o build/guest/pntaudio$to.dll driver/audio/*.cpp driver/audio/pntaudio.def -lole32 -luser32
+    -o build/guest/pntaudio$to.dll driver/audio/*.cpp driver/audio/pntaudio.def -lole32 -luser32 -ladvapi32
 rm -f build/guest/pntaudio$to.lib build/guest/pntaudio$to.pdb
 echo "[driver] build/guest/pntaudio$to.dll"
 done
