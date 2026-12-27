@@ -1265,7 +1265,7 @@ static NTSTATUS create_section(Call& c, u64 handle_out, u32 access, u64 attrs, u
         s = read_image_info(sec->fd, sec->img);
         if (!nt_success(s)) return st::INVALID_IMAGE_FORMAT;
         if (!sec->img.runs()) {
-            PN_INFO("[section] %s is not ARM64 (machine 0x%x)", narrow(f->nt_path).c_str(), sec->img.machine);
+            PN_INFO("[section] %s is for another processor (machine 0x%x)", narrow(f->nt_path).c_str(), sec->img.machine);
             return st::INVALID_IMAGE_FORMAT;
         }
         sec->size = sec->img.size_of_image;

@@ -5,7 +5,6 @@
 
 
 #include "syscall.hpp"
-#include "arch/syscall_stubs.hpp"
 #include <unistd.h>
 
 
@@ -58,7 +57,7 @@ void bind_syscalls(u64 base, const char* image_name) {
     int bound = 0, total = 0;
     pe_exports(base, [&](const char* name, u64 va) {
         if (name[0] != 'N' || name[1] != 't') return;
-        auto service = arch::arm64_service(*gp<u32>(va));
+        auto service = arch::service_of_stub(va);
         if (!service) return;
         u32 ssn = *service;
         ++total;
@@ -98,20 +97,8 @@ void log_recent_syscalls(u32 count) {
     }
 }
 
-// Who issued a system call: the return addresses along the guest's frame pointers, PAC bits stripped.
-static std::string callers(Call& c) {
-    u64 mask = AddressSpace::get().limit() - 1;
-    u64 fp = c.uc->uc_mcontext.regs[29];
-    char b[24];
-    std::snprintf(b, sizeof(b), " %llx", (unsigned long long)(c.uc->uc_mcontext.regs[30] & mask));
-    std::string bt = b;
-    for (int k = 0; k < 16 && fp && AddressSpace::get().readable(fp, 16); ++k) {
-        std::snprintf(b, sizeof(b), " %llx", (unsigned long long)(*gp<u64>(fp + 8) & mask));
-        bt += b;
-        fp = *gp<u64>(fp);
-    }
-    return bt;
-}
+// Who issued a system call.
+static std::string callers(Call& c) { return arch::callers(c.uc, 16); }
 
 // POCKETNT_COUNT=10 logs every that many seconds which services this process called most, and for how long.
 static void count_call(u32 ssn, u64 ns) {
@@ -163,8 +150,8 @@ void dispatch_syscall(u32 ssn, Call& c) {
     if (s.fn) {
         if (g_verbose >= 2) {
             logf("[%llu] %s(%llx, %llx, %llx, %llx, %llx, %llx)", static_cast<unsigned long long>(c.th ? c.th->tid : 0),
-                 s.name, (unsigned long long)c.x(0), (unsigned long long)c.x(1), (unsigned long long)c.x(2),
-                 (unsigned long long)c.x(3), (unsigned long long)c.x(4), (unsigned long long)c.x(5));
+                 s.name, (unsigned long long)c.arg(0), (unsigned long long)c.arg(1), (unsigned long long)c.arg(2),
+                 (unsigned long long)c.arg(3), (unsigned long long)c.arg(4), (unsigned long long)c.arg(5));
             // POCKETNT_STACK=NtSomething logs who calls that service.
             static const char* stack = std::getenv("POCKETNT_STACK");
             if (stack && std::strcmp(stack, s.name) == 0) dump_state(c.uc, 0);
@@ -172,7 +159,7 @@ void dispatch_syscall(u32 ssn, Call& c) {
         Recent* recent = nullptr;
         if (g_verbose >= 1) {
             recent = &g_recent[g_recent_at.fetch_add(1) % kRecent];
-            *recent = {ssn, static_cast<u32>(c.th ? c.th->tid : 0), 0x103, {c.x(0), c.x(1), c.x(2), c.x(3)}};
+            *recent = {ssn, static_cast<u32>(c.th ? c.th->tid : 0), 0x103, {c.arg(0), c.arg(1), c.arg(2), c.arg(3)}};
         }
         // POCKETNT_SLOW=300 logs the services that take that many milliseconds, and who called them.
         static const u64 slow = std::getenv("POCKETNT_SLOW") ? std::strtoull(std::getenv("POCKETNT_SLOW"), nullptr, 10) : 0;
@@ -180,7 +167,7 @@ void dispatch_syscall(u32 ssn, Call& c) {
         u64 args[4]{};
         std::chrono::steady_clock::time_point began;
         if (slow || count) {
-            for (int i = 0; i < 4; ++i) args[i] = c.x(i);
+            for (int i = 0; i < 4; ++i) args[i] = c.arg(i);
             began = std::chrono::steady_clock::now();
         }
         r = s.fn(c);
@@ -192,8 +179,8 @@ void dispatch_syscall(u32 ssn, Call& c) {
                      (unsigned long long)args[1], (unsigned long long)args[2], (unsigned long long)args[3], static_cast<long long>(ms), static_cast<u32>(r), callers(c).c_str());
         }
         if (user && win32k::watched_pixel_changed()) {
-            logf("[watch] %s(%llx, %llx, %llx, %llx, %llx) by %llu", s.name, (unsigned long long)c.x(0), (unsigned long long)c.x(1),
-                 (unsigned long long)c.x(2), (unsigned long long)c.x(3), (unsigned long long)c.x(4), (unsigned long long)c.th->tid);
+            logf("[watch] %s(%llx, %llx, %llx, %llx, %llx) by %llu", s.name, (unsigned long long)c.arg(0), (unsigned long long)c.arg(1),
+                 (unsigned long long)c.arg(2), (unsigned long long)c.arg(3), (unsigned long long)c.arg(4), (unsigned long long)c.th->tid);
             dump_state(c.uc, 0);
         }
         if (recent) recent->result = static_cast<u32>(r);
@@ -204,13 +191,13 @@ void dispatch_syscall(u32 ssn, Call& c) {
         }
     } else {
         PN_INFO("[syscall] %s (0x%x) is not implemented (%llx, %llx, %llx, %llx)", s.name ? s.name : "unknown service",
-                ssn, (unsigned long long)c.x(0), (unsigned long long)c.x(1), (unsigned long long)c.x(2),
-                (unsigned long long)c.x(3));
+                ssn, (unsigned long long)c.arg(0), (unsigned long long)c.arg(1), (unsigned long long)c.arg(2),
+                (unsigned long long)c.arg(3));
         // win32k services return BOOLs, handles and counts: 0 is their failure.
         r = (ssn & 0x1000) ? 0 : st::NOT_IMPLEMENTED;
     }
     if (user) win32k::user_unlock();
-    if (!c.replaced) c.x(0) = r;
+    if (!c.replaced) arch::set_result(c.uc, r);
 }
 
 }  // namespace pn

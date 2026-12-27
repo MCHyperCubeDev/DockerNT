@@ -445,8 +445,8 @@ NTSYS(NtSetInformationThread) {
 
 static void load_context(Call& c, const Context& ctx) {
     context_to_uc(ctx, c.uc);
-    // x18 is the TEB and belongs to the kernel: no context a thread loads can change it.
-    if (c.th) c.uc->uc_mcontext.regs[18] = c.th->teb;
+    // The TEB's register belongs to the kernel: no context a thread loads can change it.
+    if (c.th) arch::set_teb(c.uc, c.th->teb);
     c.replaced = true;
 }
 
@@ -455,7 +455,7 @@ NTSYS(NtContinue) {
     std::memcpy(&ctx, gp<void>(c.arg(0)), sizeof(ctx));
     bool test_alert = c.arg(1) & 1;
     load_context(c, ctx);
-    if (test_alert) deliver_apc(c.uc, static_cast<u32>(ctx.X[0]));
+    if (test_alert) deliver_apc(c.uc, static_cast<u32>(ctx.result()));
     return st::SUCCESS;
 }
 
@@ -466,7 +466,7 @@ NTSYS(NtContinueEx) {
     // A small value is a BOOLEAN TestAlert; otherwise a KCONTINUE_ARGUMENT {Type, Flags}.
     bool test_alert = arg < 0x10000 ? (arg & 1) : (*gp<u32>(arg + 4) & 1);
     load_context(c, ctx);
-    if (test_alert) deliver_apc(c.uc, static_cast<u32>(ctx.X[0]));
+    if (test_alert) deliver_apc(c.uc, static_cast<u32>(ctx.result()));
     return st::SUCCESS;
 }
 
@@ -505,7 +505,7 @@ NTSYS(NtGetContextThread) {
         return st::SUCCESS;
     }
     context_from_uc(c.uc, cur);
-    cur.X[0] = st::SUCCESS;  // what the caller sees after the call returns
+    cur.result() = st::SUCCESS;  // what the caller sees after the call returns
     cur.ContextFlags = flags;
     std::memcpy(out, &cur, sizeof(cur));
     return st::SUCCESS;
@@ -535,16 +535,7 @@ NTSYS(NtTerminateProcess) {
     else if (status == 0xC000004B && h == ~0ull) status = ends_with;
     if (status >= 0xC0000000u) {
         // A process that ends on an error: where it decided to.
-        u64 mask = AddressSpace::get().limit() - 1;
-        u64 fp = c.uc->uc_mcontext.regs[29];
-        std::string bt;
-        for (int k = 0; k < 16 && fp && AddressSpace::get().readable(fp, 16); ++k) {
-            char b[24];
-            std::snprintf(b, sizeof(b), " %llx", (unsigned long long)(*gp<u64>(fp + 8) & mask));
-            bt += b;
-            fp = *gp<u64>(fp);
-        }
-        logf("[process] terminating with 0x%x from%s", status, bt.c_str());
+        logf("[process] terminating with 0x%x from%s", status, arch::callers(c.uc, 16).c_str());
     }
     if (h == 0) {
         // Ends every other thread; the caller goes on to run DLL detach and exit.

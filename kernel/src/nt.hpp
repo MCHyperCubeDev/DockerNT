@@ -155,34 +155,11 @@ struct ClientId {
     u64 UniqueThread;
 };
 
-// ARM64 CONTEXT (winnt.h).
-constexpr u32 CONTEXT_ARM64 = 0x00400000;
-constexpr u32 CONTEXT_CONTROL = CONTEXT_ARM64 | 0x1;
-constexpr u32 CONTEXT_INTEGER = CONTEXT_ARM64 | 0x2;
-constexpr u32 CONTEXT_FLOATING_POINT = CONTEXT_ARM64 | 0x4;
-constexpr u32 CONTEXT_DEBUG_REGISTERS = CONTEXT_ARM64 | 0x8;
-constexpr u32 CONTEXT_FLOATING_POINT_X64 = CONTEXT_ARM64 | 0x40;  // of an x64 program: V0 to V15 are its xmm registers, the others are not known
-constexpr u32 CONTEXT_FULL = CONTEXT_CONTROL | CONTEXT_INTEGER | CONTEXT_FLOATING_POINT;
+}  // namespace pn
 
-struct alignas(16) Context {
-    u32 ContextFlags;
-    u32 Cpsr;
-    u64 X[31];  // X0..X28, Fp (X29), Lr (X30)
-    u64 Sp;
-    u64 Pc;
-    struct { u64 lo, hi; } V[32];
-    u32 Fpcr;
-    u32 Fpsr;
-    u32 Bcr[8];
-    u64 Bvr[8];
-    u32 Wcr[2];
-    u64 Wvr[2];
-};
-static_assert(offsetof(Context, X) == 0x8);
-static_assert(offsetof(Context, Sp) == 0x100);
-static_assert(offsetof(Context, V) == 0x110);
-static_assert(offsetof(Context, Fpcr) == 0x310);
-static_assert(sizeof(Context) == 0x390);
+#include "arch/context.hpp"
+
+namespace pn {
 
 constexpr u32 EXCEPTION_MAXIMUM_PARAMETERS = 15;
 struct ExceptionRecord {

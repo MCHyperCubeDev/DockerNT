@@ -1,9 +1,10 @@
 name: WebNT x64 native smoke
 on:
   push:
-    branches: [main]
+    branches: [main, 'claude/**']
     paths:
       - 'kernel/**'
+      - 'setup/**'
       - 'tests/x64/**'
       - 'scripts/test_x64*'
       - 'scripts/win11_x64_image.json'
@@ -25,3 +26,21 @@ jobs:
         run: scripts/test_x64.sh
       - name: Validate Windows test media metadata
         run: python3 scripts/test_x64_media.py --metadata-only
+
+  # The same program of our own, under the whole kernel.
+  kernel-x64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -q && sudo apt-get install -y -q ninja-build gcc-mingw-w64-x86-64
+      - run: scripts/test_x64_kernel.sh
+
+  # What both processors share must go on building for the phone.
+  kernel-arm64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -q && sudo apt-get install -y -q ninja-build
+      - run: ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" scripts/build_kernel.sh

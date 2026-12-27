@@ -362,11 +362,11 @@ NTSYS(NtQuerySystemInformationEx) {
     u32 len = c.arg32(4);
     u32* ret = out_ptr<u32>(c.arg(5));
     if (cls == 0xB5 || cls == 0xE6) {  // SystemSupportedProcessorArchitectures(2), for the process whose handle comes in
-        // {Machine:16, KernelMode:1, UserMode:1, Native:1, Process:1, ...}, up to an empty entry: ARM64 only.
+        // {Machine:16, KernelMode:1, UserMode:1, Native:1, Process:1, ...}, up to an empty entry: this processor's only.
         if (ret) *ret = 8;
         if (len < 8) return st::BUFFER_TOO_SMALL;
         std::memset(gp<void>(buf), 0, std::min<u32>(len, 0x14));
-        *gp<u32>(buf) = 0xFAA64;
+        *gp<u32>(buf) = 0xF0000 | arch::kMachine;
         return st::SUCCESS;
     }
     if (cls == 0x6B) {  // SystemLogicalProcessorAndGroupInformation
@@ -862,7 +862,7 @@ NTSYS(NtRaiseHardError) {
         dump_state(c.uc, 0);
         // What was called before is still below the stack pointer: signed return addresses show where the error came from.
         std::string old;
-        u64 sp = c.uc->uc_mcontext.sp;
+        u64 sp = c.sp();
         for (u64 at = sp - 0x1800; at < sp; at += 8) {
             u64 v = *gp<u64>(at), plain = v & 0x7FFFFFFFFFull;
             if (v >> 39 == 0 || v >> 55 == 0x1FF || plain < 0x10000 || (plain & 3)) continue;

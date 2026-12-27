@@ -1,4 +1,9 @@
 #include <unordered_set>
+#if defined(__x86_64__)
+#include <cpuid.h>
+#endif
+
+#include "arch/cpu.hpp"
 #include "nt/nsi.hpp"
 #include "fs.hpp"
 #include "registry.hpp"
@@ -588,17 +593,48 @@ RegNode& ensure(RegNode& parent, const std::u16string& name, bool is_volatile) {
     return ref;
 }
 
+#if defined(__x86_64__)
+struct HostProcessor {
+    std::u16string name, vendor, identifier;
+};
+HostProcessor host_processor() {
+    HostProcessor p;
+    u32 r[12] = {}, a = 0;
+    __get_cpuid(0, &a, &r[0], &r[2], &r[1]);
+    std::string vendor(reinterpret_cast<const char*>(r), 12);
+    p.vendor = widen(vendor);
+    u32 b, c, d;
+    __get_cpuid(1, &a, &b, &c, &d);
+    u32 family = a >> 8 & 15, number = a >> 4 & 15;
+    if (family == 6 || family == 15) number |= a >> 12 & 0xF0;
+    if (family == 15) family += a >> 20 & 0xFF;
+    p.identifier = widen((vendor == "GenuineIntel" ? "Intel64" : "AMD64") + (" Family " + std::to_string(family)) + " Model " +
+                         std::to_string(number) + " Stepping " + std::to_string(a & 15));
+    for (u32 i = 0; i < 3; ++i) __get_cpuid(0x80000002 + i, &r[4 * i], &r[4 * i + 1], &r[4 * i + 2], &r[4 * i + 3]);
+    std::string name(reinterpret_cast<const char*>(r), sizeof r);
+    p.name = widen(name.substr(0, name.find('\0')));
+    return p;
+}
+#endif
+
 void build_hardware(RegNode& machine) {
     RegNode& hw = ensure(machine, u"HARDWARE", true);
     RegNode& desc = ensure(hw, u"DESCRIPTION", true);
     RegNode& sys = ensure(desc, u"System", true);
-    set_sz(sys, u"Identifier", u"ARM64 Family 8 Model 0 Revision 0");
+#if defined(__aarch64__)
+    const std::u16string model = u"ARM64 Family 8 Model 0 Revision 0", device = u"Android device";
+#else
+    const HostProcessor cpu = host_processor();
+    const std::u16string model = cpu.identifier, device = u"Linux host";
+#endif
+    set_sz(sys, u"Identifier", model);
     RegNode& bios = ensure(sys, u"BIOS", true);
     set_sz(bios, u"SystemManufacturer", u"PocketNT");
-    set_sz(bios, u"SystemProductName", u"Android device");
+    set_sz(bios, u"SystemProductName", device);
     RegNode& cp = ensure(sys, u"CentralProcessor", true);
     for (u32 i = 0; i < g_config.cpus; ++i) {
         RegNode& c = ensure(cp, widen(std::to_string(i)), true);
+#if defined(__aarch64__)
         set_sz(c, u"ProcessorNameString", u"ARMv8 (64-bit) Processor");
         set_sz(c, u"Identifier", u"ARMv8 (64-bit) Family 8 Model D4B Revision 0");
         set_sz(c, u"VendorIdentifier", u"ARM Limited");
@@ -645,6 +681,12 @@ void build_hardware(RegNode& machine) {
         PN_ID(u"CP 403E", "S3_0_C0_C7_6")
         PN_ID(u"CP 403F", "S3_0_C0_C7_7")
 #undef PN_ID
+#else
+        set_sz(c, u"ProcessorNameString", cpu.name);
+        set_sz(c, u"Identifier", cpu.identifier);
+        set_sz(c, u"VendorIdentifier", cpu.vendor);
+        set_dword(c, u"~MHz", 2000);
+#endif
     }
     ensure(sys, u"FloatingPointProcessor", true);
     ensure(hw, u"DEVICEMAP", true);
@@ -1354,7 +1396,7 @@ void registry_init(const std::string& root, const std::u16string& user_sid) {
     RegNode* vars = system.get();
     for (const std::u16string& k : {widen(set), std::u16string(u"Control"), std::u16string(u"Session Manager"), std::u16string(u"Environment")})
         vars = &ensure(*vars, k, false);
-    set_sz(*vars, u"PROCESSOR_ARCHITECTURE", u"ARM64");
+    set_sz(*vars, u"PROCESSOR_ARCHITECTURE", widen(arch::kName));
     set_sz(*vars, u"NUMBER_OF_PROCESSORS", widen(std::to_string(g_config.cpus)));
 
     // The name server that answers with Android's resolver (nt/dns.cpp).

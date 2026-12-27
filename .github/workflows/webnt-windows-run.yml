@@ -1,0 +1,55 @@
+# Installs the official x64 Windows on the runner and runs its programs under the kernel. Logs and pictures of the
+# desktop are kept for a week; the image and the files from it are never cached or uploaded.
+name: WebNT Windows programs
+on:
+  push:
+    branches: [main, 'claude/**']
+    paths:
+      - 'kernel/**'
+      - 'setup/**'
+      - 'shell/**'
+      - 'driver/**'
+      - 'web/desktop/**'
+      - 'scripts/*x64*'
+      - 'scripts/win11_x64_image.json'
+      - '.github/workflows/webnt-windows-run.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: webnt-windows-run-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows-programs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q ninja-build gcc-mingw-w64-x86-64
+          pip install --break-system-packages ziglang==0.17.0
+          printf '#!/bin/sh\nexec python3 -m ziglang "$@"\n' | sudo tee /usr/local/bin/zig >/dev/null
+          sudo chmod +x /usr/local/bin/zig
+          sudo sysctl kernel.yama.ptrace_scope=0  # Windows' processes read each other's memory
+      - name: Kernel, and a program of our own
+        run: ./scripts/test_x64_kernel.sh
+      - name: Shell and drivers
+        run: ./scripts/build_shell.sh x86_64 && ./scripts/build_driver.sh
+      - name: Get Windows from Microsoft
+        run: echo "ESD=$(python3 scripts/test_x64_media.py --fetch-only | tail -1)" >> "$GITHUB_ENV"
+      - name: Install it
+        run: |
+          ./scripts/install_x64.sh "$ESD" pnt
+          rm "$ESD"
+          df -h . | tail -1
+      - name: Console programs
+        run: ./scripts/test_x64_windows.sh pnt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: webnt-windows-logs
+          path: pnt/out/
+          if-no-files-found: warn
+          retention-days: 7

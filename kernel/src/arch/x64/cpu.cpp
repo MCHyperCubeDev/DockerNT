@@ -1,0 +1,382 @@
+// x86-64: see arch/cpu.hpp. The layouts are those of the public winnt.h, and what ntdll's entry points are seen to read.
+#include "../cpu.hpp"
+
+#include <asm/prctl.h>
+#include <signal.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+#include <cstring>
+
+#include "../../debug.hpp"
+#include "../../image.hpp"
+#include "../../log.hpp"
+#include "../../oldcpu.hpp"
+#include "../../thread.hpp"
+#include "../../vm.hpp"
+#include "../syscall_stubs.hpp"
+
+extern "C" [[noreturn]] void pn_enter(const pn::arch::Start* s);
+
+namespace pn {
+
+// ---- register state -------------------------------------------------------------------
+
+namespace {
+constexpr u64 kFlags = 0x240DD5;           // what a program may change: the results, direction, trap, alignment, id
+constexpr size_t kFxsave = 416;            // of the 512 bytes; Linux keeps notes of its own in the rest
+constexpr int kGregs[] = {REG_RAX, REG_RCX, REG_RDX, REG_RBX, REG_RSP, REG_RBP, REG_RSI, REG_RDI,
+                          REG_R8,  REG_R9,  REG_R10, REG_R11, REG_R12, REG_R13, REG_R14, REG_R15};  // as CONTEXT has them
+constexpr int kRsp = 4;                    // of these: belongs to CONTEXT_CONTROL
+u64& greg(ucontext_t* uc, int r) { return reinterpret_cast<u64&>(uc->uc_mcontext.gregs[r]); }
+}  // namespace
+static_assert(offsetof(arch::Start, sp) == 64 && offsetof(arch::Start, pc) == 72 && offsetof(arch::Start, frame) == 80);
+
+void context_from_uc(const ucontext_t* ucc, Context& c) {
+    auto* uc = const_cast<ucontext_t*>(ucc);
+    std::memset(&c, 0, sizeof c);
+    c.ContextFlags = CONTEXT_FULL | CONTEXT_SEGMENTS;
+    for (int i = 0; i < 16; ++i) (&c.Rax)[i] = greg(uc, kGregs[i]);
+    c.Rip = greg(uc, REG_RIP);
+    c.EFlags = static_cast<u32>(greg(uc, REG_EFL));
+    c.SegCs = 0x33, c.SegSs = c.SegDs = c.SegEs = c.SegGs = 0x2B, c.SegFs = 0x53;
+    c.MxCsr = 0x1F80;
+    if (auto* f = uc->uc_mcontext.fpregs) {
+        std::memcpy(c.FltSave, f, kFxsave);
+        c.MxCsr = f->mxcsr;
+    }
+}
+
+void context_to_uc(const Context& c, ucontext_t* uc) {
+    const u32 fl = c.ContextFlags;
+    if ((fl & CONTEXT_INTEGER) == CONTEXT_INTEGER)
+        for (int i = 0; i < 16; ++i)
+            if (i != kRsp) greg(uc, kGregs[i]) = (&c.Rax)[i];
+    if ((fl & CONTEXT_CONTROL) == CONTEXT_CONTROL) {
+        greg(uc, REG_RSP) = c.Rsp;
+        greg(uc, REG_RIP) = c.Rip;
+        greg(uc, REG_EFL) = (greg(uc, REG_EFL) & ~kFlags) | (c.EFlags & kFlags);
+    }
+    if ((fl & CONTEXT_FLOATING_POINT) == CONTEXT_FLOATING_POINT)
+        if (auto* f = uc->uc_mcontext.fpregs) {
+            std::memcpy(static_cast<void*>(f), c.FltSave, kFxsave);
+            f->mxcsr = c.MxCsr & 0xFFFF;  // with one of the other bits set Linux would end the process
+        }
+}
+
+// Only ARM64 processors come without instructions Windows needs, and the tracing in debug.cpp knows only their code.
+bool old_cpu() { return false; }
+unsigned long processor_features() { return 0; }
+void take_atomics_away(void*, size_t) {}
+void debug_image_mapped(const std::string&, u64) {}
+bool debug_breakpoint(ucontext_t*) { return false; }
+
+namespace arch {
+
+void merge_context(const Context& from, Context& to) {
+    const u32 fl = from.ContextFlags;
+    if ((fl & CONTEXT_INTEGER) == CONTEXT_INTEGER)
+        for (int i = 0; i < 16; ++i)
+            if (i != kRsp) (&to.Rax)[i] = (&from.Rax)[i];
+    if ((fl & CONTEXT_CONTROL) == CONTEXT_CONTROL) to.Rsp = from.Rsp, to.Rip = from.Rip, to.EFlags = from.EFlags;
+    if ((fl & CONTEXT_FLOATING_POINT) == CONTEXT_FLOATING_POINT) {
+        std::memcpy(to.FltSave, from.FltSave, sizeof to.FltSave);
+        to.MxCsr = from.MxCsr;
+    }
+}
+
+std::optional<u32> service_of_stub(u64 va) { return x64_service(gp<u8>(va), 24); }
+
+std::optional<u32> service_of_trap(const ucontext_t* uc) {
+    const u8* at = gp<u8>(pc(uc) - 2);
+    if (at[0] != 0x0F || at[1] != 0x05) return {};
+    return static_cast<u32>(uc->uc_mcontext.gregs[REG_RAX]) & 0xFFFF;
+}
+
+// GS is Windows' on x64 and nobody's on Linux, whose libraries use FS. It stays through signals.
+void own_teb(u64 teb) {
+    if (syscall(SYS_arch_prctl, ARCH_SET_GS, teb) != 0) fatal("cannot set the TEB");
+}
+
+void enter(const Start& s) { pn_enter(&s); }
+
+void first_context(Context& c, u64 pc, u64 a, u64 b, u64 stack_top, u64) {
+    std::memset(&c, 0, sizeof c);
+    c.ContextFlags = CONTEXT_FULL | CONTEXT_SEGMENTS;
+    c.Rip = pc;
+    c.Rcx = a;
+    c.Rdx = b;
+    c.Rsp = align_down(stack_top, 16) - 0x28;  // as after a call, with room for its four arguments
+    c.EFlags = 0x202;
+    c.SegCs = 0x33, c.SegSs = c.SegDs = c.SegEs = c.SegGs = 0x2B, c.SegFs = 0x53;
+    c.MxCsr = 0x1F80;
+    const u16 control = 0x27F;
+    const u32 mxcsr = 0x1F80, mask = 0xFFFF;
+    std::memcpy(c.FltSave, &control, 2);
+    std::memcpy(c.FltSave + 24, &mxcsr, 4);
+    std::memcpy(c.FltSave + 28, &mask, 4);
+}
+
+// ---- what ntdll finds on the stack ----------------------------------------------------------
+
+namespace {
+struct MachineFrame {  // as the processor pushes it: how the unwinder gets to where it was
+    u64 Rip, Cs, EFlags, Rsp, Ss;
+};
+MachineFrame frame_of(const Context& c) { return {c.Rip, 0x33, c.EFlags, c.Rsp, 0x2B}; }
+
+struct Chunk {
+    i32 Offset;
+    u32 Length;
+};
+struct ExceptionStack {
+    Context context;
+    Chunk all, legacy, xstate, shadow;  // CONTEXT_EX, whose offsets count from itself
+    ExceptionRecord record;
+    u64 pad;
+    MachineFrame frame;
+    u64 pad1;
+};
+static_assert(offsetof(ExceptionStack, all) == 0x4D0);
+static_assert(offsetof(ExceptionStack, record) == 0x4F0);
+static_assert(offsetof(ExceptionStack, frame) == 0x590);
+static_assert(sizeof(ExceptionStack) % 16 == 0);
+
+struct ApcStack {
+    Context context;
+    MachineFrame frame;
+    u64 pad;
+};
+static_assert(offsetof(ApcStack, frame) == 0x4D0 && sizeof(ApcStack) % 16 == 0);
+
+struct CallbackStack {
+    u64 home[4];
+    u64 input;
+    u32 length, api;
+    MachineFrame frame;
+    u64 pad;
+};
+static_assert(offsetof(CallbackStack, input) == 0x20 && offsetof(CallbackStack, frame) == 0x30);
+static_assert(sizeof(CallbackStack) % 16 == 0);
+}  // namespace
+
+bool put_exception(ucontext_t* uc, const ExceptionRecord& rec) {
+    ExceptionStack s{};
+    context_from_uc(uc, s.context);
+    const u64 at = align_down(s.context.Rsp - sizeof s, 16);
+    if (!AddressSpace::get().writable(at, sizeof s)) return false;
+    const i32 back = -static_cast<i32>(sizeof(Context));
+    s.legacy = {back, sizeof(Context)};
+    s.all = {back, sizeof(Context) + 4 * sizeof(Chunk)};
+    s.xstate = {4 * sizeof(Chunk), 0};
+    s.record = rec;
+    s.frame = frame_of(s.context);
+    std::memcpy(gp<void>(at), &s, sizeof s);
+    greg(uc, REG_RSP) = at;
+    greg(uc, REG_RIP) = g_ntdll.KiUserExceptionDispatcher;
+    greg(uc, REG_EFL) &= ~0x500ull;  // neither trap nor direction
+    return true;
+}
+
+void put_apc(ucontext_t* uc, const Apc& apc, u32 status) {
+    ApcStack s{};
+    context_from_uc(uc, s.context);
+    s.context.Rax = status;
+    s.context.PHome[0] = apc.arg1;
+    s.context.PHome[1] = apc.arg2;
+    s.context.PHome[2] = apc.arg3;
+    s.context.PHome[3] = apc.routine;
+    s.frame = frame_of(s.context);
+    const u64 at = align_down(s.context.Rsp - sizeof s, 16);
+    std::memcpy(gp<void>(at), &s, sizeof s);
+    greg(uc, REG_RSP) = at;
+    greg(uc, REG_RIP) = g_ntdll.KiUserApcDispatcher;
+}
+
+void go_to_initial(Start& s, const Context& ctx) {
+    const u64 at = align_down(ctx.Rsp - sizeof(Context), 16);
+    std::memcpy(gp<void>(at), &ctx, sizeof(Context));
+    s.arg[0] = at;
+    s.arg[1] = g_ntdll.base;  // LdrInitializeThunk(Context, NtdllBase)
+    s.sp = at - 0x28;
+    *gp<u64>(s.sp) = 0;       // it never returns
+    s.pc = g_ntdll.LdrInitializeThunk;
+}
+
+NTSTATUS go_to_callback(Start& s, u64 below, u32 api, const void* in, u32 len) {
+    const u64 at = align_down(below - 0x100 - sizeof(CallbackStack) - align_up(len, 16), 16);
+    if (!AddressSpace::get().writable(at, sizeof(CallbackStack) + len)) return st::STACK_OVERFLOW;
+    CallbackStack k{};
+    k.input = at + sizeof k;
+    k.length = len;
+    k.api = api;
+    k.frame = {0, 0x33, 0x202, below, 0x2B};
+    std::memcpy(gp<void>(at), &k, sizeof k);
+    if (len) std::memcpy(gp<void>(k.input), in, len);
+    s.sp = at;
+    s.pc = g_ntdll.KiUserCallbackDispatcher;
+    return st::SUCCESS;
+}
+
+// The return address of a guest_call: hands rax back through NtCallbackReturn.
+static u64 guest_return_stub() {
+    static u64 stub = [] {
+        const u64 fn = pe_export(g_ntdll.base, "NtCallbackReturn");
+        const auto service = fn ? service_of_stub(fn) : std::nullopt;
+        if (!service) fatal("ntdll has no NtCallbackReturn");
+        u8 code[] = {0x48, 0x83, 0xEC, 0x38,              // sub rsp, 38h
+                     0x48, 0x89, 0x44, 0x24, 0x28,        // mov [rsp+28h], rax
+                     0x4C, 0x8D, 0x54, 0x24, 0x28,        // lea r10, [rsp+28h]
+                     0xBA, 0x08, 0x00, 0x00, 0x00,        // mov edx, 8
+                     0x45, 0x31, 0xC0,                    // xor r8d, r8d
+                     0xB8, 0x00, 0x00, 0x00, 0x00,        // mov eax, NtCallbackReturn
+                     0x0F, 0x05, 0xCC};                   // syscall; int3
+        std::memcpy(code + 23, &*service, 4);
+        u64 base = 0, size = kPage;
+        auto& as = AddressSpace::get();
+        if (!nt_success(as.allocate(base, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)))
+            fatal("no memory for the guest call stub");
+        std::memcpy(gp<void>(base), code, sizeof code);
+        u32 old = 0;
+        as.protect(base, size, PAGE_EXECUTE_READ, old);
+        return base;
+    }();
+    return stub;
+}
+
+void go_to_function(Start& s, u64 below, u64 fn, std::initializer_list<u64> args) {
+    u64 at = align_down(below - 0x100, 16) - 8;  // where the return address is
+    int i = 0;
+    *gp<u64>(at) = guest_return_stub();
+    for (u64 a : args) {
+        if (i < 4) s.arg[i] = a;
+        else if (i < 8) *gp<u64>(at + 0x28 + static_cast<u64>(i - 4) * 8) = a;
+        ++i;
+    }
+    s.sp = at;
+    s.pc = fn;
+}
+
+// ---- faults ---------------------------------------------------------------------------------
+
+namespace {
+constexpr int kFromKernel = 0x80;  // SI_KERNEL: a general protection fault or int3, without an address
+
+bool privileged(const u8* p) {
+    while (*p == 0x66 || *p == 0xF2 || *p == 0xF3 || (*p & 0xF0) == 0x40) ++p;
+    if (*p == 0x0F) return p[1] == 0x01 || (p[1] >= 0x20 && p[1] <= 0x23) || p[1] == 0x30 || p[1] == 0x32 || p[1] == 0x08 || p[1] == 0x09;
+    return *p == 0xF4 || *p == 0xFA || *p == 0xFB || (*p >= 0x6C && *p <= 0x6F) || (*p >= 0xE4 && *p <= 0xE7) || (*p >= 0xEC && *p <= 0xEF);
+}
+}  // namespace
+
+void resume_stand(const Fault&) {}  // no instruction's work is done here
+
+bool take_over(ucontext_t* uc, Fault& f) {
+    if (f.sig != SIGSEGV || f.code != kFromKernel) return false;
+    const u64 at = pc(uc);
+    if (!AddressSpace::get().readable(at, 3)) return false;
+    const u8* p = gp<u8>(at);
+    if (p[0] == 0xCD && p[1] == 0x29) {  // __fastfail(code in ecx)
+        logf("[fastfail] code %u at pc=%llx on thread %d", static_cast<u32>(greg(uc, REG_RCX)), (unsigned long long)at,
+             static_cast<int>(gettid()));
+        dump_state(uc, 0);
+        exit_process(0xC0000409);
+    }
+    if (p[0] == 0xCD && p[1] == 0x2D) {  // the debugger's service, which ntdll's DbgPrint uses
+        if (static_cast<u32>(greg(uc, REG_RAX)) == 1 && g_verbose >= 1) {
+            const u64 text = greg(uc, REG_RCX), n = std::min<u64>(greg(uc, REG_RDX) & 0xFFFF, 1024);
+            if (AddressSpace::get().readable(text, n)) logf("[debug] %.*s", static_cast<int>(n), gp<char>(text));
+        }
+        greg(uc, REG_RIP) = at + (p[2] == 0xCC ? 3 : 2);
+        greg(uc, REG_RAX) = 0;
+        return true;
+    }
+    if (p[0] == 0xCD && p[1] == 0x2C) f.sig = SIGTRAP;       // __int2c: an assertion failed
+    else if (privileged(p)) f.sig = SIGILL;
+    else f.addr = ~0ull;                                     // an address no program can have
+    return false;
+}
+
+u64 access_kind(const ucontext_t* uc, const Fault& f) {
+    if (f.code == kFromKernel) return 0;
+    const u64 error = static_cast<u64>(uc->uc_mcontext.gregs[REG_ERR]);
+    return error & 0x10 ? 8 : (error >> 1) & 1;
+}
+
+bool trap(ucontext_t* uc, const Fault& f, ExceptionRecord& rec) {
+    const u64 at = pc(uc);
+    if (f.code == TRAP_TRACE || f.code == TRAP_HWBKPT) {
+        rec.ExceptionCode = 0x80000004;  // STATUS_SINGLE_STEP
+        greg(uc, REG_EFL) &= ~0x100ull;
+        return false;
+    }
+    if (AddressSpace::get().readable(at, 2) && gp<u8>(at)[0] == 0xCD && gp<u8>(at)[1] == 0x2C) {
+        rec.ExceptionCode = 0xC0000420;  // STATUS_ASSERTION_FAILURE
+        return false;
+    }
+    // The processor is behind the int3 already; Windows says where it is.
+    greg(uc, REG_RIP) = rec.ExceptionAddress = at - 1;
+    rec.ExceptionCode = st::BREAKPOINT;
+    rec.NumberParameters = 1;
+    if (g_verbose >= 1) logf("[exception] int3 at pc=%llx", (unsigned long long)(at - 1));
+    return false;
+}
+
+// ---- for the log ------------------------------------------------------------------------------
+
+// What on the stack looks like a return address: it points into an image's code, behind a call. Some are left from calls
+// that are over.
+std::string callers(const ucontext_t* uc, int most) {
+    auto& as = AddressSpace::get();
+    std::string out;
+    char b[24];
+    u64 lo = 0, hi = 0;  // the code looked up last
+    bool code = false;
+    for (u64 at = align_up(sp(uc), 8), end = at + 0x3000; at < end && most > 0; at += 8) {
+        if ((at & 0xFFF) < 8 || at < sp(uc) + 8)
+            if (!as.readable(at, 8)) break;
+        const u64 v = *gp<u64>(at);
+        if (v < 0x10000 || v >= as.limit()) continue;
+        if (v < lo || v >= hi) {
+            MemInfo m;
+            if (!as.query(v, m)) continue;
+            lo = m.BaseAddress, hi = lo + m.RegionSize;
+            code = m.State == MEM_COMMIT && (m.Protect & 0xF0);
+        }
+        if (!code || v < lo + 8) continue;
+        const u8* p = gp<u8>(v);
+        if (!(p[-5] == 0xE8 || (p[-6] == 0xFF && p[-5] == 0x15) || (p[-7] == 0x48 && p[-6] == 0xFF && p[-5] == 0x15) ||
+              (p[-2] == 0xFF && (p[-1] & 0xF8) == 0xD0) || (p[-3] == 0xFF && (p[-2] & 0x38) == 0x10)))
+            continue;
+        std::snprintf(b, sizeof b, " %llx", (unsigned long long)v);
+        out += b;
+        --most;
+    }
+    return out;
+}
+
+void log_registers(const ucontext_t* ucc) {
+    auto* uc = const_cast<ucontext_t*>(ucc);
+    static const char* const names[] = {"rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi",
+                                        "r8",  "r9",  "r10", "r11", "r12", "r13", "r14", "r15"};
+    for (int r = 0; r < 16; r += 4)
+        logf("  %-3s %016llx %-3s %016llx %-3s %016llx %-3s %016llx", names[r], (unsigned long long)greg(uc, kGregs[r]), names[r + 1],
+             (unsigned long long)greg(uc, kGregs[r + 1]), names[r + 2], (unsigned long long)greg(uc, kGregs[r + 2]), names[r + 3],
+             (unsigned long long)greg(uc, kGregs[r + 3]));
+}
+
+void log_pointed_at(const ucontext_t* ucc) {
+    auto* uc = const_cast<ucontext_t*>(ucc);
+    for (int r : {REG_RCX, REG_RDX, REG_RBX, REG_RSI, REG_RDI}) {
+        const u64 at = greg(uc, r);
+        if (!AddressSpace::get().readable(at, 0x40)) continue;
+        for (u64 o = 0; o < 0x40; o += 0x20) {
+            const u32* q = gp<u32>(at + o);
+            logf("  [%llx] %08x %08x %08x %08x %08x %08x %08x %08x", (unsigned long long)(at + o), q[0], q[1], q[2], q[3], q[4], q[5],
+                 q[6], q[7]);
+        }
+    }
+}
+
+}  // namespace arch
+}  // namespace pn

@@ -7,15 +7,28 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
-file(GLOB POCKETNT_SOURCES CONFIGURE_DEPENDS src/*.cpp src/*.S src/nt/*.cpp src/win32k/*.cpp)
+file(GLOB POCKETNT_SOURCES CONFIGURE_DEPENDS src/*.cpp src/nt/*.cpp src/win32k/*.cpp)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+  # What works on ARM64 code: tracing it, and doing the work of instructions old processors lack.
+  list(FILTER POCKETNT_SOURCES EXCLUDE REGEX "/src/(debug|oldcpu)\\.cpp$")
+  list(APPEND POCKETNT_SOURCES src/arch/x64/cpu.cpp src/arch/x64/enter_regs.S)
+else()
+  list(APPEND POCKETNT_SOURCES src/arch/arm64/cpu.cpp src/enter.S)
+endif()
 add_executable(pocketnt ${POCKETNT_SOURCES})
-
-# x18 holds the Windows TEB while Windows code runs; the kernel must never use it.
-target_compile_options(pocketnt PRIVATE -ffixed-x18 -fno-sanitize=shadow-call-stack
-  -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -fno-rtti)
+target_compile_options(pocketnt PRIVATE
+  -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>)
 # Static, so the only host code the seccomp filter lets through is this binary and the vDSO.
 # Far from where programs are: those that cannot be moved are for 0x400000, where static programs are too.
-target_link_options(pocketnt PRIVATE -static -Wl,-z,noexecstack -Wl,--image-base=0x1F00000000)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+  # The checks glibc adds take a longjmp from a signal's stack to a thread's own for a mistake.
+  target_compile_options(pocketnt PRIVATE -fPIE -U_FORTIFY_SOURCE -fno-omit-frame-pointer)
+  target_link_options(pocketnt PRIVATE -static-pie -Wl,-z,noexecstack)
+else()
+  # x18 holds the Windows TEB while Windows code runs; the kernel must never use it.
+  target_compile_options(pocketnt PRIVATE -ffixed-x18 -fno-sanitize=shadow-call-stack)
+  target_link_options(pocketnt PRIVATE -static -Wl,-z,noexecstack -Wl,--image-base=0x1F00000000)
+endif()
 
 # Makes the root filesystem from an image, in the app and on a computer.
 file(GLOB PNTSETUP_SOURCES CONFIGURE_DEPENDS ../setup/*.cpp)

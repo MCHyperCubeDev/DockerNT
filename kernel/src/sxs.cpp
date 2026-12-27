@@ -34,8 +34,13 @@ constexpr const char16_t* kClasses[] = {
 };
 constexpr char16_t kVersion[] = u"6.0.26100.4202!";
 constexpr char16_t kDll[] = u"comctl32.dll";
+#if defined(__aarch64__)
+#define PN_SXS_CPU u"arm64"
+#else
+#define PN_SXS_CPU u"amd64"
+#endif
 constexpr char16_t kIdentity[] =
-    u"Microsoft.Windows.Common-Controls,language=\"*\",processorArchitecture=\"arm64\","
+    u"Microsoft.Windows.Common-Controls,language=\"*\",processorArchitecture=\"" PN_SXS_CPU u"\","
     u"publicKeyToken=\"6595b64144ccf1df\",type=\"win32\",version=\"6.0.26100.4202\"";
 
 struct Blob {

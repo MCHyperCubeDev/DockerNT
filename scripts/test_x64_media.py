@@ -89,11 +89,15 @@ def main():
     parser.add_argument('--work', type=Path, default=Path('build/x64/media'))
     parser.add_argument('--probe', type=Path, default=Path('build/x64/native_probe'))
     parser.add_argument('--real-ntdll-probe', type=Path, default=Path('build/x64/real_ntdll'))
+    parser.add_argument('--fetch-only', action='store_true', help='download and verify the image, then print where it is')
     parser.add_argument('--metadata-only', action='store_true', help='validate the pinned metadata without downloading')
     args = parser.parse_args()
     spec = validate_spec(json.loads(MANIFEST.read_text(encoding='utf-8')))
     print(f'{spec["release"]} build {spec["build"]}, {spec["architecture"]}, {spec["language"]}, {spec["sha256"]}')
     if args.metadata_only:
+        return
+    if args.fetch_only:
+        print(download(args.work, spec))
         return
     if not args.probe.is_file() or not args.real_ntdll_probe.is_file():
         raise SystemExit('build the x64 probe with scripts/test_x64.sh first')

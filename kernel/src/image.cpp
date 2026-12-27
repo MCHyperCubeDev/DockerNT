@@ -1,3 +1,4 @@
+#include "arch/cpu.hpp"
 #include "image.hpp"
 
 #include "fs.hpp"
@@ -64,6 +65,7 @@ static bool full_pread(int fd, void* dst, size_t len, off_t off) {
 bool g_ec = false;
 u64 g_translator = 0, g_translator_end = 0;
 bool x64_allowed() {
+    if (arch::kMachine != IMAGE_FILE_MACHINE_ARM64) return false;  // they need no translator
     static const bool yes = [] {
         const char* v = std::getenv("POCKETNT_X64");  // 0: do without
         ResolvedPath rp;
@@ -72,7 +74,7 @@ bool x64_allowed() {
     return yes;
 }
 bool ImageInfo::runs() const {
-    return il_only || (g_ec ? machine == IMAGE_FILE_MACHINE_AMD64 : machine == IMAGE_FILE_MACHINE_ARM64);
+    return il_only || (g_ec ? machine == IMAGE_FILE_MACHINE_AMD64 : machine == arch::kMachine);
 }
 void ec_mark(u64 at, u64 size, bool native) {
     if (!g_ec || !process().peb) return;
@@ -250,7 +252,7 @@ NTSTATUS read_image_info(int fd, ImageInfo& out) {
     u32 config_rva = 0;
     NTSTATUS s = parse_headers(fd, hdr, n, out, config_rva);
     if (!nt_success(s)) return s;
-    if (out.machine == (g_ec ? IMAGE_FILE_MACHINE_ARM64 : IMAGE_FILE_MACHINE_AMD64)) {
+    if (arch::kMachine == IMAGE_FILE_MACHINE_ARM64 && out.machine == (g_ec ? IMAGE_FILE_MACHINE_ARM64 : IMAGE_FILE_MACHINE_AMD64)) {
         read_arm64x(fd, out, config_rva);
         if (!out.changes.empty()) {
             make_changes(hdr, static_cast<u64>(n), out.changes);

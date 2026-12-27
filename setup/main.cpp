@@ -1,5 +1,5 @@
-// pntsetup makes a PocketNT root filesystem from a Windows 11 ARM64 image: an ISO, .esd or .wim file. The app runs
-// it on the phone; it works on a computer just as well.
+// pntsetup makes a PocketNT root filesystem from a Windows 11 image: an ISO, .esd or .wim file. The app runs it on the
+// phone, with one for ARM64; it works on a computer just as well, and takes one for x64 there.
 //
 //   pntsetup list IMAGE                                  the editions, one a line, separated by tabs
 //   pntsetup install IMAGE EDITION OUT [--edge]          makes the root in the directory OUT
@@ -34,16 +34,16 @@ const char* const kTypes[] = {"dll", "exe", "com", "drv", "nls", "ocx", "cpl",  
                               "tsp", "scr", "rs",  "uce", "mof", "json", "xsl", "xslt", "vbs", "js",  "cmd",
                               "bat", "dat", "gif", "png", "ico", "rll", "ime", "tbl", "wsf", "ini", "rsp",
                               "inf", "xml", "bin", "iec"};
-// ... and whole files and directories. {lang} is the language of the edition.
+// ... and whole files and directories. {lang} is the language of the edition; {net} and {gac} say what .NET calls the processor.
 const char* const kParts[] = {
     "Windows/Cursors", "Windows/Fonts", "Windows/Globalization", "Windows/Registration", "Windows/Branding",
     "Windows/ShellComponents", "Windows/ShellExperiences", "Windows/SystemResources", "Windows/Web",
     "Windows/resources", "Windows/en-US", "Windows/{lang}", "Windows/explorer.exe", "Windows/notepad.exe",
     "Windows/regedit.exe", "Windows/WindowsShell.Manifest", "Windows/System32/en-US", "Windows/System32/{lang}",
     "Windows/System32/drivers/etc", "Windows/System32/WinMetadata", "Windows/System32/spool/drivers/color",
-    // .NET Framework as ARM64 code, its assemblies, PowerShell, the management classes and the sounds.
-    "Windows/Microsoft.NET/FrameworkArm64", "Windows/Microsoft.NET/assembly/GAC_MSIL",
-    "Windows/Microsoft.NET/assembly/GAC_Arm64", "Windows/assembly/GAC_MSIL", "Windows/assembly/GAC_Arm64",
+    // .NET Framework as the processor's code, its assemblies, PowerShell, the management classes and the sounds.
+    "Windows/Microsoft.NET/{net}", "Windows/Microsoft.NET/assembly/GAC_MSIL",
+    "Windows/Microsoft.NET/assembly/{gac}", "Windows/assembly/GAC_MSIL", "Windows/assembly/{gac}",
     "Windows/assembly/GAC_64", "Windows/System32/WindowsPowerShell", "Windows/System32/wbem", "Windows/Media",
     // The registry and the Start menu.
     "Windows/System32/config/SYSTEM", "Windows/System32/config/SOFTWARE", "Windows/System32/config/DEFAULT",
@@ -104,7 +104,11 @@ struct Entry {
     }
 };
 
-Entry choose(const Node& image, const std::string& lang, bool edge) {
+constexpr int kArm64 = 12, kX64 = 9;  // PROCESSOR_ARCHITECTURE_*
+
+Entry choose(const Node& image, const std::string& lang, bool edge, int architecture) {
+    const bool arm = architecture == kArm64;
+    const std::string net = arm ? "FrameworkArm64" : "Framework64", side = arm ? "arm64_" : "amd64_";
     Entry root;
     const Node* system = at(image, "Windows/System32");
     if (!system) fail("This edition is not a complete Windows.");
@@ -119,6 +123,8 @@ Entry choose(const Node& image, const std::string& lang, bool edge) {
     }
     for (std::string part : kParts) {
         if (const size_t i = part.find("{lang}"); i != std::string::npos) part.replace(i, 6, lang);
+        if (const size_t i = part.find("{net}"); i != std::string::npos) part.replace(i, 5, net);
+        if (const size_t i = part.find("{gac}"); i != std::string::npos) part.replace(i, 5, arm ? "GAC_Arm64" : "GAC_64");
         if (const Node* n = at(image, part)) root.path(part).put(*n);
     }
     const char* const kEdge = "Program Files (x86)/Microsoft/Edge";
@@ -152,15 +158,15 @@ Entry choose(const Node& image, const std::string& lang, bool edge) {
             }
             return best;
         };
-        if (const Node* f = newest("arm64_microsoft.windows.common-controls_6595b64144ccf1df_6.0.", "", "comctl32.dll"))
+        if (const Node* f = newest(side + "microsoft.windows.common-controls_6595b64144ccf1df_6.0.", "", "comctl32.dll"))
             sys32.child("comctl32.dll").put(*f);
         for (const std::string& l : {lang, std::string("en-US")})
-            if (const Node* f = newest("arm64_microsoft.windows.c..-controls.resources_6595b64144ccf1df_6.0.",
+            if (const Node* f = newest(side + "microsoft.windows.c..-controls.resources_6595b64144ccf1df_6.0.",
                                        "_" + lower(l) + "_", "comctl32.dll.mui"))
                 sys32.child(l).child("comctl32.dll.mui").put(*f);
     }
     // WPF looks for the lists of fonts that make up its own here on every 64-bit Windows.
-    if (const Node* wpf = at(image, "Windows/Microsoft.NET/FrameworkArm64/v4.0.30319/WPF"))
+    if (const Node* wpf = at(image, "Windows/Microsoft.NET/" + net + "/v4.0.30319/WPF"))
         for (auto& f : wpf->children)
             if (const std::string n = lower(f->name); n.size() > 14 && n.compare(n.size() - 14, 14, ".compositefont") == 0)
                 root.path("Windows/Microsoft.NET/Framework64/v4.0.30319/WPF").child(f->name).put(*f);
@@ -251,7 +257,10 @@ int thread_count() {
 const Wim::Edition& edition(const Wim& wim, const char* index) {
     for (auto& e : wim.editions())
         if (e.index == std::atoi(index)) {
-            if (e.architecture != 12) fail("This edition is not for ARM64. PocketNT needs Windows 11 for Arm.");
+#if defined(__ANDROID__)
+            if (e.architecture != kArm64) fail("This edition is not for ARM64. PocketNT needs Windows 11 for Arm.");
+#endif
+            if (e.architecture != kArm64 && e.architecture != kX64) fail("This edition is neither for ARM64 nor for x64.");
             return e;
         }
     fail("The image has no edition %s.", index);
@@ -260,7 +269,7 @@ const Wim::Edition& edition(const Wim& wim, const char* index) {
 void install(const Wim& wim, const char* index, const std::string& out, bool edge) {
     const Wim::Edition& e = edition(wim, index);
     const std::unique_ptr<Node> image = wim.tree(e.index);
-    const Entry root = choose(*image, e.language.empty() ? "en-US" : e.language, edge);
+    const Entry root = choose(*image, e.language.empty() ? "en-US" : e.language, edge, e.architecture);
     std::vector<std::unique_ptr<Output>> files;
     lay_out(root, out, wim, files);
     u64 total = 0;
