@@ -1,13 +1,12 @@
-"""pntsetup live, on a made-up drive C:. Takes the program: python3 tests/x64/test_live.py build/linux-x64/pntsetup"""
+"""pntsetup live, on a made-up drive C:. Needs scripts/build_kernel_x64.sh to have built the program."""
 import os
 import struct
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-PNTSETUP = Path(sys.argv.pop(1) if len(sys.argv) > 1 else 'build/linux-x64/pntsetup').resolve()
+PNTSETUP = Path(__file__).resolve().parents[2] / 'build/linux-x64/pntsetup'
 SYSTEM = '''ntdll.dll kernel32.dll KernelBase.dll user32.dll win32u.dll gdi32full.dll apisetschema.dll locale.nls lsass.exe
 services.exe svchost.exe cmd.exe comctl32.dll'''.split()
 CONTROLS = 'Windows/WinSxS/amd64_microsoft.windows.common-controls_6595b64144ccf1df_6.0.'
@@ -19,6 +18,7 @@ def program(machine):
     return b'MZ'.ljust(0x3C, b'\0') + struct.pack('<I4sH', 0x40, b'PE\0\0', machine) + bytes(64)
 
 
+@unittest.skipUnless(PNTSETUP.exists(), 'pntsetup is not built')
 class LiveTests(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()

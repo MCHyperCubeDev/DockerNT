@@ -47,7 +47,7 @@ jobs:
           CMAKE_C_COMPILER_LAUNCHER: ccache
           CMAKE_CXX_COMPILER_LAUNCHER: ccache
         run: ./scripts/build_package.sh
-      - run: python3 tests/x64/test_live.py build/linux-x64/pntsetup
+      - run: python3 tests/x64/test_live.py
       - run: python3 tests/x64/test_fetch.py
       - uses: actions/upload-artifact@v4
         with:
