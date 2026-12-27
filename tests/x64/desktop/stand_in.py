@@ -39,6 +39,21 @@ def flicker(c):
         time.sleep(0.001)  # as long as the kernel waits at least
 
 
+def film(c):
+    """A small part changes 60 times a second for 8 seconds. It cannot be packed well; its first two pixels are the time in ms."""
+    noise = [os.urandom(160 * 4) for _ in range(120)]
+    began = time.monotonic()
+    for n in range(480):
+        time.sleep(max(0, began + n / 60 - time.monotonic()))
+        fcntl.lockf(memory, fcntl.LOCK_EX, 1)
+        for y in range(120):
+            at = HEADER + (100 + y) * W * 4
+            frame[at:at + 640] = noise[(y + n) % 120]
+        frame[HEADER + 100 * W * 4:HEADER + 100 * W * 4 + 8] = struct.pack('<Q', int(time.monotonic() * 1000))
+        fcntl.lockf(memory, fcntl.LOCK_UN, 1)
+        c.sendall(b'd 0 100 160 120\n')
+
+
 fill(0, 0, W, H, 0x204060)
 while True:
     c, _ = listener.accept()
@@ -55,3 +70,5 @@ while True:
                 c.sendall(b'd 90 40 20 20\n')
             if line == b'k 120 0':  # F9
                 flicker(c)
+            if line == b'k 121 0':  # F10
+                film(c)

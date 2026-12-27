@@ -17,6 +17,7 @@ on:
       - 'scripts/win11_x64_image*.json'
       - 'tests/x64/*.py'
       - 'tests/x64/cloud.sh'
+      - 'tests/x64/desktop/**'
       - '.github/workflows/webnt-package.yml'
   workflow_dispatch:
 permissions:
@@ -54,6 +55,7 @@ jobs:
         run: ./scripts/build_package.sh
       - run: python3 tests/x64/test_live.py
       - run: python3 tests/x64/test_fetch.py
+      - run: python3 tests/x64/desktop/far.py
       - name: The page that asks where Windows comes from
         run: |
           npm --prefix build/browser-tool install --no-save --ignore-scripts --no-audit --no-fund playwright@1.66.1
