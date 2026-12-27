@@ -1,14 +1,19 @@
 // The way to the browser. The gateway (web/desktop/gateway.py) has taken the browser's WebSocket and passes on its bytes as
-// they are, so the framing (RFC 6455) is done here.
+// they are, so the framing (RFC 6455) and the packing (RFC 7692) are done here.
 #include <sys/socket.h>
 #include <sys/uio.h>
 #include <sys/un.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstddef>
 #include <cstring>
 #include <mutex>
+
+#ifdef WEBNT_ZLIB
+#include <zlib.h>
+#endif
 
 #include "server.hpp"
 
@@ -29,8 +34,8 @@ bool read_all(void* to, size_t n) {
     }
     return true;
 }
-void frame(u8 kind, const void* data, size_t n) {
-    u8 head[10] = {u8(0x80 | kind)};
+void frame(u8 kind, const void* data, size_t n, bool packed = false) {
+    u8 head[10] = {u8(0x80 | (packed ? 0x40 : 0) | kind)};
     size_t h = 2;
     if (n < 126) head[1] = u8(n);
     else if (n < 65536) head[1] = 126, head[2] = u8(n >> 8), head[3] = u8(n), h = 4;
@@ -54,7 +59,50 @@ void frame(u8 kind, const void* data, size_t n) {
     }
 }
 
+bool g_pack = false;
+#ifdef WEBNT_ZLIB
+// What was sent before is what the next message is packed with: programs ask for nearly the same again and again.
+void pack(const std::string& in, std::string& out) {
+    static z_stream& z = *[] {
+        auto* s = new z_stream{};
+        if (deflateInit2(s, 1, Z_DEFLATED, -15, 8, Z_DEFAULT_STRATEGY) != Z_OK) die("no memory to pack in");
+        return s;
+    }();
+    out.resize(deflateBound(&z, in.size()) + 16);
+    z.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(in.data())), z.avail_in = uInt(in.size());
+    z.next_out = reinterpret_cast<Bytef*>(out.data()), z.avail_out = uInt(out.size());
+    if (deflate(&z, Z_SYNC_FLUSH) != Z_OK || z.avail_in || !z.avail_out) die("a message could not be packed");
+    out.resize(out.size() - z.avail_out - 4);  // without the empty block at the end, which both sides know of
+}
+bool unpack(std::string& message) {  // the browser packs each by itself
+    z_stream z{};
+    if (inflateInit2(&z, -15) != Z_OK) return false;
+    message.append("\0\0\xff\xff", 4);
+    std::string out;
+    z.next_in = reinterpret_cast<Bytef*>(message.data()), z.avail_in = uInt(message.size());
+    int e;
+    do {
+        if (out.size() > 1u << 30) return inflateEnd(&z), false;
+        const size_t had = out.size();
+        out.resize(had + std::max<size_t>(1 << 16, had));
+        z.next_out = reinterpret_cast<Bytef*>(out.data() + had), z.avail_out = uInt(out.size() - had);
+        e = inflate(&z, Z_SYNC_FLUSH);
+        out.resize(out.size() - z.avail_out);
+    } while (e == Z_OK && !z.avail_out);
+    inflateEnd(&z);
+    message = std::move(out);
+    return e == Z_OK || e == Z_BUF_ERROR || e == Z_STREAM_END;
+}
+const char kHello[] = "gpu deflate\n";
+#else
+void pack(const std::string&, std::string&) {}
+bool unpack(std::string&) { return false; }
+const char kHello[] = "gpu\n";
+#endif
+
 }  // namespace
+
+void pack_from_now_on() { g_pack = true; }
 
 bool open(const char* name) {
     sockaddr_un a{};
@@ -65,13 +113,21 @@ bool open(const char* name) {
     g_socket = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (g_socket < 0 || connect(g_socket, reinterpret_cast<sockaddr*>(&a), socklen_t(offsetof(sockaddr_un, sun_path) + 1 + n)) != 0) return false;
     // The kernel only looks whether the socket is there: this is what tells the gateway that somebody wants the GPU.
-    return ::send(g_socket, "gpu\n", 4, MSG_NOSIGNAL) == 4;
+    constexpr auto kLength = ssize_t(sizeof kHello - 1);
+    return ::send(g_socket, kHello, size_t(kLength), MSG_NOSIGNAL) == kLength;
 }
 
-void send(const std::string& message) { frame(2, message.data(), message.size()); }
+size_t send(const std::string& message) {
+    if (!g_pack) return frame(2, message.data(), message.size()), message.size();
+    static std::string packed;  // only the thread that draws comes here
+    pack(message, packed);
+    frame(2, packed.data(), packed.size(), true);
+    return packed.size();
+}
 
 bool receive(std::string& message) {
     message.clear();
+    bool packed = false;
     for (;;) {
         u8 h[2], mask[4] = {};
         if (!read_all(h, 2)) return false;
@@ -101,9 +157,10 @@ bool receive(std::string& message) {
         if (kind == 8) return false;
         if (kind == 9) frame(10, part.data(), n);
         if (kind > 2) continue;
+        if (kind) packed = h[0] & 64;
         if (message.empty()) message = std::move(part);
         else message += part;
-        if (h[0] & 128) return true;
+        if (h[0] & 128) return !packed || unpack(message);
     }
 }
 

@@ -206,6 +206,7 @@ class Gpus:
         self.waiting = {}      # by number: the program's reader and writer, until the browser has come for them
         self.open = set()      # everybody's writers
         self.server = None
+        self.packs = set()     # the numbers of those that can pack what they send (RFC 7692)
 
     async def start(self, name):
         with contextlib.suppress(OSError):
@@ -218,10 +219,12 @@ class Gpus:
         number = None
         try:
             # The kernel connects too, and leaves at once: it only looks whether anybody is here.
-            if uid != os.getuid() or await asyncio.wait_for(reader.readline(), 5) != b'gpu\n':
+            if uid != os.getuid() or (hello := await asyncio.wait_for(reader.readline(), 5)) not in (b'gpu\n', b'gpu deflate\n'):
                 return
             number = self.count = self.count + 1
             self.waiting[number] = reader, writer, taken
+            if b'deflate' in hello:
+                self.packs.add(number)
             await self.tell(f'g {number}')
             await asyncio.wait_for(asyncio.shield(taken), 15)
             await writer.wait_closed()
@@ -229,6 +232,7 @@ class Gpus:
             pass
         finally:
             self.waiting.pop(number, None)
+            self.packs.discard(number)
             self.open.discard(writer)
             writer.close()
 
@@ -341,7 +345,7 @@ class Gateway:
         cookie = f'Set-Cookie: webnt={self.cookie}; Path=/; HttpOnly; SameSite=Strict' + ('; Secure' if secure else '')
         await self.answer(writer, 303, more=['Location: /', cookie])
 
-    async def upgrade(self, writer, headers):
+    async def upgrade(self, writer, headers, pack=False):
         """Makes a WebSocket of the connection; false when it is not to be one."""
         key = headers.get('sec-websocket-key')
         origin = urllib.parse.urlsplit(headers.get('origin', '')).netloc
@@ -356,13 +360,19 @@ class Gateway:
             await self.answer(writer, 403)
             return False
         accept = base64.b64encode(hashlib.sha1((key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()
-        writer.write(f'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n'.encode())
+        head = ['HTTP/1.1 101 Switching Protocols', 'Upgrade: websocket', 'Connection: Upgrade', f'Sec-WebSocket-Accept: {accept}']
+        if pack:
+            head.append('Sec-WebSocket-Extensions: permessage-deflate; client_no_context_takeover')
+        writer.write('\r\n'.join([*head, '', '']).encode())
         return True
 
     async def gpu(self, reader, writer, headers, number):
         if not self.gpus or not number.isdigit() or int(number) not in self.gpus.waiting:
             return await self.answer(writer, 404)
-        if await self.upgrade(writer, headers):
+        # Packing takes time, which only a real network makes up for.
+        near = urllib.parse.urlsplit('//' + headers.get('host', '')).hostname in ('127.0.0.1', 'localhost', '::1')
+        pack = os.environ.get('WEBNT_GPU_PACK', '0' if near else '1') != '0' and int(number) in self.gpus.packs
+        if await self.upgrade(writer, headers, pack and 'permessage-deflate' in headers.get('sec-websocket-extensions', '')):
             await self.gpus.browser(int(number), reader, writer)
 
     async def session(self, reader, writer, headers):

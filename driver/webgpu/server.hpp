@@ -35,7 +35,8 @@ void done(u32 serial);  // the program may go on with what waited for this submi
 namespace link {
 
 bool open(const char* name);  // the gateway's socket (web/desktop/gateway.py); false when no browser is there
-void send(const std::string& message);
+size_t send(const std::string& message);  // how many bytes that took
+void pack_from_now_on();
 bool receive(std::string& message);  // the next one; false when the browser has gone
 
 }  // namespace link

@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <cstring>
@@ -79,7 +80,9 @@ enum class To : u32 {
 };
 struct Out {
     std::string s;
+    static inline u64 traffic[4] = {};  // commands, buffers, textures, and all of it as it was sent
     void put(To op, const void* a, size_t n, const void* b = nullptr, size_t m = 0) {
+        traffic[op == To::Upload ? 2 : op == To::Write || op == To::Data ? 1 : 0] += 8 + n + m;
         u32 pad = u32(-(n + m) & 3), head[2] = {u32(op), u32(8 + n + m + pad)};
         s.append(reinterpret_cast<char*>(head), 8);
         s.append(static_cast<const char*>(a), n);
@@ -106,7 +109,7 @@ std::string real(float f) {
     snprintf(b, sizeof b, "%.9g", double(f));
     return b;
 }
-std::string quoted(const std::string& s) {
+std::string in_quotes(const std::string& s) {
     std::string r = "\"";
     for (char c : s) {
         if (c == '\n') r += "\\n";
@@ -612,7 +615,7 @@ Variant* variant(Shader& s, const wgsl::Key& key) {
     }
     std::sort(v.info.slots.begin(), v.info.slots.end(), [](auto& a, auto& b) { return a.binding < b.binding; });
     v.module = g_next_id++;
-    g_out.json("{\"k\":\"shader\",\"id\":" + n(v.module) + ",\"code\":" + quoted(code) + "}");
+    g_out.json("{\"k\":\"shader\",\"id\":" + n(v.module) + ",\"code\":" + in_quotes(code) + "}");
     return &v;
 }
 
@@ -1284,7 +1287,17 @@ void submit(u32 serial) {
         g_slots.clear(), g_finished.clear();
     }
     message += end.s;
-    link::send(message);
+    Out::traffic[3] += link::send(message);
+    static const bool talk = getenv("WEBNT_GPU_TRAFFIC");
+    static auto last = std::chrono::steady_clock::now();
+    static u32 count = 0;
+    ++count;
+    if (const auto now = std::chrono::steady_clock::now(); talk && now - last >= std::chrono::seconds(1)) {
+        auto& t = Out::traffic;
+        log("[traffic] %.1f s, %u submissions: commands %llu, buffers %llu, textures %llu, sent %llu bytes", std::chrono::duration<double>(now - last).count(), count,
+            (unsigned long long)t[0], (unsigned long long)t[1], (unsigned long long)t[2], (unsigned long long)t[3]);
+        std::fill_n(t, 4, 0), count = 0, last = now;
+    }
     ++g_submission;
     g_needs = false;
     std::unique_lock lk(g_mu);
@@ -1826,7 +1839,8 @@ void told(const std::string& m) {
             e = std::min(m.find('\n', i), m.size());
             std::string s = m.substr(i, e - i);
             size_t space = s.find(' ');
-            if (space == std::string::npos) g_features.insert(s);
+            if (s == "packed") link::pack_from_now_on();
+            else if (space == std::string::npos) g_features.insert(s);
             else if (s.starts_with("number ")) g_number = u32(atoi(s.c_str() + 7));
             else g_limits[s.substr(0, space)] = atof(s.c_str() + space + 1);
         }

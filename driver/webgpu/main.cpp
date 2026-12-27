@@ -3,6 +3,7 @@
 //
 //   descriptor 0: a socket to the kernel of that process; the end of it is the end of us
 //   descriptor 1: the shared memory with the ring (common/protocol.hpp)
+//   WEBNT_GPU_TRAFFIC=1  says every second how much went to the browser, and what
 //   WEBNT_GPU     the name of the gateway's socket, through which the browser is reached
 //
 // For development, POCKETNT_GPU_RECORD=DIR writes down what programs ask for instead of drawing it, a file for each process,

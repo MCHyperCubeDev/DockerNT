@@ -32,7 +32,7 @@ class Gpu {
     device.addEventListener('uncapturederror', e => { if (this.failures++ < 50) this.tell(e.error.message); });
   }
 
-  static async open(send, number) {
+  static async open(send, number, packed) {
     const adapter = await navigator.gpu?.requestAdapter({powerPreference: 'high-performance'});
     if (!adapter) throw new Error('no WebGPU');
     const requiredLimits = {};
@@ -41,7 +41,7 @@ class Gpu {
     const gpu = new Gpu(device, send);
     const features = [...device.features];
     if (device.features.has('texture-formats-tier1') && await gpu.filters('r16unorm')) features.push('norm16-filterable');
-    send('webgpu\n' + features.join('\n') + `\nnumber ${number}\n` + LIMITS.map(l => `${l} ${device.limits[l]}`).join('\n') + '\n');
+    send('webgpu\n' + features.join('\n') + (packed ? '\npacked' : '') + `\nnumber ${number}\n` + LIMITS.map(l => `${l} ${device.limits[l]}`).join('\n') + '\n');
     return gpu;
   }
 
@@ -476,7 +476,7 @@ self.onmessage = async ({data: {address}}) => {
   try {
     await opened;
     socket.onclose = () => self.close();
-    gpu = await Gpu.open(m => { if (socket.readyState === WebSocket.OPEN) socket.send(m); }, Number(address.match(/\d+$/)[0]));
+    gpu = await Gpu.open(m => { if (socket.readyState === WebSocket.OPEN) socket.send(m); }, Number(address.match(/\d+$/)[0]), socket.extensions.includes('permessage-deflate'));
     gpu.device.lost.then(() => socket.close());
     for (const m of waiting) gpu.run(m);
     for (const m of early) gpu.page(m);
