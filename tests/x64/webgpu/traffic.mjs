@@ -115,6 +115,7 @@ try {
         } while (off > 4 && Date.now() - began < 45000);
         const canvases = await page.evaluate(() => document.querySelectorAll('#behind canvas').length);
         result(off <= 4, `${name} shows the same after ${how}: ${((Date.now() - began) / 1000).toFixed(0)} s, difference ${off.toFixed(1)}, drawn by the ${canvases ? 'GPU' : 'processor'}`);
+        if (query === 'any') result(canvases > 0, `${name} still draws with the GPU then`);
         if (off > 4) console.log(`[picture ${name}_again_${query}]\n${(await page.screenshot({type: 'jpeg', quality: 40})).toString('base64').replace(/.{4000}/g, '$&\n')}\n[end of ${name}_again_${query}]`);
       }
     }

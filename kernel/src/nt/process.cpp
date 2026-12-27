@@ -13,6 +13,7 @@
 #include "../spawn.hpp"
 #include "../syscall.hpp"
 #include "../vm.hpp"
+#include "../win32k/gpu.hpp"
 
 namespace pn {
 
@@ -555,6 +556,12 @@ NTSYS(NtTerminateProcess) {
         return st::SUCCESS;
     }
     if (!is_self_process(h)) return st::NOT_SUPPORTED;
+    // Chromium's GPU process ends when its device is lost, to be started again. An exit code counts as a crash there, and after
+    // three of them it draws with the processor until it is started anew. That somebody closed the page is no crash.
+    if (status && status < 0xC0000000u && win32k::gpu_viewer_left() && process().command_line.find(u"--type=gpu-process") != std::u16string::npos) {
+        logf("[gpu] the program ends with %u, since the browser has gone", status);
+        status = 0;
+    }
     exit_process(status);
 }
 

@@ -31,6 +31,7 @@ struct Header {
     u32 max_samples;         // bits: 2, 4, 8
     u64 timestamp_frequency;
     u8 formats[192];         // Features of each DXGI format
+    volatile u32 left;       // it is or will be lost only because who looked at the desktop has left
 };
 enum Features : u8 { Sampled = 1, Target = 2, Blendable = 4, Depth = 8, Vertex = 16, Storage = 32, Decoded = 64, Filtered = 128 };
 
