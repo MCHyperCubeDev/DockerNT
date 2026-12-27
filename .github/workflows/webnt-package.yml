@@ -29,6 +29,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - name: Room for Windows  # the runner's disk is nearly full of tools that we do not use
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet; df -h /
       - name: Tools
         run: |
           sudo apt-get update -q
@@ -72,6 +74,8 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+      - name: Room for Windows  # the runner's disk is nearly full of tools that we do not use
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet; df -h /
       - uses: actions/download-artifact@v4
         with: {name: webnt-x64, path: webnt}
       - name: Tools
