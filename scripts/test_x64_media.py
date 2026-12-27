@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Fetch the pinned, Microsoft-published Windows 11 x64 media and import
-selected System32 files into a temporary test root. No DLL is executed yet.
+selected System32 files into a temporary test root. Test a few real ntdll exports and syscall stubs; no full Windows process startup.
 Run only with an appropriate Windows license. Never commit or upload media.
 """
 import argparse
@@ -88,13 +88,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--work', type=Path, default=Path('build/x64/media'))
     parser.add_argument('--probe', type=Path, default=Path('build/x64/native_probe'))
+    parser.add_argument('--real-ntdll-probe', type=Path, default=Path('build/x64/real_ntdll'))
     parser.add_argument('--metadata-only', action='store_true', help='validate the pinned metadata without downloading')
     args = parser.parse_args()
     spec = validate_spec(json.loads(MANIFEST.read_text(encoding='utf-8')))
     print(f'{spec["release"]} build {spec["build"]}, {spec["architecture"]}, {spec["language"]}, {spec["sha256"]}')
     if args.metadata_only:
         return
-    if not args.probe.is_file():
+    if not args.probe.is_file() or not args.real_ntdll_probe.is_file():
         raise SystemExit('build the x64 probe with scripts/test_x64.sh first')
     media = download(args.work, spec)
     print('PASS: official ESD size and SHA-256 validated', flush=True)
@@ -113,7 +114,8 @@ def main():
             raise ValueError(f'missing imported module: {name}')
     subprocess.run([str(args.probe.resolve()),'--inspect-ntdll',str(modules['ntdll.dll'])],check=True)
     subprocess.run([str(args.probe.resolve()),'--inspect-win32u',str(modules['win32u.dll'])],check=True)
-    print('PASS: genuine AMD64 NT DLLs imported and syscall stubs decoded; not executed')
+    print('PASS: genuine AMD64 NT DLLs imported and syscall stubs decoded', flush=True)
+    subprocess.run([str(args.real_ntdll_probe.resolve()),str(modules['ntdll.dll'])],check=True)
 
 
 if __name__ == '__main__':

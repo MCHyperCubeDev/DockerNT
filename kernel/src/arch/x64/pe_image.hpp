@@ -17,6 +17,7 @@ struct Section {
     std::uint32_t rva, virtual_size, raw_offset, raw_size, flags;
 };
 struct ExportService { std::string name; std::uint32_t number; };
+struct NamedExport { std::string name; std::uint32_t rva; };
 struct PeImage {
     using u8 = std::uint8_t;
     using u16 = std::uint16_t;
@@ -85,8 +86,8 @@ struct PeImage {
         if (end==b.end() || end-b.begin()>512) throw std::runtime_error("bad export name");
         return {b.begin(),end};
     }
-    std::vector<ExportService> services() const {
-        std::vector<ExportService> result;
+    std::vector<NamedExport> exports() const {
+        std::vector<NamedExport> result;
         if (!export_rva || export_size<40) return result;
         auto dir=at_rva(export_rva);
         auto funcs=get<u32>(dir,20), names=get<u32>(dir,24);
@@ -96,11 +97,22 @@ struct PeImage {
             const auto name=name_at(get<u32>(labels,i*4));
             auto ordinal=get<u16>(ordinals,i*2);
             if (ordinal>=funcs) throw std::runtime_error("bad export ordinal");
-            if (!name.starts_with("Nt")) continue;
             auto rva=get<u32>(addresses,ordinal*4);
             if (rva>=export_rva && rva-export_rva<export_size) continue; // forwarded export
-            auto body=at_rva(rva);
-            if (auto number=arch::x64_service(body.data(),body.size())) result.push_back({name,*number});
+            if (rva && rva<image_size) result.push_back({name,rva});
+        }
+        return result;
+    }
+    std::optional<u32> find_export(const std::string& name) const {
+        for (const auto& item:exports()) if(item.name==name) return item.rva;
+        return {};
+    }
+    std::vector<ExportService> services() const {
+        std::vector<ExportService> result;
+        for (const auto& item:exports()) {
+            if (!item.name.starts_with("Nt")) continue;
+            auto body=at_rva(item.rva);
+            if (auto number=arch::x64_service(body.data(),body.size())) result.push_back({item.name,*number});
         }
         return result;
     }

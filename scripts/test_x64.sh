@@ -24,3 +24,10 @@ for name,content in {'wrong-arm64.exe':wrong,'truncated.exe':data[:64],'bad-head
 print('PASS: rejected ARM64, truncated and malformed PE files')
 PY
 python3 -m unittest discover -s tests/x64 -p 'test_*.py'
+# Real relocation test on our own AMD64 DLL; no Microsoft files required.
+as --64 tests/x64/reloc_guest.S -o build/x64/reloc_guest.o
+ld -mi386pep --dll --no-insert-timestamp --enable-reloc-section --entry fixture_entry --export-all-symbols \
+    -o build/x64/reloc_guest.dll build/x64/reloc_guest.o
+"${CXX:-g++}" -std=c++20 -O2 -Wall -Wextra -Werror tests/x64/reloc_probe.cpp -o build/x64/reloc_probe
+build/x64/reloc_probe build/x64/reloc_guest.dll
+"${CXX:-g++}" -std=c++20 -O2 -Wall -Wextra -Werror tests/x64/real_ntdll.cpp kernel/src/arch/x64/enter.S -o build/x64/real_ntdll
