@@ -1,15 +1,24 @@
 name: WebNT x64 native smoke
 on:
   push:
-    branches: [main, 'claude/**']
+    branches: [main]  # other branches by their pull request, once
     paths:
       - 'kernel/**'
       - 'setup/**'
       - 'tests/x64/**'
+      - 'scripts/build_kernel*'
       - 'scripts/test_x64*'
       - 'scripts/win11_x64_image.json'
       - '.github/workflows/webnt-x64.yml'
   pull_request:
+    paths:
+      - 'kernel/**'
+      - 'setup/**'
+      - 'tests/x64/**'
+      - 'scripts/build_kernel*'
+      - 'scripts/test_x64*'
+      - 'scripts/win11_x64_image.json'
+      - '.github/workflows/webnt-x64.yml'
   workflow_dispatch:
 permissions:
   contents: read
