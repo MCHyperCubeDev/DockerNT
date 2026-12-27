@@ -868,6 +868,10 @@ void reg_load(RegNode& n) {
         // With this much memory each service would get a process of its own. No phone has 64 GB.
         set_dword(n, u"SvcHostSplitThresholdInKB", 64u << 20);
     }
+    // A Windows that was in use may protect lsass with what only its own kernel and hypervisor can do.
+    if (n.parent && n.parent->parent && upcase(n.name) == u"LSA" && upcase(n.parent->name) == u"CONTROL" &&
+        upcase(n.parent->parent->name).compare(0, 10, u"CONTROLSET") == 0)
+        for (const char16_t* v : {u"RunAsPPL", u"RunAsPPLBoot", u"LsaCfgFlags"}) set_dword(n, v, 0);
     if (n.parent && upcase(n.name) == u"SVCHOST" && upcase(n.parent->name) == u"CURRENTVERSION") fix_groups(n);
     if (flags & nk::SymLink) {
         for (auto& v : n.values) {

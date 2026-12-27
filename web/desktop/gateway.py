@@ -305,9 +305,13 @@ async def main():
     parser.add_argument('--port', type=int, default=8080)
     parser.add_argument('--cert', help='certificate chain (PEM), for HTTPS')
     parser.add_argument('--key', help='its private key')
+    parser.add_argument('--container', action='store_true',
+                        help='listen on every address: this is a container, whose port is published on 127.0.0.1 only')
     parser.add_argument('--run', action='append', default=[], metavar='PROGRAM', help='start this in the session first')
     args = parser.parse_args()
-    if args.host not in ('127.0.0.1', '::1', 'localhost') and not args.cert:
+    if args.container:
+        args.host = '0.0.0.0'
+    elif args.host not in ('127.0.0.1', '::1', 'localhost') and not args.cert:
         parser.error('other computers can only be served with --cert and --key')
     tls = None
     if args.cert:

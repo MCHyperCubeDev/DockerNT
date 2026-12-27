@@ -1,0 +1,126 @@
+# The container image, and the two ways it gets Windows: the download on Linux, and the files of the running Windows, through
+# WSL 2. The image has our own programs only; nothing of Windows is cached or uploaded.
+name: WebNT in Docker
+on:
+  push:
+    branches: [main, 'claude/**']
+    paths:
+      - 'docker/**'
+      - 'kernel/**'
+      - 'setup/**'
+      - 'shell/**'
+      - 'web/desktop/**'
+      - 'scripts/*docker*'
+      - 'scripts/run_desktop_x64.sh'
+      - 'scripts/win11_x64_image*.json'
+      - 'tests/x64/*.py'
+      - '.github/workflows/webnt-docker.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: webnt-docker-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q ninja-build ccache shellcheck
+          pip install --break-system-packages ziglang==0.17.0
+          printf '#!/bin/sh\nexec python3 -m ziglang "$@"\n' | sudo tee /usr/local/bin/zig >/dev/null
+          sudo chmod +x /usr/local/bin/zig
+      - uses: actions/cache@v4  # what the compilers made of our own sources
+        with:
+          path: |
+            ~/.cache/zig
+            ~/.cache/ccache
+          key: webnt-compilers-${{ github.sha }}
+          restore-keys: webnt-compilers-
+      - run: shellcheck docker/*.sh scripts/*docker.sh
+      - name: Build
+        env:
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+        run: ./scripts/build_docker.sh
+      - run: python3 tests/x64/test_live.py build/linux-x64/pntsetup
+      - run: python3 tests/x64/test_fetch.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: webnt-docker
+          path: build/docker/webnt/
+          retention-days: 7
+
+  linux:
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: webnt-docker, path: webnt}
+      - name: What Microsoft offers in Chinese
+        run: |
+          curl -fsS "$(python3 -c 'import json; print(json.load(open("scripts/win11_x64_image.json"))["catalog"])')" -o /tmp/products.xml
+          python3 - <<'P'
+          import xml.etree.ElementTree as ET
+          for f in ET.parse('/tmp/products.xml').iter('File'):
+              if f.findtext('LanguageCode') == 'zh-cn' and f.findtext('Architecture') == 'x64':
+                  print({c.tag: c.text for c in f})
+          P
+      - name: Download Windows, install it and start the desktop
+        run: |
+          pip install --break-system-packages -q pillow
+          sudo sysctl kernel.yama.ptrace_scope=1  # as Ubuntu has it
+          bash webnt/webnt.sh start --source download --language en-US
+      - run: ./scripts/test_docker.sh out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: webnt-docker-linux-logs, path: out/, if-no-files-found: warn, retention-days: 7}
+
+  windows:
+    needs: image
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run: {shell: pwsh}
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: webnt-docker, path: webnt}
+      - name: Docker in WSL 2
+        run: |
+          $env:WSL_UTF8 = 1
+          wsl --version
+          wsl --install -d Ubuntu-24.04 --no-launch
+          Start-Process wsl -ArgumentList '-d','Ubuntu-24.04','-u','root','--exec','sleep','infinity' -WindowStyle Hidden
+          Start-Sleep 20
+          wsl -l -v
+          wsl -d Ubuntu-24.04 -u root -- bash -c 'uname -r; cat /proc/sys/kernel/yama/ptrace_scope; free -m; apt-get update -q >/dev/null && apt-get install -y -q docker.io python3-pil >/dev/null; for i in $(seq 30); do docker info -f "{{.OSType}} {{.SecurityOptions}}" && break; sleep 1; done; mount | grep /mnt/c'
+          # What Docker Desktop would have put there.
+          mkdir shim | Out-Null
+          "@python `"$PWD\tests\x64\docker_in_wsl.py`" %*" | Out-File -Encoding ascii shim\docker.cmd
+          "$PWD\shim" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      - name: Protect lsass, as a Windows 11 that was set up lately does
+        run: reg add HKLM\SYSTEM\CurrentControlSet\Control\Lsa /v RunAsPPL /t REG_DWORD /d 2 /f
+      - name: Take the files of this Windows, from Windows
+        run: |
+          (Get-Command docker).Source
+          cmd /c "webnt\webnt.cmd start -Source local -NoBrowser < nul"
+          if ($LASTEXITCODE) { exit 1 }
+          (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8080/).StatusCode
+          if (Get-ChildItem $env:TEMP -Filter 'webnt-*') { throw 'the copy of the registry is still there' }
+      - run: wsl -d Ubuntu-24.04 -u root -- ./scripts/test_docker.sh out
+      - name: Again, from WSL
+        run: |
+          wsl -d Ubuntu-24.04 -u root -- bash -c 'docker rm -f webnt; docker volume rm webnt-data; bash webnt/webnt.sh start --source local'
+          if ($LASTEXITCODE) { exit 1 }
+          if (Get-ChildItem $env:TEMP -Filter 'webnt-*') { throw 'the copy of the registry is still there' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: webnt-docker-windows-logs, path: out/, if-no-files-found: warn, retention-days: 7}

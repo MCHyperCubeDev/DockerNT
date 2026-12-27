@@ -1,0 +1,149 @@
+﻿# Runs the desktop in Docker.   webnt [start|stop|reinstall|uninstall] [-Source local|download|FILE] [-Port 8080] [-NoBrowser]
+# Where Windows comes from the first time: "local" takes the files of the Windows this computer runs, "download" is 6 GB from
+# Microsoft, FILE is an ISO, ESD or WIM file. Nothing of this computer's Windows is changed: the containers see its folders
+# read-only, and only while the files are copied into a volume of Docker's.
+# "hives -Folder DIR" is for webnt.sh in WSL: only writes the copy of the registry.
+param([string]$Command = 'start', [string]$Source = '', [int]$Port = 8080, [switch]$NoBrowser, [string]$Folder)
+$ErrorActionPreference = 'Stop'
+$image = 'webnt'; $volume = 'webnt-data'; $name = 'webnt'
+$zh = (Get-UICulture).Name -like 'zh*'
+function Say($english, $chinese) { if ($zh) { Write-Host $chinese } else { Write-Host $english } }
+function Stop-With($english, $chinese) { Say $english $chinese; exit 1 }
+# What docker says on its error stream is no error of PowerShell's.
+function Docker-Quietly { $ErrorActionPreference = 'Continue'; & docker @args 2>$null | Out-Null; $LASTEXITCODE -eq 0 }
+
+# Nothing the containers do needs a privilege. Docker's own filter of system calls stays on.
+$limits = '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges'
+
+function Test-Docker {
+    if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
+        Stop-With 'Docker is missing. Install Docker Desktop: https://www.docker.com/products/docker-desktop/' `
+                  '没有找到 Docker。请先安装 Docker Desktop：https://www.docker.com/products/docker-desktop/'
+    }
+    $ErrorActionPreference = 'Continue'
+    $os = & docker info -f '{{.OSType}}/{{.Architecture}}' 2>$null
+    if ($os -ne 'linux/x86_64') {
+        Stop-With "Docker has to run and to be set to Linux containers (it says: $os)." "请先启动 Docker Desktop，并切换到 Linux 容器（当前：$os）。"
+    }
+}
+
+function Install-Image {
+    $file = Join-Path $PSScriptRoot 'webnt-image.tar.gz'
+    if (-not (Test-Path $file)) {
+        if (Docker-Quietly image inspect $image) { return }
+        Stop-With "$file is missing." "缺少文件：$file"
+    }
+    # Loading it again is quick if it is the same, and an update if it is not.
+    if (-not (Docker-Quietly load -i $file)) { Stop-With 'Docker cannot load the image.' 'Docker 无法载入镜像。' }
+}
+
+# A running Windows keeps the files of its registry locked. It writes a copy of them for an administrator; SAM and
+# SECURITY, which have the accounts and their passwords, are not among them.
+function Save-Hives([string]$To) {
+    if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { Stop-With 'This takes a Windows for x64.' '需要 x64 版的 Windows。' }
+    $v = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+    Say "This computer has Windows $($v.EditionID) $($v.DisplayVersion), build $($v.CurrentBuildNumber).$($v.UBR)." `
+        "本机系统：Windows $($v.EditionID) $($v.DisplayVersion)，版本 $($v.CurrentBuildNumber).$($v.UBR)。"
+    if ([int]$v.CurrentBuildNumber -lt 26100) {
+        Say 'Nothing older than Windows 11 24H2 has been tried. This one may not work.' '比 Windows 11 24H2 更早的版本没有测试过，不一定能用。'
+    }
+    Say 'Windows asks for permission now, to write a copy of its registry (SYSTEM, SOFTWARE, DEFAULT). It is deleted afterwards.' `
+        '接下来 Windows 会请求管理员权限，用来导出一份注册表副本（SYSTEM、SOFTWARE、DEFAULT）。用完即删。'
+    $quoted = $To.Replace("'", "''")
+    $save = (('HKLM\SYSTEM', 'SYSTEM'), ('HKLM\SOFTWARE', 'SOFTWARE'), ('HKU\.DEFAULT', 'DEFAULT') |
+        ForEach-Object { "reg.exe save '$($_[0])' '$quoted\$($_[1])' /y; if (`$LASTEXITCODE) { exit 1 }; " }) -join ''
+    $arguments = '-NoProfile', '-NonInteractive', '-EncodedCommand', [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($save))
+    $me = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+    $how = @{}
+    if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { $how.Verb = 'RunAs' }
+    try { $p = Start-Process powershell.exe -ArgumentList $arguments -Wait -PassThru -WindowStyle Hidden @how }
+    catch { Stop-With 'Without the permission this cannot go on.' '没有获得管理员权限，无法继续。' }
+    if ($p.ExitCode) { Stop-With 'Windows did not write the copy of its registry.' '导出注册表副本失败。' }
+}
+
+function Copy-Windows {
+    $hives = Join-Path ([IO.Path]::GetTempPath()) ('webnt-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory $hives | Out-Null
+    try {
+        Save-Hives $hives
+        Say 'Copying the files. This takes some minutes.' '正在复制系统文件，需要几分钟。'
+        $menu = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu'
+        $default = Join-Path (Split-Path $env:PUBLIC) 'Default'
+        $mounts = ($env:SystemRoot, '/host/Windows'), ($default, '/host/Users/Default'), ($hives, '/host/hives'),
+                  ($menu, '/host/ProgramData/Microsoft/Windows/Start Menu') |
+            ForEach-Object { '--mount'; "type=bind,source=$($_[0]),target=$($_[1]),readonly" }
+        & docker run --rm @limits --network none @mounts -v "${volume}:/data" $image local (Get-UICulture).Name
+    }
+    finally { Remove-Item -Recurse -Force $hives }
+}
+
+function Install-Windows {
+    $from = $Source
+    while (-not $from) {
+        Say 'Where should Windows come from?' '系统文件从哪里来？'
+        Say '  1  the files of this computer, nothing to download' '  1  提取本机的 Windows，不用下载'
+        Say '  2  a download from Microsoft, 6 GB' '  2  从微软下载，约 6 GB'
+        $from = switch (Read-Host '1/2') { '1' { 'local' } '2' { 'download' } }
+    }
+    Docker-Quietly rm -f $name | Out-Null  # not while it uses the old files
+    if ($from -eq 'local') { Copy-Windows }
+    elseif ($from -eq 'download') {
+        Say 'By downloading Windows you accept its license terms. You need a license for Windows 11.' '下载 Windows 即表示接受微软的许可条款，你需要有 Windows 11 许可证。'
+        & docker run --rm @limits -v "${volume}:/data" $image download (Get-UICulture).Name
+    }
+    else {
+        if (-not (Test-Path -PathType Leaf $from)) { Stop-With "There is no file $from." "找不到文件：$from" }
+        & docker run --rm @limits --network none -v "${volume}:/data" --mount "type=bind,source=$((Resolve-Path $from).Path),target=/image,readonly" $image image
+    }
+    if ($LASTEXITCODE) { Stop-With 'Windows could not be installed.' '安装 Windows 失败。' }
+}
+
+function Start-Desktop {
+    Docker-Quietly rm -f $name | Out-Null
+    & docker run -d --init --name $name @limits -p "127.0.0.1:${Port}:8080" -v "${volume}:/data" $image run | Out-Null
+    if ($LASTEXITCODE) { Stop-With "The desktop did not start. Is port $Port in use? Try: webnt start -Port 8090" "桌面没有启动。端口 $Port 可能被占用，可以试试：webnt start -Port 8090" }
+    $url = "http://127.0.0.1:$Port/"
+    for ($i = 0; ; ++$i) {
+        try { Invoke-WebRequest -UseBasicParsing $url | Out-Null; break }
+        catch { if ($i -ge 60) { & docker logs --tail 30 $name; Stop-With 'The desktop does not answer.' '桌面没有响应。' } }
+        Start-Sleep -Milliseconds 500
+    }
+    $password = & docker exec $name cat /data/password
+    Say "The desktop is at $url  password: $password" "桌面地址：$url  密码：$password"
+    Say 'The first start takes a minute longer. To end it: webnt stop' '第一次启动会多花一分钟左右。结束运行：webnt stop'
+    if (-not $NoBrowser) { Start-Process $url }
+}
+
+function Confirm-Loss {
+    $answer = Read-Host $(if ($zh) { '容器里的 Windows 和其中的所有文件会被删除（不影响本机）。输入 yes 继续' }
+                          else { 'The Windows in Docker and all files in it will be deleted; this computer keeps its own. Type yes to go on' })
+    if ($answer -ne 'yes') { exit 0 }
+}
+
+switch ($Command) {
+    'start' {
+        Test-Docker
+        Install-Image
+        if (-not (Docker-Quietly run --rm @limits --network none -v "${volume}:/data" $image installed)) { Install-Windows }
+        Start-Desktop
+    }
+    'reinstall' {
+        Test-Docker
+        Confirm-Loss
+        Install-Image
+        Install-Windows
+        Start-Desktop
+    }
+    'hives' { Save-Hives $Folder }
+    'stop' { Test-Docker; Docker-Quietly rm -f $name | Out-Null }
+    'uninstall' {
+        Test-Docker
+        Confirm-Loss
+        Docker-Quietly rm -f $name | Out-Null
+        Docker-Quietly volume rm $volume | Out-Null
+        Docker-Quietly image rm $image | Out-Null
+    }
+    default {
+        Say 'webnt [start|stop|reinstall|uninstall] [-Source local|download|FILE] [-Port 8080] [-NoBrowser]' 'webnt [start 启动|stop 停止|reinstall 重新安装|uninstall 删除] [-Source local|download|文件] [-Port 8080] [-NoBrowser]'
+    }
+}

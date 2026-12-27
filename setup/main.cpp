@@ -4,6 +4,7 @@
 //   pntsetup list IMAGE                                  the editions, one a line, separated by tabs
 //   pntsetup install IMAGE EDITION OUT [--edge]          makes the root in the directory OUT
 //   pntsetup verify IMAGE EDITION DIR                    compares files below DIR with those of the image
+//   pntsetup live HOST LANGUAGE OUT                      makes the root from the x64 Windows this computer runs (live.hpp)
 //
 // IMAGE may be "-": the file that is open as the standard input. While it works, install writes lines
 // "total N" and "done N" with numbers of bytes. What went wrong is the last line, after "error ".
@@ -25,6 +26,7 @@
 #include <thread>
 
 #include "image.hpp"
+#include "live.hpp"
 
 namespace setup {
 namespace {
@@ -106,6 +108,18 @@ struct Entry {
 
 constexpr int kArm64 = 12, kX64 = 9;  // PROCESSOR_ARCHITECTURE_*
 
+std::vector<std::string> parts_of(const std::string& lang, int architecture) {
+    const bool arm = architecture == kArm64;
+    std::vector<std::string> all;
+    for (std::string part : kParts) {
+        if (const size_t i = part.find("{lang}"); i != std::string::npos) part.replace(i, 6, lang);
+        if (const size_t i = part.find("{net}"); i != std::string::npos) part.replace(i, 5, arm ? "FrameworkArm64" : "Framework64");
+        if (const size_t i = part.find("{gac}"); i != std::string::npos) part.replace(i, 5, arm ? "GAC_Arm64" : "GAC_64");
+        all.push_back(part);
+    }
+    return all;
+}
+
 Entry choose(const Node& image, const std::string& lang, bool edge, int architecture) {
     const bool arm = architecture == kArm64;
     const std::string net = arm ? "FrameworkArm64" : "Framework64", side = arm ? "arm64_" : "amd64_";
@@ -121,10 +135,7 @@ Entry choose(const Node& image, const std::string& lang, bool edge, int architec
         if (std::any_of(std::begin(kTypes), std::end(kTypes), [&](const char* t) { return type == t; }))
             sys32.child(f->name).put(*f);
     }
-    for (std::string part : kParts) {
-        if (const size_t i = part.find("{lang}"); i != std::string::npos) part.replace(i, 6, lang);
-        if (const size_t i = part.find("{net}"); i != std::string::npos) part.replace(i, 5, net);
-        if (const size_t i = part.find("{gac}"); i != std::string::npos) part.replace(i, 5, arm ? "GAC_Arm64" : "GAC_64");
+    for (const std::string& part : parts_of(lang, architecture)) {
         if (const Node* n = at(image, part)) root.path(part).put(*n);
     }
     const char* const kEdge = "Program Files (x86)/Microsoft/Edge";
@@ -307,6 +318,109 @@ void install(const Wim& wim, const char* index, const std::string& out, bool edg
         if (f->left) fail("The image is damaged: %s is not whole.", f->node->name.c_str());
 }
 
+// Makes the root from the Windows of this computer. What cannot be read is told and left out, unless nothing works without it.
+void install_live(const std::string& host, std::string lang, const std::string& out) {
+    const std::string system = host + "/Windows/System32/";
+    const int architecture = architecture_of(system + "ntdll.dll");
+    if (architecture == kArm64) fail("This computer's Windows is for ARM64. An x64 one is needed.");
+    if (architecture != kX64) fail("There is no Windows for x64 in %s.", host.c_str());
+    auto spoken = [&](const std::string& l) { return access((system + l + "/user32.dll.mui").c_str(), R_OK) == 0; };
+    if (!spoken(lang)) {
+        std::printf("skipped the language %s: Windows does not have it\n", lang.c_str());
+        lang = "en-US";
+    }
+    std::vector<std::string> parts = parts_of(lang, architecture);
+    // The registry comes from "hives". The accounts and their passwords (SAM, SECURITY) stay where they are: lsass makes new ones.
+    std::erase_if(parts, [](auto& p) { return p.find("/config/") != std::string::npos; });
+    for (const char* p : {"Users/Default/NTUSER.DAT", "Users/Default/AppData/Roaming/Microsoft"}) parts.push_back(p);
+    Live live;
+    read_live(host, parts, live);
+    Entry root = choose(live.tree, lang, false, architecture);
+    std::vector<std::unique_ptr<Node>> hives;
+    for (const char* name : {"SYSTEM", "SOFTWARE", "DEFAULT"}) {
+        const std::string path = host + "/hives/" + name;
+        if (access(path.c_str(), R_OK) != 0) fail("The registry is missing: %s cannot be read.", path.c_str());
+        hives.push_back(std::make_unique<Node>());
+        hives.back()->name = name;
+        live.from[hives.back().get()] = path;
+        root.path(std::string("Windows/System32/config/") + name).file = hives.back().get();
+    }
+
+    struct Copy {
+        std::string from, to;
+        u64 size;
+    };
+    std::vector<Copy> files;
+    std::function<void(const Entry&, const std::string&)> lay = [&](const Entry& e, const std::string& path) {
+        if (e.file) {
+            const std::string& from = live.from.at(e.file);
+            struct stat st{};
+            files.push_back({from, path, stat(from.c_str(), &st) == 0 ? static_cast<u64>(st.st_size) : 0});
+            return;
+        }
+        if (mkdir(path.c_str(), 0755) != 0 && errno != EEXIST) fail("%s cannot be made: %s.", path.c_str(), std::strerror(errno));
+        for (auto& [_, c] : e.below) lay(c, path + "/" + c.name);
+    };
+    lay(root, out);
+    u64 total = 0;
+    for (auto& f : files) total += f.size;
+    struct statvfs fs{};
+    if (statvfs(out.c_str(), &fs) == 0) {
+        const u64 room = u64(fs.f_bavail) * fs.f_frsize, need = total + files.size() * 2048 + (300u << 20);
+        if (room < need) fail("There is not enough space: %llu MB are needed, %llu MB are free.",
+                              static_cast<unsigned long long>(need >> 20), static_cast<unsigned long long>(room >> 20));
+    }
+    std::printf("total %llu\n", static_cast<unsigned long long>(total));
+    std::fflush(stdout);
+
+    // Several at once: each file takes a while to open when it comes from Windows.
+    std::atomic<size_t> next{0};
+    std::mutex mu;  // for what follows
+    u64 done = 0;
+    std::string failed;
+    auto last = std::chrono::steady_clock::now();
+    std::vector<std::thread> workers;
+    for (int i = 0; i < 8; ++i)
+        workers.emplace_back([&] {
+            for (size_t k; (k = next++) < files.size();) {
+                std::string why, bad;
+                try {
+                    why = copy_file(files[k].from, files[k].to);
+                } catch (const Error& e) {
+                    bad = e.text;
+                }
+                std::lock_guard lk(mu);
+                if (!bad.empty()) {
+                    failed = bad;
+                    next = files.size();
+                }
+                if (!why.empty()) live.skipped.push_back(files[k].from + ": " + why);
+                done += files[k].size;
+                const auto now = std::chrono::steady_clock::now();
+                if (done == total || now - last > std::chrono::milliseconds(200)) {
+                    last = now;
+                    std::printf("done %llu\n", static_cast<unsigned long long>(done));
+                    std::fflush(stdout);
+                }
+            }
+        });
+    for (auto& w : workers) w.join();
+    if (!failed.empty()) fail("%s", failed.c_str());
+    for (auto& s : live.skipped) std::printf("skipped %s\n", s.c_str());
+    for (const char* need : {"ntdll.dll", "kernel32.dll", "KernelBase.dll", "user32.dll", "win32u.dll", "gdi32full.dll", "apisetschema.dll",
+                             "locale.nls", "lsass.exe", "services.exe", "svchost.exe", "cmd.exe", "config/SYSTEM", "config/SOFTWARE"}) {
+        const Entry* e = &root;
+        std::string path = out;
+        for (const char* d : {"windows", "system32"}) e = &e->below.at(d), path += "/" + e->name;
+        const std::string n = lower(need);
+        const size_t slash = n.find('/');
+        if (slash != std::string::npos) e = &e->below.at("config"), path += "/" + e->name;
+        const auto f = e->below.find(slash == std::string::npos ? n : n.substr(slash + 1));
+        if (f == e->below.end() || access((path + "/" + f->second.name).c_str(), R_OK) != 0)
+            fail("%s of this computer's Windows cannot be read, and nothing works without it.", need);
+    }
+}
+
 // Compares by SHA-1 every file below `dir` that the image has too.
 void verify(const Wim& wim, const char* index, const std::string& dir) {
     const std::unique_ptr<Node> image = wim.tree(edition(wim, index).index);
@@ -342,9 +456,14 @@ void verify(const Wim& wim, const char* index, const std::string& dir) {
 
 int run(int argc, char** argv) {
     const std::string what = argc > 1 ? argv[1] : "";
+    if (what == "live" && argc == 5) {
+        install_live(argv[2], argv[3], argv[4]);
+        std::printf("ok\n");
+        return 0;
+    }
     if (!((what == "list" && argc == 3) || ((what == "install" || what == "verify") && argc >= 5))) {
         std::fprintf(stderr, "usage: pntsetup list IMAGE\n       pntsetup install IMAGE EDITION OUT [--edge]\n"
-                             "       pntsetup verify IMAGE EDITION DIR\n");
+                             "       pntsetup verify IMAGE EDITION DIR\n       pntsetup live HOST LANGUAGE OUT\n");
         return 2;
     }
     rlimit files{};

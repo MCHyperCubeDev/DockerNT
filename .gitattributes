@@ -1,0 +1,2 @@
+docker/webnt.cmd -text
+*.sh text eol=lf
