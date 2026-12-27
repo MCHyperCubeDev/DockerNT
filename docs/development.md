@@ -157,6 +157,9 @@ Environment variables for debugging:
 | `POCKETNT_SHARED_IMAGES=0` | every process reads DLLs into memory of its own |
 | `POCKETNT_SOUND=file.wav` | what programs play goes into this file, not to the speaker |
 | `POCKETNT_GPU_LOG=1` | `pntgpu` logs every command it is given |
+| `WEBNT_GPU=0` | for `run_desktop_x64.sh`: programs never draw with the browser's GPU |
+| `WEBNT_GPU_PACK=1` | for `gateway.py`: packs what goes to the browser's GPU, which it does by itself unless the page's address is this computer's; 0: never |
+| `WEBNT_GPU_TRAFFIC=1` | `pntgpu` (x64) logs every second how much it sent, and what |
 | `POCKETNT_GPU_OLD=1` | `pntgpu` does without what Vulkan 1.1 lacks |
 | `POCKETNT_GPU_MEMORY=imported` | this way of sharing memory with the GPU and no other: `exported`, `plain`, `dmabuf` or `imported` |
 | `POCKETNT_GPU_LACKS=null,d24` | the GPU is one without these: `null` descriptors, instance `divisor`, `demote`, 24 bits of depth (`d24`), the block formats 1 to 3 (`bc`), 4 and 5 (`rgtc`), 6 and 7 (`bptc`) |

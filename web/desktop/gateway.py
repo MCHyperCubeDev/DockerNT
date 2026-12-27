@@ -13,7 +13,11 @@ the browser, binary: what changed, always whole: x, y, width, height, the rows i
 little-endian numbers, the length of each strip as 32-bit ones, then the strips, their pixels (BGRX) deflated. Or four zeros,
 then sound: 48000 frames a second, left and right as 16-bit little-endian numbers. From the browser: "s 1" when it can play
 sound and "s 0" when not, "a" for each picture it has
-drawn, "z <width> <height>" for the size it wants, and input lines (kernel/src/win32k/input.cpp).
+drawn, "z <width> <height>" for the size it wants, "g" when it can draw with WebGPU, and input lines (kernel/src/win32k/input.cpp).
+
+Programs that use Direct3D are drawn by the browser's GPU, while it has one. pntgpu (driver/webgpu), a process for each such
+program, connects to the abstract socket "NAME.gpu"; the browser is told "g <number>" and opens the WebSocket /gpu/<number>
+for it, whose bytes go to pntgpu and back as they are. Without that socket programs draw with the processor.
 """
 import argparse
 import asyncio
@@ -48,6 +52,7 @@ PUBLIC = {'/text.js': ('text.js', SCRIPT)} | {
 STAY = 30 * 24 * 3600     # seconds until the password is asked for again
 MOST = 1 << 20          # bytes in one message from the browser: the clipboard's text is the longest
 STRIPS = max(1, min(4, os.cpu_count() or 1))  # of a large picture, packed at the same time
+PIECE = 1 << 18         # bytes that go on at a time between pntgpu and the browser
 # What a browser may say to the session. Starting programs (r) is not among it: that is what the desktop is for.
 ALLOWED = re.compile(r'(?:k \d{1,3} [01]|c \d{1,7}|m -?\d{1,5} -?\d{1,5} [0-7]|[wh] -?\d{1,5}|z \d{1,4} \d{1,4}|f|[tp] [^\r\n\0]*)')
 
@@ -272,13 +277,80 @@ class WebSocket:
                     return whole.decode('utf-8', 'replace')
 
 
+class Gpus:
+    """What the programs of a session draw with: the browser that looks at it."""
+
+    def __init__(self, tell):
+        self.tell = tell       # a line to the browser
+        self.count = 0
+        self.waiting = {}      # by number: the program's reader and writer, until the browser has come for them
+        self.open = set()      # everybody's writers
+        self.server = None
+        self.packs = set()     # the numbers of those that can pack what they send (RFC 7692)
+
+    async def start(self, name):
+        with contextlib.suppress(OSError):
+            self.server = await asyncio.start_unix_server(self.program, '\0' + name + '.gpu', limit=PIECE)
+
+    async def program(self, reader, writer):
+        uid = struct.unpack('3i', writer.get_extra_info('socket').getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1]
+        self.open.add(writer)
+        taken = asyncio.get_running_loop().create_future()
+        number = None
+        try:
+            # The kernel connects too, and leaves at once: it only looks whether anybody is here.
+            if uid != os.getuid() or (hello := await asyncio.wait_for(reader.readline(), 5)) not in (b'gpu\n', b'gpu deflate\n'):
+                return
+            number = self.count = self.count + 1
+            self.waiting[number] = reader, writer, taken
+            if b'deflate' in hello:
+                self.packs.add(number)
+            await self.tell(f'g {number}')
+            await asyncio.wait_for(asyncio.shield(taken), 15)
+            await writer.wait_closed()
+        except (OSError, asyncio.TimeoutError):
+            pass
+        finally:
+            self.waiting.pop(number, None)
+            self.packs.discard(number)
+            self.open.discard(writer)
+            writer.close()
+
+    async def browser(self, number, reader, writer):
+        there, back, taken = self.waiting.pop(number)
+        taken.set_result(True)
+        self.open.add(writer)
+
+        async def pump(a, b):
+            while data := await a.read(PIECE):
+                b.write(data)
+                await b.drain()
+        tasks = [asyncio.ensure_future(pump(reader, back)), asyncio.ensure_future(pump(there, writer))]
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for t in tasks:
+                t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            self.open.discard(writer)
+            back.close()
+
+    def stop(self):
+        if self.server:
+            self.server.close()
+        for writer in self.open:
+            writer.transport.abort()
+
+
 class Gateway:
-    PAGES = {'/': ('index.html', 'text/html; charset=utf-8'), '/desktop.js': ('desktop.js', SCRIPT), '/sound.js': ('sound.js', SCRIPT)}
+    PAGES = {'/': ('index.html', 'text/html; charset=utf-8'), '/desktop.js': ('desktop.js', SCRIPT), '/gpu.js': ('gpu.js', SCRIPT),
+             '/sound.js': ('sound.js', SCRIPT)}
 
     def __init__(self, name, password, secure, cookie=None):
         self.name, self.password, self.secure = name, password, secure
         self.cookie = cookie or secrets.token_urlsafe(32)
         self.viewer = None     # the task that serves who looks at the moment
+        self.gpus = None       # and what can be drawn with there
         self.wrong = 0.0       # until when no password is tried
 
     async def answer(self, writer, status, body=b'', kind='text/plain; charset=utf-8', more=()):
@@ -336,6 +408,8 @@ class Gateway:
             return await self.answer(writer, 200, json.dumps(self.told()).encode(), 'application/json')
         if path == '/session' and self.name:
             return await self.session(reader, writer, headers)
+        if path.startswith('/gpu/'):
+            return await self.gpu(reader, writer, headers, path[5:])
         if path not in self.PAGES:
             return await self.answer(writer, 404)
         name, kind = self.PAGES[path]
@@ -360,19 +434,39 @@ class Gateway:
         cookie = f'Set-Cookie: webnt={self.pass_until(int(time.time()) + STAY)}; Path=/; HttpOnly; SameSite=Strict; Max-Age={STAY}' + ('; Secure' if secure else '')
         await self.answer(writer, 303, more=['Location: /', cookie])
 
-    async def session(self, reader, writer, headers):
+    async def upgrade(self, writer, headers, pack=False):
+        """Makes a WebSocket of the connection; false when it is not to be one."""
         key = headers.get('sec-websocket-key')
         origin = urllib.parse.urlsplit(headers.get('origin', '')).netloc
         if headers.get('upgrade', '').lower() != 'websocket' or not key:
-            return await self.answer(writer, 400)
+            await self.answer(writer, 400)
+            return False
         # Not for another site's page, with the user's cookie. A proxy may ask for another host than the browser did, and says so
         # in a header that no page can set for a WebSocket. For one that does not say so there is WEBNT_ADDRESS.
         if origin not in (headers.get('host'), headers.get('x-forwarded-host'), os.environ.get('WEBNT_ADDRESS') or None):
             print(f'failed: a page of {origin!r} asked for the desktop of {headers.get("host")!r}. If that is the address of this page, '
                   'set WEBNT_ADDRESS to it.', file=sys.stderr, flush=True)
-            return await self.answer(writer, 403)
+            await self.answer(writer, 403)
+            return False
         accept = base64.b64encode(hashlib.sha1((key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()
-        writer.write(f'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n'.encode())
+        head = ['HTTP/1.1 101 Switching Protocols', 'Upgrade: websocket', 'Connection: Upgrade', f'Sec-WebSocket-Accept: {accept}']
+        if pack:
+            head.append('Sec-WebSocket-Extensions: permessage-deflate; client_no_context_takeover')
+        writer.write('\r\n'.join([*head, '', '']).encode())
+        return True
+
+    async def gpu(self, reader, writer, headers, number):
+        if not self.gpus or not number.isdigit() or int(number) not in self.gpus.waiting:
+            return await self.answer(writer, 404)
+        # Packing takes time, which only a real network makes up for.
+        near = urllib.parse.urlsplit('//' + headers.get('host', '')).hostname in ('127.0.0.1', 'localhost', '::1')
+        pack = os.environ.get('WEBNT_GPU_PACK', '0' if near else '1') != '0' and int(number) in self.gpus.packs
+        if await self.upgrade(writer, headers, pack and 'permessage-deflate' in headers.get('sec-websocket-extensions', '')):
+            await self.gpus.browser(int(number), reader, writer)
+
+    async def session(self, reader, writer, headers):
+        if not await self.upgrade(writer, headers):
+            return
         web = WebSocket(reader, writer)
         if self.viewer:  # the desktop has one size: who comes last has it
             self.viewer.cancel()
@@ -393,13 +487,16 @@ class Gateway:
         # How large Windows draws, in percent: the page shows as many of its pixels in one of the browser's.
         dpi = os.environ.get('POCKETNT_DPI', '')
         await web.send(f's {int(dpi) * 100 // 96 if dpi.isdigit() else 100}')
+        gpus = Gpus(web.send)
         dirty = None            # what changed and has not been sent
+        layout = None           # where the browser's own pictures go: with the holes for them, or right before them
+        packing = False
         way = Line()
         listens = False
         wake = asyncio.Event()
 
         async def from_session():
-            nonlocal dirty
+            nonlocal dirty, layout
             while (lines := await session.lines()) is not None:
                 for line in lines:
                     if line.startswith('f '):
@@ -409,7 +506,12 @@ class Gateway:
                         x, y, w, h = map(int, line.split()[1:5])
                         l, t, r, b = dirty or (x, y, x + w, y + h)
                         dirty = (min(l, x), min(t, y), max(r, x + w), max(b, y + h))
-                    elif line[:2] in ('q ', 'p ', 'w ', 'n ', 'x '):
+                    elif line.startswith('b '):
+                        if line.startswith('b 1') or dirty or packing or layout:
+                            layout = line
+                        else:
+                            await web.send(line)
+                    elif line[:2] in ('k ', 'q ', 'p ', 'w ', 'n ', 'x '):
                         await web.send(line)
                 wake.set()
 
@@ -419,6 +521,9 @@ class Gateway:
                 if text == 'a':
                     way.drawn()
                     wake.set()
+                elif text == 'g' and not gpus.server and os.environ.get('WEBNT_GPU') != '0':
+                    self.gpus = gpus
+                    await gpus.start(self.name)
                 elif text in ('s 0', 's 1'):
                     listens = text == 's 1'
                     if listens and not session.sound:
@@ -427,7 +532,7 @@ class Gateway:
                     await session.send(text)
 
         async def pictures():
-            nonlocal dirty
+            nonlocal dirty, layout, packing
             while True:
                 await wake.wait()
                 wake.clear()
@@ -435,15 +540,27 @@ class Gateway:
                     continue
                 l, t, r, b = dirty
                 l, t, r, b = max(l, 0), max(t, 0), min(r, session.width), min(b, session.height)
-                dirty = None
+                dirty, mine, layout = None, layout, None
                 if l < r and t < b:
                     size = session.width, session.height
+                    packing = True
                     data = await session.picture(l, t, r - l, b - t)
+                    packing = False
                     if data and size == (session.width, session.height):
+                        if mine:
+                            await web.send(mine)
                         way.send(len(data))
                         await web.send(data)
                     else:  # it has another size now, and all of it is to be drawn
                         dirty = (0, 0, session.width, session.height)
+                        layout = layout or mine
+                        wake.set()
+                        continue
+                else:
+                    layout = layout or mine
+                if layout and not dirty:
+                    line, layout = layout, None
+                    await web.send(line)
 
         async def sounds():
             at = None           # the first frame that has not been sent
@@ -475,6 +592,7 @@ class Gateway:
             for t in tasks:
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            gpus.stop()
             session.close()
 
 

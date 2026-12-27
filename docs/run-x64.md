@@ -26,6 +26,12 @@ They show the address and the password of the page. `stop`, `reinstall` and `uni
 `--source`, `--port` and `--language` (`-Source`, `-Port`) the options. On a server the port is not open to others: reach it with
 `ssh -L 8080:127.0.0.1:8080 SERVER`.
 
+## The graphics card
+
+Programs that use Direct3D 11, such as Edge and Chrome, draw with the graphics card of the computer whose browser shows the desktop,
+if that browser has WebGPU. Otherwise the processor draws, as it does with `?gpu=0` at the end of the page's address. Programs decide
+that when they start: close them and open them again after changing it.
+
 ## How the page gets the files of this computer
 
 A browser cannot give a page `C:\Windows`, and a container gets no more folders once it runs. So the first time the starting

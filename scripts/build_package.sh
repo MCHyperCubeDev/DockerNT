@@ -19,6 +19,7 @@ cp launch/Dockerfile "$out/context/"
 strip -o "$app/pocketnt" build/linux-x64/pocketnt
 strip -o "$app/pntsound" build/linux-x64/pntsound
 strip -o "$app/pntsetup" build/linux-x64/pntsetup
+strip -o "$app/pntgpu" build/linux-x64/pntgpu
 cp build/guest/x64/pntshell.exe launch/entry.sh launch/fetch.py LICENSE scripts/win11_x64_image*.json "$app/"
 cp build/guest/pntaudio64.dll "$app/pntaudio.dll"
 cp build/guest/pntd3d64.dll "$app/pntd3d.dll"

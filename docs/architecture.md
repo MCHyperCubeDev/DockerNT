@@ -271,6 +271,16 @@ program → d3d11.dll → pntd3d.dll ──ring and arenas──► pntgpu → V
   5) and are translated to SPIR-V once (`dxbc.cpp`). This translates a graphics language for
   the GPU, not processor instructions.
 
+On x64 the GPU is that of the computer whose browser shows the desktop, and `pntgpu` is another program (`driver/webgpu`):
+
+```text
+program → d3d11.dll → pntd3d.dll ──ring and arenas──► pntgpu ──socket──► gateway.py ──WebSocket──► gpu.js, a worker → WebGPU
+```
+
+It turns the driver's commands into lists of WebGPU's, and DXBC into WGSL (`wgsl.cpp`); the worker only carries them out. Of the
+shared memory it sends what changed. The gateway has the socket only while there is a browser with a real GPU; without it there is
+no GPU adapter, and programs get WARP. When the browser goes, programs lose their device, as after a GPU reset, and make a new one.
+
 **Direct3D 12** runs on WARP with display driver model 2: programs submit command lists to queues, wait
 for fences in shared memory, and use the GPU's addresses, which for WARP are those of the process
 (`dxgk_work.cpp`). The kernel keeps the order of submissions, waits and signals; WARP's threads draw.
@@ -296,8 +306,16 @@ into an overlay of its window (`dcomp.cpp`). This happens on a thread of its own
   only what has changed goes to the screen. A visual can also belong to another process than the
 window, as in Chromium, whose GPU process draws for the browser's windows.
 
+What the browser's GPU has drawn stays in the browser. `pntgpu` puts a mark (`KeptPicture`) where the pixels of a present would be.
+For the kernel such a frame has no pixels: the window, or the part of the overlay where the visual is, becomes a hole in the
+desktop's picture, whose fourth byte says how much is seen of what is behind. The host tells the page which picture went to which
+surface (`k` lines) and where the surfaces are (`b` lines); the page has canvases there, behind the desktop's (`desktop.js`).
+
 Known limits:
 
+- With WebGPU there are no geometry shaders, tessellation, stream output, wireframe or LOD bias, and 4 samples at most. What a
+  program draws with them is left out. A picture of the screen that a program or the kernel takes is black where the holes are, and
+  what is half transparent has nothing of the desktop behind it.
 - There is no Direct3D 12 on the GPU, and none of 9: both draw on the processor.
 - The GPU driver does not share textures between processes, has no pipeline statistics, counts
   stream output for stream 0 only, does not copy the stencil half of a depth buffer, and cannot
