@@ -34,7 +34,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SCRIPT = 'text/javascript; charset=utf-8'
-PUBLIC = {'/text.js': ('text.js', SCRIPT)}  # for the page that asks for the password too
+# For the page that asks for the password too. ui/ is what scripts/build_pages.sh makes of web/ui.
+PUBLIC = {'/text.js': ('text.js', SCRIPT)} | {
+    f'/ui/{f.name}': (f'ui/{f.name}', SCRIPT if f.suffix == '.js' else 'text/css; charset=utf-8')
+    for f in (HERE / 'ui').glob('*') if f.suffix in ('.js', '.css')}
 MOST = 1 << 20          # bytes in one message from the browser: the clipboard's text is the longest
 UNSEEN = 2              # pictures on the way that the browser has not drawn yet
 # What a browser may say to the session. Starting programs (r) is not among it: that is what the desktop is for.
@@ -164,7 +167,7 @@ class Gateway:
         head = [f'HTTP/1.1 {status} {http.HTTPStatus(status).phrase}', f'Content-Type: {kind}', f'Content-Length: {len(body)}',
                 'Connection: close', 'Cache-Control: no-store', 'X-Content-Type-Options: nosniff', 'X-Frame-Options: DENY',
                 'Referrer-Policy: no-referrer',
-                "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; "
+                "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src data:; img-src data:; connect-src 'self'; "
                 "form-action 'self'; base-uri 'none'; frame-ancestors 'none'", *more]
         writer.write('\r\n'.join(head).encode() + b'\r\n\r\n' + body)
         await writer.drain()

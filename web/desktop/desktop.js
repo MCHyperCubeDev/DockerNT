@@ -75,25 +75,6 @@ addEventListener('resize', () => {
   resizing = setTimeout(size, 150);
 });
 
-// ---- full screen ----
-
-const full = document.getElementById('full');
-if (!document.fullscreenEnabled) full.parentElement.remove();
-full.addEventListener('click', async () => {
-  if (document.fullscreenElement) await document.exitFullscreen();
-  else {
-    await document.documentElement.requestFullscreen({navigationUI: 'hide'});
-    // The Windows key, Alt+Tab and Escape go to the desktop too, where the browser can do that. Escape held leaves.
-    navigator.keyboard?.lock?.().catch(() => {});
-  }
-  keys.focus({preventScroll: true});
-});
-function named() {
-  full.textContent = document.fullscreenElement ? text('Leave full screen', '退出全屏') : text('Full screen', '全屏');
-}
-document.addEventListener('fullscreenchange', named);
-named();
-
 // ---- the mouse ----
 
 // The browser's bits are left, right, middle, as the session's are.

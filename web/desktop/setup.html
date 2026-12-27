@@ -3,88 +3,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width">
 <title>WebNT</title>
-<style>
-  :root { color-scheme: dark }
-  * { box-sizing: border-box }
-  body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 32px 20px; background: #202020; color: #f2f2f2;
-         font: 16px/1.5 system-ui, "Microsoft YaHei UI", sans-serif }
-  main { width: min(640px, 100%) }
-  h1 { margin: 0; font-size: 28px; font-weight: 600; line-height: 1.25 }
-  p { margin: 0 }
-  .soft { color: #b8b8b8 }
-  #error { margin-top: 20px; padding: 12px 16px; border-left: 3px solid #ff99a4; background: #35282a }
-  #error small { display: block; color: #d0b4b7; overflow-wrap: anywhere }
-  fieldset { margin: 28px 0 0; padding: 0; border: 0; display: grid; gap: 8px }
-  legend { position: absolute; clip-path: inset(50%) }
-  label.source { display: grid; grid-template-columns: 20px 1fr auto; gap: 2px 14px; align-items: center; padding: 16px 18px;
-                 border: 1px solid #434343; border-radius: 8px; background: #2b2b2b; cursor: pointer }
-  label.source:hover { background: #313131 }
-  label.source:has(:checked) { border-color: #4cc2ff; background: #26343d }
-  label.source:focus-within { outline: 2px solid #4cc2ff; outline-offset: 2px }
-  .source input { margin: 0; accent-color: #4cc2ff; width: 18px; height: 18px; outline: none }
-  .source strong { font-weight: 600 }
-  .source .size { color: #b8b8b8; font-variant-numeric: tabular-nums }
-  .source .about { grid-column: 2 / -1; color: #b8b8b8; font-size: 14px }
-  #more { min-height: 64px; margin-top: 16px }
-  select, input[type=file] { font: inherit; color: inherit }
-  select { padding: 7px 10px; border: 1px solid #666; border-radius: 4px; background: #2b2b2b }
-  footer { display: flex; gap: 24px; align-items: center; justify-content: space-between; margin-top: 12px; font-size: 14px }
-  button { flex: none; font: inherit; font-size: 16px; padding: 9px 28px; border: 0; border-radius: 4px; background: #4cc2ff; color: #00202f; cursor: pointer }
-  button:hover { background: #6bcdff }
-  button:disabled { background: #434343; color: #a0a0a0; cursor: default }
-  button:focus-visible, select:focus-visible { outline: 2px solid #fff; outline-offset: 2px }
-  ol { list-style: none; margin: 32px 0 0; padding: 0; display: grid; gap: 14px }
-  li { display: grid; grid-template-columns: 24px 1fr auto; gap: 8px 12px; color: #a0a0a0 }
-  li::before { content: "○"; text-align: center }
-  li.now { color: #f2f2f2 }
-  li.now::before { content: "●"; color: #4cc2ff }
-  li.done { color: #d0d0d0 }
-  li.done::before { content: "✓"; color: #6ccb5f }
-  li span { font-variant-numeric: tabular-nums }
-  progress { grid-column: 2 / -1; width: 100%; height: 6px; accent-color: #4cc2ff }
-  [hidden] { display: none !important }
-</style>
-<main>
-  <form id="choose" hidden>
-    <h1 data-zh="Windows 系统文件从哪里来？">Where should Windows come from?</h1>
-    <p class="soft" data-zh="只需要选一次。WebNT 自己不带微软的文件。">You choose this once. WebNT itself has none of Microsoft's files.</p>
-    <div id="error" role="alert" hidden><span></span><small></small></div>
-    <fieldset>
-      <legend data-zh="来源">Source</legend>
-      <label class="source" id="local" hidden>
-        <input type="radio" name="source" value="local">
-        <strong data-zh="提取本机的 Windows">Take this computer's Windows</strong>
-        <span class="size" data-zh="不用下载">No download</span>
-        <span class="about" data-zh="只读取系统文件，不改动本机。Windows 会请求一次管理员权限，用来导出注册表副本。">Its system files are only read. Windows asks once for an administrator's permission, to write a copy of its registry.</span>
-      </label>
-      <label class="source">
-        <input type="radio" name="source" value="download">
-        <strong data-zh="从微软下载">Download from Microsoft</strong>
-        <span class="size" id="size"></span>
-        <span class="about" data-zh="Windows 11 专业版 26H2，微软官方文件，下载后校验。中断后可以接着下载。">Windows 11 Pro 26H2, Microsoft's own file, checked when it is here. A download that broke off goes on where it stopped.</span>
-      </label>
-      <label class="source">
-        <input type="radio" name="source" value="image">
-        <strong data-zh="选择 ISO 或 ESD 文件">Choose an ISO or ESD file</strong>
-        <span class="size"></span>
-        <span class="about" data-zh="你已经下载好的 Windows 11 x64 安装镜像，需要包含专业版。">An installation image of Windows 11 for x64 you already have, with the Pro edition in it.</span>
-      </label>
-    </fieldset>
-    <div id="more">
-      <label id="language" hidden><span data-zh="语言">Language</span> <select name="language"></select></label>
-      <input type="file" name="file" accept=".iso,.esd,.wim" aria-label="ISO / ESD" hidden>
-    </div>
-    <footer>
-      <p class="soft" data-zh="需要有 Windows 11 许可证。继续即表示接受微软的许可条款。">You need a license for Windows 11. By going on you accept Microsoft's license terms.</p>
-      <button data-zh="开始安装">Install</button>
-    </footer>
-  </form>
-  <section id="work" hidden>
-    <h1 id="doing"></h1>
-    <p class="soft" id="note"></p>
-    <ol id="steps"></ol>
-  </section>
-</main>
+<link rel="stylesheet" href="/ui/style.css">
+<style>html { background: #202020 }</style>
+<!-- Made in web/ui. -->
+<div id="app"></div>
 <script src="/text.js"></script>
-<script src="/setup.js"></script>
+<script type="module" src="/ui/setup.js"></script>
 </html>

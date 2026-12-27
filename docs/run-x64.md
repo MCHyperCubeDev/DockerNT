@@ -53,3 +53,7 @@ port is published on 127.0.0.1 only.
 ## Build
 
 `scripts/build_package.sh` on Ubuntu 24.04 makes `build/package/webnt-x64.zip`. `.github/workflows/webnt-package.yml` runs both ways.
+
+The pages (password, setup, the full-screen button) are in `web/ui`, made with Vue and
+[WinUIonWeb](https://github.com/Furry-Xiyi/WinUIonWeb) (MIT). `scripts/build_pages.sh` builds them into `web/desktop/ui`, with the
+licenses in `LICENSES.txt`; nothing is loaded from elsewhere when they run.

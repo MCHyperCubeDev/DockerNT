@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the container image webnt, and build/package/webnt-x64.zip: the image, the same programs to run without Docker (app/),
 # and the scripts that start them on Linux and Windows.
-# Needs what build_kernel_x64.sh and build_shell.sh need, docker and zip.
+# Needs what build_kernel_x64.sh, build_shell.sh and build_pages.sh need, docker and zip.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ $(getconf GNU_LIBC_VERSION) == 'glibc 2.39' ]] || { echo "build this on Ubuntu 24.04, which the image is made of" >&2; exit 1; }
@@ -9,6 +9,7 @@ if [[ ${1:-} != --packed-only ]]; then
     ./scripts/build_kernel_x64.sh
     ./scripts/build_shell.sh x86_64
     ./scripts/build_driver.sh
+    ./scripts/build_pages.sh
 fi
 out=build/package
 rm -rf "$out"

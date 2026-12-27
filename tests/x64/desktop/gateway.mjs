@@ -33,11 +33,11 @@ try {
   const page = await context.newPage();
   page.on('pageerror', e => { throw e; });
   await page.goto(url);
-  await page.fill('#password', 'wrong');
-  await page.click('button');
-  await page.waitForSelector('#wrong:target');
-  await page.fill('#password', 'right & proper');
-  await page.click('button');
+  await page.fill('input[type=password]', 'wrong');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('text=not the password');
+  await page.fill('input[type=password]', 'right & proper');
+  await page.keyboard.press('Enter');
   const pixel = (x, y) => page.evaluate(([x, y]) => [...document.getElementById('screen').getContext('2d').getImageData(x, y, 1, 1).data], [x, y]);
   await until('the picture, with its colours', async () => String(await pixel(300, 200).catch(() => '')) === '32,64,96,255');
   await until('the size of the page', () => told.includes('z 640 480\n'));

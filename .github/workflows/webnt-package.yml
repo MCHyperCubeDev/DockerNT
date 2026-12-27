@@ -10,6 +10,8 @@ on:
       - 'setup/**'
       - 'shell/**'
       - 'web/desktop/**'
+      - 'web/ui/**'
+      - 'scripts/build_pages.sh'
       - 'scripts/*_package.sh'
       - 'scripts/run_desktop_x64.sh'
       - 'scripts/win11_x64_image*.json'
@@ -41,7 +43,7 @@ jobs:
             ~/.cache/ccache
           key: webnt-compilers-${{ github.sha }}
           restore-keys: webnt-compilers-
-      - run: shellcheck launch/*.sh scripts/*_package.sh
+      - run: shellcheck launch/*.sh scripts/*_package.sh scripts/build_pages.sh
       - name: Build
         env:
           CMAKE_C_COMPILER_LAUNCHER: ccache

@@ -25,7 +25,7 @@ LARGEST = 20 << 30  # bytes of an image that is sent here
 
 
 class Setup(Gateway):
-    PAGES = {'/': ('setup.html', 'text/html; charset=utf-8'), '/setup.js': ('setup.js', 'text/javascript; charset=utf-8')}
+    PAGES = {'/': ('setup.html', 'text/html; charset=utf-8')}
 
     def __init__(self, password, secure, cookie, data, entry, host_folder):
         super().__init__('', password, secure, cookie)

@@ -38,6 +38,8 @@ let gateway, session;
 try {
   const page = await (await browser.newContext({viewport: {width: 1280, height: 800}, locale: 'zh-CN', deviceScaleFactor: pictures ? 2 : 1})).newPage();
   page.on('pageerror', e => { throw e; });
+  page.on('console', m => { if (m.type() === 'error' || m.type() === 'warning') console.log(`[page] ${m.text()}`); });
+  page.setDefaultTimeout(10000);
   const picture = async name => { if (pictures) await page.screenshot({path: path.join(pictures, `${name}.png`)}); };
   for (let i = 0; i < 50 && !await fetch(url).then(r => r.ok, () => false); ++i) await new Promise(r => setTimeout(r, 100));
   assert.equal((await fetch(url + 'state')).status, 401);
@@ -45,16 +47,24 @@ try {
   console.log('ok      nothing without the password');
   await page.goto(url);
   await picture('login');
-  await page.fill('#password', 'a password');
-  await page.click('button');
-  await page.waitForSelector('#local');
-  assert.equal(await page.inputValue('select'), 'zh-CN');
+  await page.fill('input[type=password]', 'a password');
+  await page.click('text=进入');
+  await page.waitForSelector('[data-source=local]');
   await picture('choose');
   assert.equal((await fetch(url + 'install', {method: 'POST', body: '{"source":"download"}', headers: {cookie: 'webnt=the-same-cookie', origin: 'http://elsewhere'}})).status, 403);
   console.log('ok      nothing for the page of another site');
 
-  await page.click('input[value=download]');
-  await page.click('button');
+  await page.click('[data-source=download]');
+  await page.click('text=简体中文');  // the other language, and back
+  await page.click('text=English');
+  await page.waitForSelector('text=6.2 GB');
+  await page.click('[data-source=download] >> text=English');
+  await page.click('text=简体中文');
+  await page.waitForSelector('text=6.3 GB');
+  await page.waitForTimeout(2000);  // the list closes, and the state comes again
+  assert(await page.locator('[data-source=download]').getByText('简体中文').first().isVisible());
+  await picture('choose_download');
+  await page.click('#install');
   await page.waitForSelector('text=2.4 / 6.3 GB');
   await picture('download');
   await page.reload();
@@ -67,17 +77,17 @@ try {
 
   const iso = path.join(folder, 'windows.iso');
   fs.writeFileSync(iso, Buffer.alloc(5_000_000, 'abc'));
-  await page.click('input[value=image]');
+  await page.click('[data-source=image]');
   await page.setInputFiles('input[type=file]', iso);
-  await page.click('button');
+  await page.click('#install');
   await page.waitForSelector('#error >> text=could not be installed');
   assert.match(calls(), /^same$/m);
   assert(!fs.existsSync(path.join(folder, 'image')));
   console.log('ok      a file from the browser');
 
   const asked = async answer => {
-    await page.click('input[value=local]');
-    await page.click('button');
+    await page.click('[data-source=local]');
+    await page.click('#install');
     await page.waitForSelector('text=请在 Windows 弹出的提示中选择');
     if (answer !== 'refused') await picture('permission');
     fs.rmSync(path.join(hives, 'request'));
@@ -99,6 +109,9 @@ try {
   gateway = start('gateway.py', `webnt-setup-${process.pid}`);
   await page.waitForFunction(() => document.getElementById('screen')?.width === 640);
   console.log('ok      the desktop comes by itself, without the password again');
+  await page.mouse.move(640, 2);
+  await page.waitForTimeout(400);
+  await picture('full');
 } finally {
   await browser.close();
   for (const p of [setup, gateway, session]) p?.kill();

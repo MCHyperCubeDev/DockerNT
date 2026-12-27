@@ -16,8 +16,8 @@ try {
   const page = await browser.newPage({viewport: {width: 1280, height: 800}});
   page.on('console', m => console.log(`[page] ${m.text()}`));
   await page.goto(url);
-  await page.fill('#password', process.env.WEBNT_PASSWORD);
-  await page.click('button');
+  await page.fill('input[type=password]', process.env.WEBNT_PASSWORD);
+  await page.keyboard.press('Enter');
   // How many colours the busiest line has: the kernel's own background has one or two in a line.
   const colours = () => page.evaluate(() => {
     const c = document.getElementById('screen');

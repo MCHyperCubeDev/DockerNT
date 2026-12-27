@@ -10,6 +10,7 @@ on:
       - 'shell/**'
       - 'driver/**'
       - 'web/desktop/**'
+      - 'web/ui/**'
       - 'tests/x64/desktop/windows.mjs'
       - 'scripts/*x64*'
       - 'scripts/desktop_picture.py'
@@ -53,7 +54,7 @@ jobs:
           CMAKE_CXX_COMPILER_LAUNCHER: ccache
         run: ./scripts/test_x64_kernel.sh
       - name: Shell and drivers
-        run: ./scripts/build_shell.sh x86_64 && ./scripts/build_driver.sh
+        run: ./scripts/build_shell.sh x86_64 && ./scripts/build_driver.sh && ./scripts/build_pages.sh
       - name: Get Windows from Microsoft
         run: |
           wait_for=$(cat /tmp/fetch.pid)

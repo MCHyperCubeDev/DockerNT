@@ -29,3 +29,6 @@ build-apk/
 *.esd
 *.esd.part
 __pycache__/
+
+node_modules/
+web/desktop/ui/
