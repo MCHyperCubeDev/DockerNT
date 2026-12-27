@@ -53,9 +53,26 @@ printf '<!doctype html><title>The second page</title><h1>The second page</h1><sc
 python3 -m http.server 8099 --bind 127.0.0.1 --directory "$dir/out/pages" >/dev/null 2>&1 &
 pages=$!
 trap 'kill $pages' EXIT
+said="$dir/rootfs/Users/Public/taskkill.txt"
+end_chrome() {
+    rm -f "$said"
+    ./scripts/desktop_picture.py test "$dir/out/end.png" --wait 1 --settle 0 \
+        --run $'cmd.exe\t/c\ttaskkill\t/f\t/im\tchrome.exe\t>C:\\Users\\Public\\taskkill.txt\t2>&1' >/dev/null 2>&1  # no window that stays
+    for _ in $(seq 40); do
+        pgrep -x chrome.exe >/dev/null || return 0
+        sleep 0.5
+    done
+    echo "FAIL  taskkill left $(pgrep -xc chrome.exe) processes of Chrome before time $1, and said:"
+    tail -n 30 "$said"
+    # It asks services, and has been seen to wait for an answer: what do they do?
+    for name in taskkill.exe svchost.exe services.exe; do
+        sudo ./scripts/stuck_x64.sh "$name" | cut -c1-900 | head -1500
+    done
+    return 1
+}
 for i in $(seq 25); do
     [[ $hung == 0 ]] || break
-    ./scripts/desktop_picture.py test "$dir/out/end.png" --wait 4 --settle 0 --run $'taskkill.exe\t/f\t/im\tchrome.exe' >/dev/null 2>&1  # shows no window
+    end_chrome "$i" || { failed=1 hung=1; break; }
     new="$chrome"$'\t'"$common"$'\t--user-data-dir=C:\\Users\\Public\\chrome'"$i"
     for page in '10|https://example.com/|Example Domain' '1|http://127.0.0.1:8099/second.html|The second page 42'; do
         IFS='|' read -r stay address title <<< "$page"
@@ -64,7 +81,8 @@ for i in $(seq 25); do
         failed=1 hung=1
         break 2
     done
-    echo "PASS  Chrome, time $i"
+    # A session has room for 256 (ke.hpp): a number that grows from time to time says that something stays behind.
+    echo "PASS  Chrome, time $i ($(pgrep -xc chrome.exe) processes of Chrome, $(find /proc -maxdepth 2 -path '/proc/[0-9]*/exe' -lname '*/pocketnt' 2>/dev/null | wc -l) of the kernel in all)"
 done
 if [[ $hung == 1 ]]; then
     echo '--- where Chrome is'
@@ -81,7 +99,7 @@ while IFS= read -r line; do
 done < "$died"
 sudo dmesg | grep -aE 'segfault|bad frame|potentially unexpected|general protection|traps:|chrome' | tail -40
 echo '--- how programs ended that did not end well'
-grep -aE 'terminating|fastfail|no room on the stack|does not stop|\[session\]|\[crash\]' "$dir/out/chrome.log" | tail -60 | cut -c1-700
+grep -aE 'terminating|fastfail|too many processes|no room on the stack|does not stop|\[session\]|\[crash\]' "$dir/out/chrome.log" | tail -60 | cut -c1-700
 echo '--- what Chrome reports'
 find "$dir/rootfs/Users" -name '*.dmp' -exec ./scripts/minidump.py {} + | cut -c1-3000
 echo '--- what Chrome says'
