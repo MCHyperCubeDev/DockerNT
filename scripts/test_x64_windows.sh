@@ -11,6 +11,7 @@ run() {  # name, what the output has to contain, seconds, program and arguments
     local status=$?
     if tr -d '\r' < "out/$name.txt" | grep -qE "$want"; then
         echo "PASS  $name (exit $status)"
+        tr -d '\r' < "out/$name.txt" | grep -v '^$' | head -8 | sed 's/^/        /'
     else
         echo "FAIL  $name (exit $status)"
         failed=1
