@@ -23,11 +23,13 @@ def show(some):
 for l in own:
     if re.search(r'\[debug\]|exit status|\] started|\[image\]|not implemented|not supported', l):
         print(l[:240])
+dull = re.compile(r'NtQueryValueKey|NtQueryVirtualMemory|NtProtectVirtual|NtAllocateVirtual|NtFreeVirtual|NtClose|NtUserUnregisterClass|NtSetEvent'
+                  r'|NtUnmapView|^\s+(value|memory) |-> (00000000|c0000034)\s*$')
 crash = next((i for i, l in enumerate(own) if '[exception]' in l), None)
+last = next((i for i in range(len(own) - 1, 0, -1) if re.search(r'\[image\].*MMDevApi', own[i], re.I)), 0)
 print('--- before', 'the crash' if crash else 'the end')
-end = crash + 12 if crash else len(own)
-show(l for l in own[max(0, end - 420):end] if l.strip() != '-> 00000000')
-print('--- windows it makes')
-show(own[j] for i, l in enumerate(own) if 'NtUserCreateWindowEx' in l for j in range(i, min(i + 3, len(own))))
+show([l for l in (own[max(0, crash - 60):crash + 12] if crash else own[max(0, last - 30):last + 900]) if not dull.search(l)][:260])
+print('--- classes')
+show(l for l in own if re.search(r"\[win32k\].*class|\[sxs\]", l))
 P
 done

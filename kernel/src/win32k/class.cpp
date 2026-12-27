@@ -99,7 +99,8 @@ u16 add_class(WndClass* k, const Name& plain, Name versioned, u64 menu_a, u64 me
     for (WndClass* o : classes().all) {
         if (o->pid != k->pid || o->atom != k->atom) continue;
         if (k->system ? o->system : (!o->system && (o->hinst == k->hinst || (o->global && k->global)))) {
-            PN_INFO("[win32k] class '%s' (atom %x '%s') exists", narrow(name).c_str(), k->atom, narrow(versioned.text).c_str());
+            PN_INFO("[win32k] class '%s' (atom %x '%s') of %llx exists, of %llx", narrow(name).c_str(), k->atom, narrow(versioned.text).c_str(),
+                    (unsigned long long)k->hinst, (unsigned long long)o->hinst);
             return 0;  // ERROR_CLASS_ALREADY_EXISTS
         }
     }
@@ -119,7 +120,8 @@ u16 add_class(WndClass* k, const Name& plain, Name versioned, u64 menu_a, u64 me
     *gp<u64>(p + cls::hbrBackground) = k->background;
     *gp<i32>(p + cls::cbwndExtra) = k->cbwnd;
     classes().all.push_back(k);
-    PN_TRACE("[win32k] class '%s' atom %x fnid %x", narrow(name).c_str(), k->atom, k->fnid);
+    PN_TRACE("[win32k] class '%s' '%s' atom %x fnid %x of %llx", narrow(name).c_str(), narrow(versioned.text).c_str(), k->atom, k->fnid,
+             (unsigned long long)k->hinst);
     return k->atom;
 }
 
