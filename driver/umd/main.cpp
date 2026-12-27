@@ -3,6 +3,7 @@
 // out the memory textures and buffers go through.
 #include <math.h>
 #include <string.h>
+#include <wchar.h>
 
 #include "client.hpp"
 #include "ddi.hpp"
@@ -1130,6 +1131,10 @@ HRESULT sub_object(Handle, UINT id, SIZE_T size, void* in, SIZE_T, void*) {
         say("[pntd3d] no part %u, asked with %u bytes", id, unsigned(size));
         return E_NOTIMPL;
     }
+    // Chrome and all that is made of it take any video device for one with a video processor. They hand it the first video,
+    // give up the GPU process when that fails, and count it as crashed. Without a video device, as with WARP, they draw
+    // videos themselves.
+    if (wcsstr(GetCommandLineW(), L"--type=gpu-process")) return E_NOTIMPL;
     void** t = static_cast<VideoInput*>(in)->funcs;
     for (int i = 0; i < kVideoFunctions; ++i) t[i] = fn(no_video);
     for (int i : {7, 14, 22, 48, 51, 54, 60, 71}) t[i] = fn(small);  // CalcPrivate...Size
