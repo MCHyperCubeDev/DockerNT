@@ -10,6 +10,7 @@
 // allocate) on an abstract socket of its own; descriptors travel with them.
 #pragma once
 #include <atomic>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -26,7 +27,34 @@ namespace pn::ke {
 
 using win32k::sstring;
 
-constexpr int kMaxProcesses = 64;
+constexpr int kMaxProcesses = 256;  // Chrome alone has one for each page, and some more
+
+// Some of the process slots.
+struct Slots {
+    u64 bits[kMaxProcesses / 64] = {};
+    static Slots of(int slot) {
+        Slots s;
+        if (slot >= 0) s.bits[slot / 64] = 1ull << (slot % 64);
+        return s;
+    }
+    bool any() const {
+        for (u64 b : bits)
+            if (b) return true;
+        return false;
+    }
+    bool has(int slot) const { return slot >= 0 && bits[slot / 64] >> (slot % 64) & 1; }
+    void add(const Slots& o) {
+        for (size_t i = 0; i < std::size(bits); ++i) bits[i] |= o.bits[i];
+    }
+    void remove(int slot) {
+        if (slot >= 0) bits[slot / 64] &= ~(1ull << (slot % 64));
+    }
+    template <typename F>
+    void each(F f) const {
+        for (size_t i = 0; i < std::size(bits); ++i)
+            for (u64 b = bits[i]; b; b &= b - 1) f(static_cast<int>(i * 64) + __builtin_ctzll(b));
+    }
+};
 
 struct Port;  // nt/alpc.cpp
 struct Cell;
@@ -54,7 +82,7 @@ struct Cell {
     ObjType type{};
     bool manual = false, state = false, abandoned = false;
     std::atomic<u32> in_flight{0};  // references on their way to a process
-    u64 holders = 0;                // process slots with a proxy
+    Slots holders;                  // the processes with a proxy
     i32 count = 0, max = 0;
     u64 owner = 0;  // the thread that has the mutant
     u32 recursion = 0;
@@ -119,14 +147,13 @@ std::vector<std::shared_ptr<Object>> local_ports();
 void release(Cell* c);
 // After a change of state: wakes the other processes that hold the cell. Guard held.
 void changed(Cell* c);
-void wake_holders(u64 slots);
+void wake_holders(const Slots& slots);  // but this process
 // Waits for messages of ports. Who sends one wakes the reader in the other process itself: no thread
 // there has to pass it on. Look for the message after mail_seen() and before wait_mail().
 void mail(Cell* c);  // to all that hold the port. Guard held.
 void mail_self();
 u32 mail_seen();
 void wait_mail(u32 seen, const std::chrono::steady_clock::time_point* deadline);  // no lock held
-u64 my_slot_bit();
 // Mutants a thread that ended still had.
 void thread_ended(u64 tid);
 
