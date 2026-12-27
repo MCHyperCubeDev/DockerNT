@@ -135,7 +135,8 @@ jobs:
         if: always()
         with: {name: webnt-cloud-logs, path: out/, if-no-files-found: warn, retention-days: 1}
 
-  # The image for platforms that take one from a registry: our own programs only. The repository is private, and so is the package.
+  # The image for platforms that take one from a registry: our own programs only. The package is private, though the
+  # repository is not.
   publish:
     needs: cloud
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/claude/project-thread-7p2jv0')
@@ -151,8 +152,8 @@ jobs:
           TOKEN: ${{ github.token }}
           IMAGE: ghcr.io/${{ github.repository }}
         run: |
-          [[ $(curl -s -o /dev/null -w '%{http_code}' "https://api.github.com/repos/$GITHUB_REPOSITORY") == 404 ]]  # private still
           image=${IMAGE,,}
+          ! docker manifest inspect "$image:test" >/dev/null 2>&1 || { echo "everybody can read the image"; exit 1; }
           docker load -i webnt/webnt-image.tar.gz
           echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           for tag in "$GITHUB_SHA" test; do docker tag webnt "$image:$tag"; docker push -q "$image:$tag"; done
