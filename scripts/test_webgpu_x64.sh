@@ -19,7 +19,7 @@ case $1 in
     export WEBNT_COOKIE=for-this-test WEBNT_SESSION=test WEBNT_LOG=-v WEBNT_GPU_TRAFFIC=1
     scripts/run_desktop_x64.sh "$dir" --port 8123 > "$dir/out/gateway.txt" 2>&1 &
     desktop=$!
-    trap 'kill $desktop 2>/dev/null; wait $desktop 2>/dev/null' EXIT
+    trap 'kill $desktop 2>/dev/null; wait $desktop 2>/dev/null || true' EXIT
     for _ in $(seq 100); do grep -q 8123/ "$dir/out/gateway.txt" && break; sleep 0.2; done
     code=0
     (cd "$tools" && DIR=$dir node "$OLDPWD/$work/live.mjs" http://127.0.0.1:8123/ $WEBNT_COOKIE) || code=$?
