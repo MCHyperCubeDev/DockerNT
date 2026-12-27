@@ -241,7 +241,13 @@ the wave functions; DirectSound, XAudio2, Media Foundation, DirectShow and MCI a
 on top of them. A stream is a ring in the session's memory. `pntsound` (`driver/sound`), an Android
 program that the session's host starts when there is something to hear, mixes the rings into an AAudio
 stream and fills the rings of those that record. A program's event for a stream is set as its buffers run
-down, so nothing goes through system calls while it plays.
+down, so nothing goes through system calls while it plays. The services Windows Audio and Windows Audio Endpoint Builder are the
+same library: they have nothing to do, but programs and the Control Panel want to see them run.
+
+On a Linux computer there is no AAudio. There `pntsound` leaves the mix in the session's memory, at the speed of
+the sound, and who shows the session asks the host for it (`S` in `win32k/host.cpp`): `web/desktop/gateway.py` sends
+it to the browser as plain samples, 1.5 Mbit/s while something plays and nothing during silence. Programs that
+record get silence there.
 
 ## Graphics
 

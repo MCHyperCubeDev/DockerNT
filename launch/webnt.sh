@@ -52,7 +52,7 @@ load_image() {
         mkdir -p "$data"
         rm -rf "$data/app"
         cp -r "$here/app" "$data/app"
-        chmod +x "$data/app/"{entry.sh,pocketnt,pntsetup,scripts/run_desktop_x64.sh}
+        chmod +x "$data/app/"{entry.sh,pocketnt,pntsound,pntsetup,scripts/run_desktop_x64.sh}
     elif [[ -f $here/webnt-image.tar.gz ]]; then docker load -q -i "$here/webnt-image.tar.gz" >/dev/null
     else docker image inspect "$image" >/dev/null 2>&1 || die "$here/webnt-image.tar.gz is missing." "缺少文件：$here/webnt-image.tar.gz"
     fi

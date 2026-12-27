@@ -10,7 +10,9 @@ or give --cert and --key. Needs nothing but Python.
 What goes over the WebSocket. To the browser, text: the session's own lines (kernel/src/win32k/host.cpp), of which it
 uses q, p, w, n and x, "f <width> <height>" for the size of the screen, and "s <percent>" for how large Windows draws. To
 the browser, binary: what changed, always whole: x, y, width, height, the rows in a strip and the number of strips as 16-bit
-little-endian numbers, the length of each strip as 32-bit ones, then the strips, their pixels (BGRX) deflated. From the browser: "a" for each picture it has
+little-endian numbers, the length of each strip as 32-bit ones, then the strips, their pixels (BGRX) deflated. Or four zeros,
+then sound: 48000 frames a second, left and right as 16-bit little-endian numbers. From the browser: "s 1" when it can play
+sound and "s 0" when not, "a" for each picture it has
 drawn, "z <width> <height>" for the size it wants, and input lines (kernel/src/win32k/input.cpp).
 """
 import argparse
@@ -65,8 +67,11 @@ class Session:
         self.sock.connect('\0' + name)
         self.sock.setblocking(False)
         self.rest = b''
+        self.fds = []
         self.memory = None
         self.frame = -1
+        self.sound = None       # what programs play: rate, frames in the ring, where their count is, where the ring is
+        self.sound_memory = None
         self.width = self.height = self.stride = self.offset = 0
 
     async def send(self, line):
@@ -90,17 +95,38 @@ class Session:
                 return None
             if not data:
                 return None
+            self.fds += fds         # one for each line that says so, in their order
             *whole, self.rest = (self.rest + data).split(b'\n')
             out = [line.decode('utf-8', 'replace') for line in whole]
             for line in out:
                 if line.startswith('f '):
                     self.width, self.height, self.stride, self.offset = map(int, line.split()[1:5])
-            for fd in fds:
-                self.forget()
-                self.memory = mmap.mmap(fd, os.fstat(fd).st_size, mmap.MAP_SHARED, mmap.PROT_READ)
-                self.frame = fd  # open, for its lock
+                    self.forget()
+                    self.frame = self.fds.pop(0)  # stays open, for its lock
+                    self.memory = self.mapped(self.frame)
+                elif line.startswith('S '):
+                    self.sound = tuple(map(int, line.split()[1:5]))
+                    if self.sound_memory:
+                        self.sound_memory.close()
+                    fd = self.fds.pop(0)
+                    self.sound_memory = self.mapped(fd)
+                    os.close(fd)
             if out:
                 return out
+
+    @staticmethod
+    def mapped(fd):
+        return mmap.mmap(fd, os.fstat(fd).st_size, mmap.MAP_SHARED, mmap.PROT_READ)
+
+    def played(self):
+        """How many frames of sound there have ever been."""
+        return struct.unpack_from('<Q', self.sound_memory, self.sound[2])[0]
+
+    def sounds(self, first, last):
+        _, size, _, ring = self.sound
+        a, b = first % size, last % size
+        parts = [(a, b)] if a < b else [(a, size), (0, b)]
+        return b''.join(self.sound_memory[ring + x * 4:ring + y * 4] for x, y in parts)
 
     @contextlib.contextmanager
     def still(self):
@@ -144,6 +170,11 @@ class Session:
     def close(self):
         self.sock.close()
         self.forget()
+        for fd in self.fds:
+            os.close(fd)
+        if self.sound_memory:
+            self.sound_memory.close()
+        self.fds, self.sound_memory = [], None
 
 
 class Line:
@@ -241,7 +272,7 @@ class WebSocket:
 
 
 class Gateway:
-    PAGES = {'/': ('index.html', 'text/html; charset=utf-8'), '/desktop.js': ('desktop.js', SCRIPT)}
+    PAGES = {'/': ('index.html', 'text/html; charset=utf-8'), '/desktop.js': ('desktop.js', SCRIPT), '/sound.js': ('sound.js', SCRIPT)}
 
     def __init__(self, name, password, secure, cookie=None):
         self.name, self.password, self.secure = name, password, secure
@@ -355,6 +386,7 @@ class Gateway:
         await web.send(f's {int(dpi) * 100 // 96 if dpi.isdigit() else 100}')
         dirty = None            # what changed and has not been sent
         way = Line()
+        listens = False
         wake = asyncio.Event()
 
         async def from_session():
@@ -373,10 +405,15 @@ class Gateway:
                 wake.set()
 
         async def from_browser():
+            nonlocal listens
             while (text := await web.receive()) is not None:
                 if text == 'a':
                     way.drawn()
                     wake.set()
+                elif text in ('s 0', 's 1'):
+                    listens = text == 's 1'
+                    if listens and not session.sound:
+                        await session.send('S')
                 elif ALLOWED.fullmatch(text):
                     await session.send(text)
 
@@ -399,7 +436,26 @@ class Gateway:
                     else:  # it has another size now, and all of it is to be drawn
                         dirty = (0, 0, session.width, session.height)
 
-        tasks = [asyncio.ensure_future(f()) for f in (from_session, from_browser, pictures)]
+        async def sounds():
+            at = None           # the first frame that has not been sent
+            silent = 0
+            while True:
+                await asyncio.sleep(0.02)
+                if not listens or not session.sound_memory:
+                    at = None
+                    continue
+                rate, now = session.sound[0], session.played()
+                if at is None or now - at > rate // 4:  # the connection was too slow: what is late is left out
+                    at = now
+                if now == at:
+                    continue
+                data = session.sounds(at, now)
+                silent = silent + now - at if data.count(0) == len(data) else 0
+                at = now
+                if silent < rate // 2:  # programs play silence for hours
+                    await web.send(bytes(8) + data)
+
+        tasks = [asyncio.ensure_future(f()) for f in (from_session, from_browser, pictures, sounds)]
         try:
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             if tasks[0] in done:

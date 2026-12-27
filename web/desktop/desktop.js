@@ -75,12 +75,34 @@ function told(line) {
   }
 }
 
+// ---- the sound ----
+
+// Browsers play nothing before the user has pressed something. Until then no sound is asked for.
+let player = null;
+const audio = new AudioContext({sampleRate: 48000});
+audio.audioWorklet.addModule('/sound.js').then(() => {
+  player = new AudioWorkletNode(audio, 'player', {numberOfInputs: 0, outputChannelCount: [2]});
+  player.connect(audio.destination);
+  listen();
+}).catch(error => console.error(error));
+const listen = () => send(`s ${player && audio.state === 'running' ? 1 : 0}`);
+audio.onstatechange = listen;
+for (const type of ['pointerdown', 'pointerup', 'keydown']) addEventListener(type, () => {
+  if (audio.state !== 'running') audio.resume().catch(() => {});
+}, {capture: true});
+
 // One after the other: a picture that is unpacked later must not go over a newer one.
 let last = Promise.resolve();
 socket.onmessage = ({data}) => {
+  if (typeof data !== 'string' && !new Uint16Array(data, 0, 4)[2]) {  // sound does not wait for the pictures
+    player?.port.postMessage(data, [data]);
+    return;
+  }
   last = last.then(() => typeof data === 'string' ? told(data) : draw(data)).catch(error => console.error(error));
 };
 socket.onclose = () => last.then(() => { say.textContent = ended || text('The connection was lost. Reload the page to connect again.', '连接已断开，刷新页面可重新连接。'); });
+
+socket.onopen = listen;
 
 let resizing = 0;
 const size = () => send(`z ${Math.max(200, Math.round(innerWidth * scale))} ${Math.max(200, Math.round(innerHeight * scale))}`);
