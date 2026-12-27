@@ -7,7 +7,7 @@ cd "$1"
 shift
 name=${WEBNT_SESSION:-webnt-$$}
 mkdir -p out
-./pocketnt --root rootfs --log out/desktop.log "${WEBNT_LOG:--v}" --no-console --session "$name" > out/desktop.txt 2>&1 < /dev/null &
+env -u WEBNT_PASSWORD -u WEBNT_COOKIE ./pocketnt --root rootfs --log out/desktop.log "${WEBNT_LOG:--v}" --no-console --session "$name" > out/desktop.txt 2>&1 < /dev/null &
 kernel=$!
 trap 'kill $kernel 2>/dev/null' EXIT
 for _ in $(seq 100); do

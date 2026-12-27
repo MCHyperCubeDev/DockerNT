@@ -52,10 +52,10 @@ function told(line) {
     navigator.clipboard?.writeText(rest.replace(/\\(.)/g, (_, c) => c === 'n' ? '\n' : c)).catch(() => {});  // if the browser lets us
     break;
   case 'x':
-    ended = 'Windows has ended.';
+    ended = text('Windows has ended.', 'Windows 已结束运行。');
     break;
   case 't':
-    ended = 'The desktop is open in another window.';
+    ended = text('The desktop is open in another window.', '桌面已在另一个窗口中打开。');
     break;
   }
 }
@@ -65,7 +65,7 @@ let last = Promise.resolve();
 socket.onmessage = ({data}) => {
   last = last.then(() => typeof data === 'string' ? told(data) : draw(data)).catch(error => console.error(error));
 };
-socket.onclose = () => last.then(() => { say.textContent = ended || 'The connection was lost. Reload the page to connect again.'; });
+socket.onclose = () => last.then(() => { say.textContent = ended || text('The connection was lost. Reload the page to connect again.', '连接已断开，刷新页面可重新连接。'); });
 
 let resizing = 0;
 const size = () => send(`z ${Math.max(200, innerWidth)} ${Math.max(200, innerHeight)}`);
@@ -74,6 +74,25 @@ addEventListener('resize', () => {
   clearTimeout(resizing);
   resizing = setTimeout(size, 150);
 });
+
+// ---- full screen ----
+
+const full = document.getElementById('full');
+if (!document.fullscreenEnabled) full.parentElement.remove();
+full.addEventListener('click', async () => {
+  if (document.fullscreenElement) await document.exitFullscreen();
+  else {
+    await document.documentElement.requestFullscreen({navigationUI: 'hide'});
+    // The Windows key, Alt+Tab and Escape go to the desktop too, where the browser can do that. Escape held leaves.
+    navigator.keyboard?.lock?.().catch(() => {});
+  }
+  keys.focus({preventScroll: true});
+});
+function named() {
+  full.textContent = document.fullscreenElement ? text('Leave full screen', '退出全屏') : text('Full screen', '全屏');
+}
+document.addEventListener('fullscreenchange', named);
+named();
 
 // ---- the mouse ----
 

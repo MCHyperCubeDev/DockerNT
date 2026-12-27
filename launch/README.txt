@@ -1,0 +1,36 @@
+﻿WebNT x64
+
+Windows
+  1. 有 Docker Desktop：先启动它，再双击 webnt.cmd
+     没有 Docker：先用管理员身份运行 wsl --install -d Ubuntu-24.04，再双击 webnt.cmd
+     （装了 Docker 但不想用：在命令行运行 webnt.cmd -Direct）
+  2. 浏览器会打开 WebNT 页面，输入窗口里显示的密码
+  3. 第一次使用时在网页里选择系统文件来源：提取本机的 Windows（会请求一次管理员权限）、从微软下载（约 6 GB），
+     或选择自己的 ISO/ESD 文件。装好后自动进入桌面。桌面出现之前不要关闭启动窗口
+
+Linux（x64，Ubuntu 24.04）
+  bash webnt.sh             有 Docker 就用 Docker，否则直接运行
+  bash webnt.sh --direct    不用 Docker
+
+桌面大小跟随浏览器窗口。鼠标移到页面顶部中间会出现全屏按钮。
+停止 stop，重装 reinstall，删除 uninstall，例如 webnt.cmd stop 或 bash webnt.sh stop
+请预留约 15 GB 空间。压缩包里没有微软的文件，你需要有 Windows 11 许可证。
+直接运行时，桌面里的程序能访问当前用户的文件；用 Docker 时只能访问容器内部。
+
+
+Windows
+  1. With Docker Desktop: start it, then double-click webnt.cmd
+     Without: as an administrator run wsl --install -d Ubuntu-24.04, then double-click webnt.cmd
+     (webnt.cmd -Direct does without Docker where it is installed)
+  2. The browser opens WebNT's page. The password is in the window
+  3. The first time, choose on the page where Windows comes from: this computer's files (asks once for an administrator's
+     permission), a download of 6 GB from Microsoft, or your own ISO or ESD file. The desktop follows by itself. Leave the
+     window open until then
+
+Linux (x64, Ubuntu 24.04)
+  bash webnt.sh             takes Docker if it runs, or else runs directly
+  bash webnt.sh --direct    does without Docker
+
+The desktop is as large as the browser's window; a button for full screen comes down in the middle of the upper edge.
+Other commands: stop, reinstall, uninstall. Leave about 15 GB free. Nothing of Microsoft's is in this package: you need a license
+for Windows 11. Run directly, the programs on the desktop can reach your files; in Docker only what is in the container.

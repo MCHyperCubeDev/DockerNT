@@ -1,5 +1,6 @@
 // pocketnt: runs a 64-bit Windows program natively on Linux/Android, with this process
 // standing in for the NT kernel.
+#include <sys/prctl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -59,6 +60,9 @@ static bool host_file(const std::string& p) {
 
 int main(int argc, char** argv) {
     signal(SIGPIPE, SIG_IGN);  // a write to a closed pipe fails with EPIPE (STATUS_PIPE_BROKEN)
+    // Windows' processes read each other's memory (NtReadVirtualMemory). Where Linux allows that to parents only (Yama's
+    // ptrace_scope 1), each has to agree. Fails where there is no Yama, and nothing forbids it either.
+    prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0);
     std::string root;
     int i = 1;
     u32 acp = 0;
