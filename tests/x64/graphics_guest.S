@@ -1,0 +1,158 @@
+// Original rectangle stream test fixture. Executed natively on x86-64 Linux.
+// WNT custom service 0x4330: x,y,w,h in registers; RGBA in the fifth stack slot.
+.text
+.globl entry
+.globl NtWebNTRect
+entry:
+    push %rbx
+    push %rsi
+    subq $0x38,%rsp
+    leaq rects(%rip),%rbx
+    movl $(rects_end-rects)/20,%esi
+.Lnext:
+    movl 0(%rbx),%ecx
+    movl 4(%rbx),%edx
+    movl 8(%rbx),%r8d
+    movl 12(%rbx),%r9d
+    movl 16(%rbx),%eax
+    movq %rax,0x20(%rsp)
+    movq $0,0x28(%rsp)
+    call NtWebNTRect
+    test %rax,%rax
+    jne .Lbad
+    addq $20,%rbx
+    decl %esi
+    jne .Lnext
+    movl $0x7136,%eax
+    jmp .Ldone
+.Lbad:
+    xorl %eax,%eax
+.Ldone:
+    addq $0x38,%rsp
+    pop %rsi
+    pop %rbx
+    ret
+NtWebNTRect:
+    .byte 0x4c,0x8b,0xd1
+    movl $0x4330,%eax
+    syscall
+    ret
+.p2align 2
+rects:
+    .long 0,0,800,400,0xff23140a
+    .long 22,22,756,356,0xff4a3520
+    .long 24,24,752,352,0xff301d0f
+    .long 50,36,1,327,0xff473019
+    .long 86,36,1,327,0xff473019
+    .long 122,36,1,327,0xff473019
+    .long 158,36,1,327,0xff473019
+    .long 194,36,1,327,0xff473019
+    .long 230,36,1,327,0xff473019
+    .long 266,36,1,327,0xff473019
+    .long 302,36,1,327,0xff473019
+    .long 338,36,1,327,0xff473019
+    .long 374,36,1,327,0xff473019
+    .long 410,36,1,327,0xff473019
+    .long 446,36,1,327,0xff473019
+    .long 482,36,1,327,0xff473019
+    .long 518,36,1,327,0xff473019
+    .long 554,36,1,327,0xff473019
+    .long 590,36,1,327,0xff473019
+    .long 626,36,1,327,0xff473019
+    .long 662,36,1,327,0xff473019
+    .long 698,36,1,327,0xff473019
+    .long 734,36,1,327,0xff473019
+    .long 35,42,730,1,0xff473019
+    .long 35,78,730,1,0xff473019
+    .long 35,114,730,1,0xff473019
+    .long 35,150,730,1,0xff473019
+    .long 35,186,730,1,0xff473019
+    .long 35,222,730,1,0xff473019
+    .long 35,258,730,1,0xff473019
+    .long 35,294,730,1,0xff473019
+    .long 35,330,730,1,0xff473019
+    .long 35,366,730,1,0xff473019
+    .long 49,49,7,28,0xffc8e143
+    .long 62,49,38,3,0xffc8e143
+    .long 700,49,48,3,0xffc8e143
+    .long 745,49,3,22,0xffc8e143
+    .long 145,104,15,15,0xffff9d5b
+    .long 213,104,15,15,0xffff9d5b
+    .long 145,121,15,15,0xffff9d5b
+    .long 213,121,15,15,0xffff9d5b
+    .long 145,138,15,15,0xffff9d5b
+    .long 213,138,15,15,0xffff9d5b
+    .long 145,155,15,15,0xffff9d5b
+    .long 179,155,15,15,0xffff9d5b
+    .long 213,155,15,15,0xffff9d5b
+    .long 145,172,15,15,0xffff9d5b
+    .long 179,172,15,15,0xffff9d5b
+    .long 213,172,15,15,0xffff9d5b
+    .long 145,189,32,15,0xffff9d5b
+    .long 196,189,32,15,0xffff9d5b
+    .long 145,206,15,15,0xffff9d5b
+    .long 213,206,15,15,0xffff9d5b
+    .long 250,104,83,15,0xffffa86a
+    .long 250,121,15,15,0xffffa86a
+    .long 250,138,15,15,0xffffa86a
+    .long 250,155,66,15,0xffffa86a
+    .long 250,172,15,15,0xffffa86a
+    .long 250,189,15,15,0xffffa86a
+    .long 250,206,83,15,0xffffa86a
+    .long 355,104,66,15,0xffffc57c
+    .long 355,121,15,15,0xffffc57c
+    .long 423,121,15,15,0xffffc57c
+    .long 355,138,15,15,0xffffc57c
+    .long 423,138,15,15,0xffffc57c
+    .long 355,155,66,15,0xffffc57c
+    .long 355,172,15,15,0xffffc57c
+    .long 423,172,15,15,0xffffc57c
+    .long 355,189,15,15,0xffffc57c
+    .long 423,189,15,15,0xffffc57c
+    .long 355,206,66,15,0xffffc57c
+    .long 460,104,15,15,0xffd4df60
+    .long 528,104,15,15,0xffd4df60
+    .long 460,121,32,15,0xffd4df60
+    .long 528,121,15,15,0xffd4df60
+    .long 460,138,32,15,0xffd4df60
+    .long 528,138,15,15,0xffd4df60
+    .long 460,155,15,15,0xffd4df60
+    .long 494,155,15,15,0xffd4df60
+    .long 528,155,15,15,0xffd4df60
+    .long 460,172,15,15,0xffd4df60
+    .long 511,172,32,15,0xffd4df60
+    .long 460,189,15,15,0xffd4df60
+    .long 511,189,32,15,0xffd4df60
+    .long 460,206,15,15,0xffd4df60
+    .long 528,206,15,15,0xffd4df60
+    .long 565,104,83,15,0xffc8e143
+    .long 599,121,15,15,0xffc8e143
+    .long 599,138,15,15,0xffc8e143
+    .long 599,155,15,15,0xffc8e143
+    .long 599,172,15,15,0xffc8e143
+    .long 599,189,15,15,0xffc8e143
+    .long 599,206,15,15,0xffc8e143
+    .long 145,239,505,2,0xff755432
+    .long 145,264,153,65,0xff46301c
+    .long 147,266,149,61,0xff3a2512
+    .long 157,278,9,37,0xffff9d5b
+    .long 177,279,89,5,0xffff9d5b
+    .long 177,291,67,4,0xff947c60
+    .long 177,303,49,4,0xff73593a
+    .long 321,264,153,65,0xff46301c
+    .long 323,266,149,61,0xff3a2512
+    .long 333,278,9,37,0xffffc57c
+    .long 353,279,89,5,0xffffc57c
+    .long 353,291,67,4,0xff947c60
+    .long 353,303,49,4,0xff73593a
+    .long 497,264,153,65,0xff46301c
+    .long 499,266,149,61,0xff3a2512
+    .long 509,278,9,37,0xffc8e143
+    .long 529,279,89,5,0xffc8e143
+    .long 529,291,67,4,0xff947c60
+    .long 529,303,49,4,0xff73593a
+    .long 700,348,48,3,0xffc8e143
+    .long 745,330,3,21,0xffc8e143
+    .long 49,330,3,21,0xffc8e143
+    .long 49,348,48,3,0xffc8e143
+rects_end:

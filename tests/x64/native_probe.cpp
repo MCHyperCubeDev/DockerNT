@@ -12,6 +12,8 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 #include <cerrno>
+#include <atomic>
+#include <array>
 #include <cstdlib>
 #include <iostream>
 #include <sstream>
@@ -21,11 +23,27 @@ using namespace pn::x64;
 static volatile sig_atomic_t hits=0, valid=0, unknown=0;
 static u64 guest_stack_low=0,guest_stack_high=0;
 extern "C" u64 pn_x64_call_entry(const void* entry,void* stack_top);
+// Prototype rectangle stream; fixture-only custom service, not a Microsoft NT/D3D call.
+struct DrawRect { std::uint32_t x,y,w,h,rgba; };
+static_assert(sizeof(DrawRect)==20 && std::atomic<std::uint32_t>::is_always_lock_free);
+static constexpr std::uint32_t frame_width=800,frame_height=400,max_rects=256;
+static std::array<std::array<std::atomic<std::uint32_t>,5>,max_rects> draw_rects{};
+static volatile sig_atomic_t draw_mode=0,draw_count=0;
 static void trap(int, siginfo_t* info, void* raw) {
     auto& uc=*static_cast<ucontext_t*>(raw); SyscallFrame call{uc};
     if (info->si_code!=1 || info->si_arch!=AUDIT_ARCH_X86_64) _exit(100);
     hits=hits+1;
     if (call.sp()<guest_stack_low || call.sp()>guest_stack_high-0x38) _exit(101);
+    if (draw_mode) {
+        if (info->si_syscall!=0x4330 || draw_count>=static_cast<sig_atomic_t>(max_rects)) _exit(103);
+        const u64 x=call.register_arg(0),y=call.register_arg(1),w=call.register_arg(2),h=call.register_arg(3);
+        const u64 color=*reinterpret_cast<const u64*>(call.sp()+SyscallFrame::stack_offset(4));
+        if (x>=frame_width || y>=frame_height || !w || !h || w>frame_width-x || h>frame_height-y || color>UINT32_MAX) _exit(104);
+        const std::uint32_t values[]={static_cast<std::uint32_t>(x),static_cast<std::uint32_t>(y),static_cast<std::uint32_t>(w),static_cast<std::uint32_t>(h),static_cast<std::uint32_t>(color)};
+        for (std::size_t i=0;i<5;++i) draw_rects[draw_count][i].store(values[i],std::memory_order_relaxed);
+        draw_count=draw_count+1;
+        call.result(0); return;
+    }
     if (info->si_syscall!=0x4321) {
         if(info->si_syscall!=0x4322) _exit(102);
         unknown=unknown+1; call.result(0xc0000002u); return;
@@ -79,11 +97,16 @@ static void check_stubs() {
     require(pn::arch::arm64_service(0xd4000001u|(0x1234u<<5))==0x1234,"ARM64 decoder changed");
     require(!pn::arch::arm64_service(0),"invalid ARM64 stub accepted");
 }
-static void run_fixture(const PeImage& p) {
+static void run_fixture(const PeImage& p,bool graphics=false) {
     const auto services=p.services();
-    require(services.size()==2,"fixture export count");
-    require(services[0].name=="NtWebNTProbe" && services[0].number==0x4321,"fixture Nt service not decoded");
-    require(services[1].name=="NtWebNTUnknown" && services[1].number==0x4322,"fixture unknown service not decoded");
+    if(graphics) {
+        require(services.size()==1 && services[0].name=="NtWebNTRect" && services[0].number==0x4330,"graphics fixture service not decoded");
+        draw_mode=1;
+    } else {
+        require(services.size()==2,"fixture export count");
+        require(services[0].name=="NtWebNTProbe" && services[0].number==0x4321,"fixture Nt service not decoded");
+        require(services[1].name=="NtWebNTUnknown" && services[1].number==0x4322,"fixture unknown service not decoded");
+    }
     require(!p.reloc_size,"fixture needs unsupported relocations");
     if (p.import_size) { // GNU ld emits a zeroed terminator even without imports.
         auto imports=p.at_rva(p.import_rva);
@@ -128,12 +151,23 @@ static void run_fixture(const PeImage& p) {
     install_trap(reinterpret_cast<std::uintptr_t>(base),p.image_size);
     const auto result=pn_x64_call_entry(base+p.entry,stack+guard+stack_size);
     system_ok(syscall(SYS_arch_prctl,ARCH_SET_GS,prior),"restore GS");
-    require(result==0x7135 && hits==2 && valid==1 && unknown==1,"guest execution/ABI/trap result mismatch");
+    if(graphics) require(result==0x7136 && draw_count>0 && hits==draw_count,"graphics fixture command count mismatch");
+    else require(result==0x7135 && hits==2 && valid==1 && unknown==1,"guest execution/ABI/trap result mismatch");
     stack_t disabled{}; disabled.ss_flags=SS_DISABLE; system_ok(sigaltstack(&disabled,nullptr),"disable signal stack");
     system_ok(munmap(alt,stack_size),"unmap signal stack");
     system_ok(munmap(stack,stack_size+2*guard),"unmap guest stack");
     system_ok(munmap(base,p.image_size),"unmap fixture");
-    std::cout << "PASS: native PE32+, separate guest stack, GS TEB read, 6 Windows syscall arguments, NT result, unknown service\n";
+    if(graphics) {
+        // Wire format (little endian): WNT1, width, height, count, then x/y/w/h/RGBA u32 records.
+        const std::uint32_t header[]={0x31544e57u,frame_width,frame_height,static_cast<std::uint32_t>(draw_count)};
+        std::cout.write(reinterpret_cast<const char*>(header),sizeof(header));
+        for(sig_atomic_t i=0;i<draw_count;++i) {
+            DrawRect r{draw_rects[i][0].load(),draw_rects[i][1].load(),draw_rects[i][2].load(),draw_rects[i][3].load(),draw_rects[i][4].load()};
+            std::cout.write(reinterpret_cast<const char*>(&r),sizeof(r));
+        }
+        require(bool(std::cout),"write command stream failed");
+        std::cerr << "PASS: native PE emitted " << draw_count << " graphics commands; no server-side rasterization\n";
+    } else std::cout << "PASS: native PE32+, separate guest stack, GS TEB read, 6 Windows syscall arguments, NT result, unknown service\n";
 }
 int main(int argc,char** argv) try {
     check_stubs();
@@ -147,6 +181,7 @@ int main(int argc,char** argv) try {
         if(mode=="--inspect-win32u") require(services.size()>100 && std::any_of(services.begin(),services.end(),[](const auto& s){return s.name.starts_with("NtUser");}),"expected win32u syscall exports missing");
         std::cout << "PASS: AMD64 PE32+; detected " << services.size() << " NT syscall exports\n";
     } else if(mode=="--run-fixture") run_fixture(image);
+    else if(mode=="--render-fixture") run_fixture(image,true);
     else throw std::runtime_error("unknown mode");
     return 0;
 } catch(const std::exception& e) { std::cerr << "FAIL: " << e.what() << '\n'; return 1; }

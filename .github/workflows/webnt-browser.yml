@@ -1,0 +1,49 @@
+name: WebNT browser graphics prototype
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'kernel/src/arch/**'
+      - 'tests/x64/**'
+      - 'scripts/build_web_prototype.sh'
+      - 'web/prototype/**'
+      - '.github/workflows/webnt-browser.yml'
+  pull_request:
+    paths:
+      - 'kernel/src/arch/**'
+      - 'tests/x64/**'
+      - 'scripts/build_web_prototype.sh'
+      - 'web/prototype/**'
+      - '.github/workflows/webnt-browser.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: webnt-browser-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  browser-render:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install WABT and headless Chromium dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y wabt
+          npm --prefix build/browser-tool install --no-save --ignore-scripts --no-audit --no-fund playwright@1.66.1
+          build/browser-tool/node_modules/.bin/playwright install --with-deps chromium
+      - name: Build native x64 command stream and WASM validator
+        run: scripts/build_web_prototype.sh
+      - name: Browser rendering and pixel readback
+        run: node tests/x64/browser_render.mjs
+      - name: Upload original browser acceptance screenshot and replay
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: webnt-browser-acceptance
+          path: |
+            build/web-prototype/WebNT-browser-acceptance.png
+            build/web-prototype/WebNT-graphics-demo.html
+          if-no-files-found: warn
+          retention-days: 7

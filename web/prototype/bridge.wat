@@ -1,0 +1,28 @@
+;; WNT1 command packet validator. No host pointers or executable guest code cross the wire.
+(module
+  (memory (export "memory") 1 1)
+  (func (export "validate") (param $len i32) (result i32)
+    (local $w i32) (local $h i32) (local $n i32) (local $i i32) (local $p i32)
+    (local $x i32) (local $y i32) (local $rw i32) (local $rh i32)
+    (if (i32.or (i32.lt_u (local.get $len) (i32.const 16)) (i32.gt_u (local.get $len) (i32.const 5136))) (then (return (i32.const -1))))
+    (if (i32.ne (i32.load (i32.const 0)) (i32.const 0x31544e57)) (then (return (i32.const -1))))
+    (local.set $w (i32.load (i32.const 4))) (local.set $h (i32.load (i32.const 8)))
+    (local.set $n (i32.load (i32.const 12)))
+    (if (i32.or (i32.eqz (local.get $w)) (i32.gt_u (local.get $w) (i32.const 4096))) (then (return (i32.const -1))))
+    (if (i32.or (i32.eqz (local.get $h)) (i32.gt_u (local.get $h) (i32.const 4096))) (then (return (i32.const -1))))
+    (if (i32.or (i32.eqz (local.get $n)) (i32.gt_u (local.get $n) (i32.const 256))) (then (return (i32.const -1))))
+    (if (i32.ne (local.get $len) (i32.add (i32.const 16) (i32.mul (local.get $n) (i32.const 20)))) (then (return (i32.const -1))))
+    (block $done
+      (loop $loop
+        (br_if $done (i32.ge_u (local.get $i) (local.get $n)))
+        (local.set $p (i32.add (i32.const 16) (i32.mul (local.get $i) (i32.const 20))))
+        (local.set $x (i32.load (local.get $p)))
+        (local.set $y (i32.load offset=4 (local.get $p)))
+        (local.set $rw (i32.load offset=8 (local.get $p)))
+        (local.set $rh (i32.load offset=12 (local.get $p)))
+        (if (i32.or (i32.ge_u (local.get $x) (local.get $w)) (i32.ge_u (local.get $y) (local.get $h))) (then (return (i32.const -1))))
+        (if (i32.or (i32.eqz (local.get $rw)) (i32.eqz (local.get $rh))) (then (return (i32.const -1))))
+        (if (i32.or (i32.gt_u (local.get $rw) (i32.sub (local.get $w) (local.get $x))) (i32.gt_u (local.get $rh) (i32.sub (local.get $h) (local.get $y)))) (then (return (i32.const -1))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $loop)))
+    (local.get $n)))

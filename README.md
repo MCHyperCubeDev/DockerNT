@@ -2,7 +2,7 @@
 
 **Experimental user-mode NT kernel for x86-64 Linux cloud hosts, with a browser desktop and planned client-side WebGPU rendering.**
 
-WebNT is an independent development derivative of [PocketNT](https://github.com/MCHyperCubeDev/PocketNT), preserving the upstream code, commit history and GPL-3.0 license. The inherited implementation currently targets ARM64. The new x86-64 Linux prototype executes a self-authored native PE fixture; complete Windows program loading and the Web frontend are **not yet implemented**.
+WebNT is an independent development derivative of [PocketNT](https://github.com/MCHyperCubeDev/PocketNT), preserving the upstream code, commit history and GPL-3.0 license. The inherited implementation currently targets ARM64. The new x86-64 Linux prototype executes a self-authored native PE fixture; complete Windows program loading and the full desktop frontend are **not yet implemented**. An experimental browser graphics path already consumes a self-authored native PE command stream, validates it with WASM and renders it using WebGPU (Canvas fallback).
 
 See [WebNT development roadmap](docs/webnt-roadmap.md) for the cloud port. The original PocketNT documentation follows.
 

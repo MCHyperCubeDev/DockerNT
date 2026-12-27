@@ -52,3 +52,10 @@ python3 scripts/test_x64_media.py
 ```
 
 The synthetic fixture and metadata/integrity tests run without Microsoft binaries. GitHub Actions runs them on x64 Linux. A genuine Windows program through ntdll, loader relocations/imports, thread/process support and the browser/WebGPU frontend still need implementation. Do not run untrusted programs or interpret the fixture as Windows application compatibility.
+
+
+## Browser graphics prototype (WNT1)
+
+The x64 fixture calls a custom test-only rectangle service, producing an actual 116-command binary packet on Linux. `web/prototype/bridge.wat` validates the packet in WebAssembly; `render.js` creates the client-side WebGPU vertex pipeline (Canvas fallback), verifies drawn pixels, and labels the renderer. There is no server-side image rendering. This is a graphics bridge experiment, not D3D11 or a Windows desktop.
+
+Run `scripts/build_web_prototype.sh` (GNU binutils, g++, Node.js, Python 3, WABT) and serve `build/web-prototype/` locally, e.g. `python3 -m http.server 8765 --bind 127.0.0.1 --directory build/web-prototype`. The self-contained `WebNT-graphics-demo.html` is a replay of the exact captured guest command stream and WASM module; it does not connect to a VPS. Never expose the fixture runner to arbitrary executable uploads. CI captures the real browser output and validates WebGPU readback using a software adapter if necessary. Actual physical GPU performance is not measured by this test.
