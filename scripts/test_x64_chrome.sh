@@ -28,6 +28,10 @@ echo "Chrome $(cd "$to" && ls -d [0-9]*.*/ | tr -d /)"
 chrome='C:\Program Files\Google\Chrome\Application\chrome.exe'
 common=$'--no-first-run\t--no-default-browser-check\t--enable-logging'
 begin=$(wc -l < "$dir/out/desktop.log")
+# A process that Linux ends without asking its handlers leaves no word in our log.
+died=$(realpath "$dir/out")/died.txt
+: > "$died"
+sudo sysctl -q kernel.print-fatal-signals=1 kernel.core_pattern="|$(realpath scripts/died_x64.py) $died %p"
 picture chrome --run "$chrome"$'\t'"$common"$'\thttps://example.com/' --title 'Example Domain' --wait 90 --settle 6
 if [[ $failed == 0 ]]; then
     picture chrome_wikipedia --run "$chrome"$'\thttps://en.wikipedia.org/wiki/Windows_NT' --title 'Windows NT' --wait 60 --settle 8
@@ -66,6 +70,12 @@ if [[ $hung == 1 ]]; then
 fi
 tail -n "+$begin" "$dir/out/desktop.log" > "$dir/out/chrome.log"
 ./scripts/crashes_x64.sh "$dir/out/chrome.log"
+echo '--- what Linux ended'
+while IFS= read -r line; do
+    cut -c1-900 <<< "$line"
+    [[ $line != '  in kernel+'* ]] || grep -oE 'kernel\+[0-9a-f]+' <<< "$line" | sed 's/kernel+/0x/' | xargs addr2line -Cfpe build/linux-x64/pocketnt | sed 's/^/      /; s| at .*/kernel/src/| at |' | cut -c1-200
+done < "$died"
+sudo dmesg | grep -aE 'segfault|bad frame|potentially unexpected|general protection|traps:|chrome' | tail -40
 echo '--- how programs ended that did not end well'
 grep -aE 'terminating|fastfail|no room on the stack|does not stop|\[session\]|\[crash\]' "$dir/out/chrome.log" | tail -60 | cut -c1-700
 echo '--- what Chrome reports'
