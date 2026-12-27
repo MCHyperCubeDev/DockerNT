@@ -204,6 +204,39 @@ void advance() {  // with g_mu
 void submit(u32 serial);
 void outside();
 
+// How far the program may be ahead of the browser. What waits is old when it is seen, but someone far away has to have more on the
+// way at once: as much more as is drawn in the shortest time that an answer took lately. All under g_mu.
+struct Ahead {
+    using Clock = std::chrono::steady_clock;
+    struct Sent { u32 submission; Clock::time_point when; size_t bytes; bool present; };
+    std::deque<Sent> sent;
+    size_t bytes = 0;
+    u32 presents = 0;
+    double quickest[2] = {1e9, 1e9};  // seconds, in this span of time and in the one before
+    Clock::time_point since;
+
+    void went(u32 submission, size_t size, bool present) {
+        sent.push_back({submission, Clock::now(), size, present});
+        bytes += size, presents += present;
+    }
+    void came(u32 submission) {
+        const auto now = Clock::now();
+        for (; !sent.empty() && int(submission - sent.front().submission) >= 0; sent.pop_front()) {
+            const Sent& s = sent.front();
+            bytes -= s.bytes, presents -= s.present;
+            const double took = std::chrono::duration<double>(now - s.when).count();
+            if (now - since > std::chrono::seconds(5)) quickest[1] = quickest[0], quickest[0] = took, since = now;
+            quickest[0] = std::min(quickest[0], took);
+        }
+    }
+    bool too_far() const {
+        const double way = std::min({quickest[0], quickest[1], .3});
+        const u32 more = quickest[0] > 1e8 ? 0 : u32(way * 60);
+        return sent.size() > 6 + more * 6 || presents > 2 + more || (bytes > (4u << 20) && sent.size() > 1);
+    }
+} g_ahead;
+bool g_present = false;  // this submission shows something
+
 u32 g_number = 0;  // of this program at the gateway, once the browser can keep what is presented
 bool keepable(u32 format) { return (format >= 27 && format <= 29) || format == 87 || format == 88 || (format >= 90 && format <= 93); }
 
@@ -1290,6 +1323,11 @@ void submit(u32 serial) {
         g_slots.clear(), g_finished.clear();
     }
     message += end.s;
+    {
+        std::lock_guard lk(g_mu);
+        g_ahead.went(g_submission, message.size(), g_present);
+        g_present = false;
+    }
     Out::traffic[3] += link::send(message);
     ++Out::submissions;
     static const bool talk = [] {
@@ -1308,7 +1346,7 @@ void submit(u32 serial) {
     g_needs = false;
     std::unique_lock lk(g_mu);
     advance();
-    g_cv.wait(lk, [&] { return g_submission - 1 - g_acked <= 6; });
+    g_cv.wait(lk, [&] { return !g_ahead.too_far(); });
 }
 
 // ---- transfers ----
@@ -1507,6 +1545,7 @@ void run(const Command* c) {
         Image* im = g_images.get(k.image);
         if (!im || !im->id) break;
         flush_clears();
+        g_present = true;
         if (g_number && keepable(im->is.format) && im->is.samples <= 1 && k.pitch >= sizeof(KeptPicture)) {
             static u32 serial = 0;
             outside();
@@ -1833,6 +1872,7 @@ void take_done(u32 submission) {
         }
     std::erase_if(g_reads, [&](auto& r) { return r.second.submission <= submission; });
     g_acked = submission;
+    g_ahead.came(submission);
     advance();
     g_cv.notify_all();
 }
