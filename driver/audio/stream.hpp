@@ -8,6 +8,13 @@
 
 #include "../common/sound.hpp"
 
+// Who has the real devices: this library is built for x64 for the desktop in the browser.
+#if defined(__x86_64__) && !defined(__arm64ec__)
+#define PNT_HOST L"WebNT"
+#else
+#define PNT_HOST L"Android"
+#endif
+
 // A wave format this library can play and record: PCM of 8 to 32 bits or 32- and 64-bit float, any
 // number of channels, any rate.
 struct Format {
