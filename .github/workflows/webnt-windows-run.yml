@@ -12,6 +12,7 @@ on:
       - 'web/desktop/**'
       - 'tests/x64/desktop/windows.mjs'
       - 'scripts/*x64*'
+      - 'scripts/desktop_picture.py'
       - 'scripts/win11_x64_image.json'
       - '.github/workflows/webnt-windows-run.yml'
   workflow_dispatch:
@@ -23,7 +24,7 @@ concurrency:
 jobs:
   windows-programs:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - name: Tools
@@ -47,26 +48,14 @@ jobs:
           df -h . | tail -1
       - name: Console programs
         run: ./scripts/test_x64_windows.sh pnt
-      - name: The desktop, as a picture from the kernel
+      - name: The desktop and programs on it, as pictures from the kernel
         if: success() || failure()
         run: |
           pip install --break-system-packages -q pillow
           export WEBNT_PASSWORD=$(openssl rand -hex 12)
           echo "::add-mask::$WEBNT_PASSWORD"
           echo "WEBNT_PASSWORD=$WEBNT_PASSWORD" >> "$GITHUB_ENV"
-          WEBNT_SESSION=ci nohup ./scripts/run_desktop_x64.sh pnt --port 8080 > pnt/out/gateway.txt 2>&1 &
-          for _ in $(seq 60); do curl -sfo /dev/null http://127.0.0.1:8080/ && break; sleep 0.5; done
-          status=0
-          ./scripts/desktop_picture.py ci pnt/out/kernel.png || status=$?
-          # Into the log as well, so that it alone shows what there was to see.
-          python3 -c "
-          import base64, io, textwrap
-          from PIL import Image
-          out = io.BytesIO()
-          Image.open('pnt/out/kernel.png').save(out, 'JPEG', quality=60)
-          print('[picture kernel]'); print('\n'.join(textwrap.wrap(base64.b64encode(out.getvalue()).decode(), 4000))); print('[end of kernel]')" || true
-          tail -100 pnt/out/desktop.log | cut -c1-300
-          exit $status
+          ./scripts/test_x64_desktop.sh pnt
       - name: The desktop, in a browser
         if: success() || failure()
         run: |

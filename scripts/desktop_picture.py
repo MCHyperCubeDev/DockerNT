@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Writes what a session shows (pocketnt --session NAME) to a PNG file, straight from the kernel's frame buffer.
 
-    scripts/desktop_picture.py NAME FILE [--size 1280x800] [--wait 60] [--settle 8] [--input LINE]...
+    scripts/desktop_picture.py NAME FILE [--size 1280x800] [--wait 60] [--settle 8]
+                               [--run 'explorer.exe C:/Windows'] [--input LINE]...
 
-Waits until something has drawn a desktop, then for it to settle. Input lines (kernel/src/win32k/input.cpp) are sent
-before that. Fails if nothing has been drawn by then; the picture is written all the same.
+Waits until something has drawn a desktop and, with --run, until that program has a window; then for it to settle. Input
+lines (kernel/src/win32k/input.cpp) come after that. Fails if it does not come to it; the picture is written all the same.
 """
 import argparse
 import asyncio
@@ -50,22 +51,39 @@ async def main():
     parser.add_argument('--size', default='1280x800')
     parser.add_argument('--wait', type=float, default=60, help='seconds for something to be drawn')
     parser.add_argument('--settle', type=float, default=8, help='seconds more')
+    parser.add_argument('--run', help='a program to start, with arguments')
     parser.add_argument('--input', action='append', default=[])
     args = parser.parse_args()
     session = Session(args.session)
     await session.send('z ' + args.size.replace('x', ' '))
-    for line in args.input:
-        await session.send(line)
+    program = args.run.split()[0] if args.run else ''
+    if program:
+        await session.send('r\t' + args.run.replace(' ', '\t'))
+    windows = {}
 
     async def follow():
-        while await session.lines() is not None:
-            pass
+        while (lines := await session.lines()) is not None:
+            for line in lines:
+                if line.startswith('l '):  # l <hwnd> <minimized><TAB>program<TAB>title
+                    number, path, title = line.split('\t', 2)
+                    windows[number.split()[1]] = (path, title)
+                elif line.startswith('- '):
+                    windows.pop(line[2:], None)
+
+    def there():
+        return (session.memory and colours(session) >= 20 and
+                (not program or any(path.lower().endswith('\\' + program.lower()) for path, _ in windows.values())))
 
     following = asyncio.ensure_future(follow())
     until = time.monotonic() + args.wait
-    while time.monotonic() < until and not following.done() and (not session.memory or colours(session) < 20):
+    while time.monotonic() < until and not following.done() and not there():
         await asyncio.sleep(0.5)
+    came = there()
     await asyncio.sleep(args.settle)
+    if args.input and not following.done():
+        for line in args.input:
+            await session.send(line)
+        await asyncio.sleep(3)
     ended = following.done()
     following.cancel()
     if not session.memory:
@@ -73,8 +91,10 @@ async def main():
     n = colours(session)
     args.file.write_bytes(png(session.width, session.height, rows_of(session)))
     print(f'{args.file}: {session.width}x{session.height}, {n} colours in one line' + (', and the session has ended' if ended else ''))
-    if n < 20:
-        raise SystemExit('nothing has drawn a desktop')
+    for path, title in windows.values():
+        print(f'    {title}  ({path})')
+    if not came:
+        raise SystemExit(f'{program} has shown no window' if program and n >= 20 else 'nothing has drawn a desktop')
 
 
 if __name__ == '__main__':
