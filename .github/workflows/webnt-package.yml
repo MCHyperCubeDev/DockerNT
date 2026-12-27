@@ -159,9 +159,9 @@ jobs:
           image=${IMAGE,,}
           docker load -i webnt/webnt-image.tar.gz
           echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          for tag in "$GITHUB_SHA" v3 latest; do docker tag webnt "$image:$tag"; docker push -q "$image:$tag"; done
+          for tag in "$GITHUB_SHA" test; do docker tag webnt "$image:$tag"; docker push -q "$image:$tag"; done
           docker logout ghcr.io
-          ! docker manifest inspect "$image:latest" || { echo "everybody can read the image"; exit 1; }
+          ! docker manifest inspect "$image:test" || { echo "everybody can read the image"; exit 1; }
 
   windows:
     needs: package
