@@ -40,7 +40,7 @@ static void usage() {
                  "  --system       run PROGRAM as the system account, as services run\n"
                  "  -v, -vv        log more; -vv traces every system call\n"
                  "PROGRAM is a Windows path (C:\\Windows\\System32\\cmd.exe), a name in System32\n"
-                 "(cmd.exe), or a host path, which is reachable as drive Z:.\n"
+                 "(cmd.exe), or a host path, which is reachable as drive Z: (not on x64).\n"
                  "Environment:\n"
                  "  POCKETNT_ROOT         the root, when --root is not given\n"
                  "  POCKETNT_SCREEN       where the display is written, as a 32bpp BMP\n"

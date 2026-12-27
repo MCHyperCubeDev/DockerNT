@@ -41,11 +41,17 @@ if [[ $failed == 0 ]]; then
         --input 'k 13 1' --input 'k 13 0' --then 'About Version'
 fi
 # From the beginning and with an empty profile, several times: what goes wrong only now and then shows here.
+# The second page is from this computer: no site should have to serve a test that often, and Wikipedia soon refuses to.
+mkdir -p "$dir/out/pages"
+printf '<!doctype html><title>The second page</title><h1>The second page</h1><script>document.title += " " + 6 * 7</script>' > "$dir/out/pages/second.html"
+python3 -m http.server 8099 --bind 127.0.0.1 --directory "$dir/out/pages" >/dev/null 2>&1 &
+pages=$!
+trap 'kill $pages' EXIT
 for i in $(seq 25); do
     [[ $hung == 0 ]] || break
     ./scripts/desktop_picture.py test "$dir/out/end.png" --wait 4 --settle 0 --run $'taskkill.exe\t/f\t/im\tchrome.exe' >/dev/null 2>&1  # shows no window
     new="$chrome"$'\t'"$common"$'\t--user-data-dir=C:\\Users\\Public\\chrome'"$i"
-    for page in 'https://example.com/|Example Domain' 'https://en.wikipedia.org/wiki/Windows_NT|Windows NT'; do
+    for page in 'https://example.com/|Example Domain' 'http://127.0.0.1:8099/second.html|The second page 42'; do
         ./scripts/desktop_picture.py test "$dir/out/again.png" --run "$new"$'\t'"${page%|*}" --title "${page#*|}" --wait 45 --settle 1 && continue
         echo "FAIL  Chrome, time $i, ${page%|*}"
         failed=1 hung=1
