@@ -1,0 +1,75 @@
+// The gateway and its page in a real browser, against stand_in.py: who gets in, the pixels, the mouse and the keyboard.
+//   node tests/x64/desktop/gateway.mjs [folder that has node_modules/playwright]
+import {spawn} from 'node:child_process';
+import {createRequire} from 'node:module';
+import {strict as assert} from 'node:assert';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const {chromium} = createRequire(path.resolve(process.argv[2] ?? '.', 'x.js'))('playwright');
+const name = `webnt-test-${process.pid}`, port = 20000 + process.pid % 20000, url = `http://127.0.0.1:${port}/`;
+let told = '';
+const until = async (what, test) => {
+  for (let i = 0; i < 100; ++i) {
+    if (await test()) return console.log(`ok      ${what}`);
+    await new Promise(r => setTimeout(r, 100));
+  }
+  throw new Error(`${what}; the session was told:\n${told}`);
+};
+
+const host = spawn('python3', [path.join(here, 'stand_in.py'), name], {stdio: ['ignore', 'pipe', 'inherit']});
+host.stdout.on('data', d => told += d);
+const gateway = spawn('python3', [path.join(here, '../../../web/desktop/gateway.py'), name, '--port', port],
+                      {stdio: ['ignore', 'inherit', 'inherit'], env: {...process.env, WEBNT_PASSWORD: 'right & proper'}});
+const browser = await chromium.launch();
+try {
+  await until('the gateway answers', () => fetch(url).then(r => r.ok, () => false));
+  assert.equal((await fetch(url + 'desktop.js')).status, 401);
+  assert.equal((await fetch(url + 'session')).status, 401);
+  console.log('ok      nothing without the password');
+
+  const context = await browser.newContext({viewport: {width: 640, height: 480}});
+  const page = await context.newPage();
+  page.on('pageerror', e => { throw e; });
+  await page.goto(url);
+  await page.fill('#password', 'wrong');
+  await page.click('button');
+  await page.waitForSelector('#wrong:target');
+  await page.fill('#password', 'right & proper');
+  await page.click('button');
+  const pixel = (x, y) => page.evaluate(([x, y]) => [...document.getElementById('screen').getContext('2d').getImageData(x, y, 1, 1).data], [x, y]);
+  await until('the picture, with its colours', async () => String(await pixel(300, 200).catch(() => '')) === '32,64,96,255');
+  await until('the size of the page', () => told.includes('z 640 480\n'));
+  await until('the pointer', () => page.evaluate(() => document.getElementById('screen').style.cursor === 'text'));
+
+  await page.mouse.move(100, 50);
+  await page.mouse.down();
+  await until('a part that changed', async () => String(await pixel(100, 50)) === '255,128,0,255');
+  assert.equal(String(await pixel(89, 50)), '32,64,96,255');
+  await page.mouse.up();
+  await until('the mouse', () => told.includes('m 100 50 0\nm 100 50 1\nm 100 50 0\n'));
+  await page.mouse.wheel(0, 100);
+  await until('the wheel', () => told.includes('w -120\n'));
+  await page.keyboard.press('Shift+A');
+  await until('keys', () => told.includes('k 160 1\nk 65 1\nk 65 0\nk 160 0\n'));
+  await page.keyboard.insertText('记事本');
+  await until('text of an input method', () => told.includes('t 记事本\n'));
+
+  const cookie = (await context.cookies())[0];
+  assert.ok(cookie.httpOnly && cookie.sameSite === 'Strict');
+  const headers = {cookie: `webnt=${cookie.value}`, 'sec-websocket-key': 'x', upgrade: 'websocket', connection: 'Upgrade', origin: 'http://elsewhere.example'};
+  const http = await import('node:http');
+  const refused = await new Promise(done => http.get(url + 'session', {headers}, r => done(r.statusCode)).on('upgrade', () => done(101)));
+  assert.equal(refused, 403);
+  console.log('ok      not from the page of another site');
+
+  const second = await context.newPage();
+  await second.goto(url);
+  await until('who comes last has the desktop', async () => (await page.textContent('#say')).includes('another window'));
+  console.log('PASS: the desktop in a browser, against a stand-in for the session');
+} finally {
+  await browser.close();
+  host.kill();
+  gateway.kill();
+}

@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>WebNT</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #202020; color: #eee; font: 16px system-ui, sans-serif }
+  canvas { display: block; touch-action: none; outline: none }
+  /* Takes what the keyboard types, for the sake of input methods. It is where the pointer was last pressed. */
+  textarea { position: fixed; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; resize: none; pointer-events: none }
+  #say { position: fixed; inset: 0; display: grid; place-items: center; pointer-events: none }
+  #say:empty { display: none }
+</style>
+<canvas id="screen" width="0" height="0"></canvas>
+<textarea id="keys" autocapitalize="off" autocomplete="off" spellcheck="false" aria-label="Keyboard"></textarea>
+<div id="say" role="status">Connecting…</div>
+<script src="/desktop.js"></script>
+</html>

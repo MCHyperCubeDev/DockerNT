@@ -1,0 +1,335 @@
+#!/usr/bin/env python3
+"""Shows a session of the kernel (pocketnt --session NAME) in a browser, and sends the keyboard and the mouse back.
+
+    web/desktop/gateway.py NAME [--port 8080] [--run pntshell.exe]
+
+Whoever opens the page can do everything the user of the session can. So it needs the password, which is in
+WEBNT_PASSWORD or made up and printed; and without a certificate it only listens on this computer: use an SSH tunnel,
+or give --cert and --key. Needs nothing but Python.
+
+What goes over the WebSocket. To the browser, text: the session's own lines (kernel/src/win32k/host.cpp), of which it
+uses q, p, w, n and x, and "f <width> <height>" for the size of the screen. To the browser, binary: x, y, width and
+height as 16-bit little-endian numbers, then the pixels (BGRX) deflated. From the browser: "a" for each picture it has
+drawn, "z <width> <height>" for the size it wants, and input lines (kernel/src/win32k/input.cpp).
+"""
+import argparse
+import asyncio
+import base64
+import hashlib
+import hmac
+import http
+import mmap
+import os
+import re
+import secrets
+import socket
+import ssl
+import struct
+import sys
+import time
+import urllib.parse
+import zlib
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+FILES = {'/': ('index.html', 'text/html; charset=utf-8'), '/desktop.js': ('desktop.js', 'text/javascript; charset=utf-8')}
+MOST = 1 << 20          # bytes in one message from the browser: the clipboard's text is the longest
+UNSEEN = 2              # pictures on the way that the browser has not drawn yet
+# What a browser may say to the session. Starting programs (r) is not among it: that is what the desktop is for.
+ALLOWED = re.compile(r'(?:k \d{1,3} [01]|c \d{1,7}|m -?\d{1,5} -?\d{1,5} [0-7]|[wh] -?\d{1,5}|z \d{1,4} \d{1,4}|f|[tp] [^\r\n\0]*)')
+
+
+class Session:
+    """A connection to the session's host."""
+
+    def __init__(self, name):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.connect('\0' + name)
+        self.sock.setblocking(False)
+        self.rest = b''
+        self.memory = None
+        self.width = self.height = self.stride = self.offset = 0
+
+    async def send(self, line):
+        await asyncio.get_running_loop().sock_sendall(self.sock, line.encode() + b'\n')
+
+    async def lines(self):
+        """The next lines; None when the session has ended."""
+        loop = asyncio.get_running_loop()
+        while True:
+            try:
+                data, fds, _, _ = socket.recv_fds(self.sock, 1 << 16, 8)
+            except BlockingIOError:
+                ready = loop.create_future()
+                loop.add_reader(self.sock, lambda: ready.done() or ready.set_result(None))
+                try:
+                    await ready
+                finally:
+                    loop.remove_reader(self.sock)
+                continue
+            except ConnectionError:
+                return None
+            if not data:
+                return None
+            *whole, self.rest = (self.rest + data).split(b'\n')
+            out = [line.decode('utf-8', 'replace') for line in whole]
+            for line in out:
+                if line.startswith('f '):
+                    self.width, self.height, self.stride, self.offset = map(int, line.split()[1:5])
+            for fd in fds:
+                if self.memory:
+                    self.memory.close()
+                self.memory = mmap.mmap(fd, os.fstat(fd).st_size, mmap.MAP_SHARED, mmap.PROT_READ)
+                os.close(fd)
+            if out:
+                return out
+
+    def picture(self, x, y, w, h):
+        rows = memoryview(self.memory)
+        try:
+            pack = zlib.compressobj(1)
+            parts = [struct.pack('<4H', x, y, w, h)]
+            for row in range(y, y + h):
+                at = self.offset + row * self.stride + x * 4
+                parts.append(pack.compress(rows[at:at + w * 4]))
+            parts.append(pack.flush())
+            return b''.join(parts)
+        finally:
+            rows.release()
+
+    def close(self):
+        self.sock.close()
+        if self.memory:
+            self.memory.close()
+            self.memory = None
+
+
+class WebSocket:
+    """RFC 6455, as much as a browser needs."""
+
+    def __init__(self, reader, writer):
+        self.reader, self.writer = reader, writer
+
+    async def send(self, data):
+        kind, body = (1, data.encode()) if isinstance(data, str) else (2, data)
+        await self.frame(kind, body)
+
+    async def frame(self, kind, body):
+        n = len(body)
+        head = bytes([0x80 | kind])
+        head += bytes([n]) if n < 126 else struct.pack('>BH', 126, n) if n < 65536 else struct.pack('>BQ', 127, n)
+        self.writer.write(head + body)
+        await self.writer.drain()
+
+    async def receive(self):
+        """The next message as text; None at the end."""
+        whole = b''
+        while True:
+            a, b = await self.reader.readexactly(2)
+            n = b & 127
+            if n == 126:
+                n, = struct.unpack('>H', await self.reader.readexactly(2))
+            elif n == 127:
+                n, = struct.unpack('>Q', await self.reader.readexactly(8))
+            if not b & 128 or n + len(whole) > MOST:
+                return None
+            mask = await self.reader.readexactly(4)
+            body = await self.reader.readexactly(n)
+            if n:
+                key = (mask * (n // 4 + 1))[:n]
+                body = (int.from_bytes(body, 'big') ^ int.from_bytes(key, 'big')).to_bytes(n, 'big')
+            kind = a & 15
+            if kind == 8:
+                return None
+            if kind == 9:
+                await self.frame(10, body)
+            elif kind in (0, 1, 2):
+                whole += body
+                if a & 128:
+                    return whole.decode('utf-8', 'replace')
+
+
+class Gateway:
+    def __init__(self, name, password, secure):
+        self.name, self.password, self.secure = name, password, secure
+        self.cookie = secrets.token_urlsafe(32)
+        self.viewer = None     # the task that serves who looks at the moment
+        self.wrong = 0.0       # until when no password is tried
+
+    async def answer(self, writer, status, body=b'', kind='text/plain; charset=utf-8', more=()):
+        head = [f'HTTP/1.1 {status} {http.HTTPStatus(status).phrase}', f'Content-Type: {kind}', f'Content-Length: {len(body)}',
+                'Connection: close', 'Cache-Control: no-store', 'X-Content-Type-Options: nosniff', 'X-Frame-Options: DENY',
+                'Referrer-Policy: no-referrer',
+                "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; "
+                "form-action 'self'; base-uri 'none'; frame-ancestors 'none'", *more]
+        writer.write('\r\n'.join(head).encode() + b'\r\n\r\n' + body)
+        await writer.drain()
+
+    def known(self, headers):
+        for part in headers.get('cookie', '').split(';'):
+            name, _, value = part.strip().partition('=')
+            if name == 'webnt' and hmac.compare_digest(value.encode(), self.cookie.encode()):
+                return True
+        return False
+
+    async def connected(self, reader, writer):
+        try:
+            head = (await asyncio.wait_for(reader.readuntil(b'\r\n\r\n'), 10)).decode('latin-1').split('\r\n')
+            method, path, _ = head[0].split(' ', 2)
+            headers = {k.strip().lower(): v.strip() for k, _, v in (line.partition(':') for line in head[1:] if line)}
+            await self.request(reader, writer, method, path.partition('?')[0], headers)
+        except (ValueError, OSError, asyncio.IncompleteReadError, asyncio.LimitOverrunError, asyncio.TimeoutError):
+            pass
+        finally:
+            writer.close()
+
+    async def request(self, reader, writer, method, path, headers):
+        if path == '/login' and method == 'POST':
+            return await self.login(reader, writer, headers)
+        if method != 'GET':
+            return await self.answer(writer, 405)
+        if not self.known(headers):
+            if path != '/':
+                return await self.answer(writer, 401)
+            return await self.answer(writer, 200, (HERE / 'login.html').read_bytes(), FILES['/'][1])
+        if path == '/session':
+            return await self.session(reader, writer, headers)
+        if path not in FILES:
+            return await self.answer(writer, 404)
+        name, kind = FILES[path]
+        await self.answer(writer, 200, (HERE / name).read_bytes(), kind)
+
+    async def login(self, reader, writer, headers):
+        length = int(headers.get('content-length', '0'))
+        if not 0 <= length <= 4096:
+            return await self.answer(writer, 413)
+        form = urllib.parse.parse_qs((await asyncio.wait_for(reader.readexactly(length), 10)).decode('utf-8', 'replace'))
+        # One try a second, whoever asks: the password cannot be guessed, and the user hardly notices.
+        now = time.monotonic()
+        self.wrong, wait = max(self.wrong, now) + 1, max(0.0, self.wrong - now)
+        if wait > 5:
+            self.wrong -= 1
+            return await self.answer(writer, 429, b'Too many tries. Wait a few seconds.')
+        await asyncio.sleep(wait)
+        if not hmac.compare_digest(form.get('password', [''])[0].encode(), self.password.encode()):
+            return await self.answer(writer, 303, more=['Location: /#wrong'])
+        cookie = f'Set-Cookie: webnt={self.cookie}; Path=/; HttpOnly; SameSite=Strict' + ('; Secure' if self.secure else '')
+        await self.answer(writer, 303, more=['Location: /', cookie])
+
+    async def session(self, reader, writer, headers):
+        key = headers.get('sec-websocket-key')
+        origin = urllib.parse.urlsplit(headers.get('origin', '')).netloc
+        if headers.get('upgrade', '').lower() != 'websocket' or not key:
+            return await self.answer(writer, 400)
+        if origin != headers.get('host'):  # another site's page, with the user's cookie
+            return await self.answer(writer, 403)
+        accept = base64.b64encode(hashlib.sha1((key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()
+        writer.write(f'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n'.encode())
+        web = WebSocket(reader, writer)
+        if self.viewer:  # the desktop has one size: who comes last has it
+            self.viewer.cancel()
+        self.viewer = mine = asyncio.current_task()
+        try:
+            await self.show(web)
+        except asyncio.CancelledError:
+            await web.send('taken')
+        finally:
+            if self.viewer is mine:
+                self.viewer = None
+
+    async def show(self, web):
+        try:
+            session = Session(self.name)
+        except OSError:
+            return await web.send('x 0')
+        dirty = None            # what changed and has not been sent
+        free = UNSEEN
+        wake = asyncio.Event()
+
+        async def from_session():
+            nonlocal dirty
+            while (lines := await session.lines()) is not None:
+                for line in lines:
+                    if line.startswith('f '):
+                        dirty = (0, 0, session.width, session.height)
+                        await web.send(f'f {session.width} {session.height}')
+                    elif line.startswith('d '):
+                        x, y, w, h = map(int, line.split()[1:5])
+                        l, t, r, b = dirty or (x, y, x + w, y + h)
+                        dirty = (min(l, x), min(t, y), max(r, x + w), max(b, y + h))
+                    elif line[:2] in ('q ', 'p ', 'w ', 'n ', 'x '):
+                        await web.send(line)
+                wake.set()
+
+        async def from_browser():
+            nonlocal free
+            while (text := await web.receive()) is not None:
+                if text == 'a':
+                    free = min(free + 1, UNSEEN)
+                    wake.set()
+                elif ALLOWED.fullmatch(text):
+                    await session.send(text)
+
+        async def pictures():
+            nonlocal dirty, free
+            while True:
+                await wake.wait()
+                wake.clear()
+                if not dirty or not free or not session.memory:
+                    continue
+                l, t, r, b = dirty
+                l, t, r, b = max(l, 0), max(t, 0), min(r, session.width), min(b, session.height)
+                dirty = None
+                if l < r and t < b:
+                    free -= 1
+                    await web.send(session.picture(l, t, r - l, b - t))
+
+        tasks = [asyncio.ensure_future(f()) for f in (from_session, from_browser, pictures)]
+        try:
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            if tasks[0] in done:
+                await web.send('x 0')
+            for t in done:
+                t.result()
+        finally:
+            for t in tasks:
+                t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            session.close()
+
+
+async def main():
+    parser = argparse.ArgumentParser(description='Shows a session of the kernel in a browser.')
+    parser.add_argument('session', help='the NAME of pocketnt --session NAME')
+    parser.add_argument('--host', default='127.0.0.1')
+    parser.add_argument('--port', type=int, default=8080)
+    parser.add_argument('--cert', help='certificate chain (PEM), for HTTPS')
+    parser.add_argument('--key', help='its private key')
+    parser.add_argument('--run', action='append', default=[], metavar='PROGRAM', help='start this in the session first')
+    args = parser.parse_args()
+    if args.host not in ('127.0.0.1', '::1', 'localhost') and not args.cert:
+        parser.error('other computers can only be served with --cert and --key')
+    tls = None
+    if args.cert:
+        tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+        tls.load_cert_chain(args.cert, args.key)
+    password = os.environ.get('WEBNT_PASSWORD') or secrets.token_urlsafe(12)
+    if args.run:
+        session = Session(args.session)
+        for program in args.run:
+            await session.send('r\t' + program)
+        session.close()
+    gateway = Gateway(args.session, password, tls is not None)
+    server = await asyncio.start_server(gateway.connected, args.host, args.port, ssl=tls)
+    print(f'http{"s" if tls else ""}://{args.host}:{args.port}/', file=sys.stderr)
+    if 'WEBNT_PASSWORD' not in os.environ:
+        print(f'password: {password}', file=sys.stderr, flush=True)
+    async with server:
+        await server.serve_forever()
+
+
+if __name__ == '__main__':
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        pass
