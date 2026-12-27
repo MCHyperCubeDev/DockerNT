@@ -13,7 +13,7 @@ const picture = async (page, name) => {
 };
 const browser = await chromium.launch();
 try {
-  const page = await browser.newPage({viewport: {width: 1280, height: 800}});
+  const page = await browser.newPage({viewport: {width: 1280, height: 800}, ignoreHTTPSErrors: true});
   page.on('console', m => console.log(`[page] ${m.text()}`));
   await page.goto(url);
   await page.fill('input[type=password]', process.env.WEBNT_PASSWORD);

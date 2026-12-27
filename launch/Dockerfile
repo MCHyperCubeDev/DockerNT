@@ -8,7 +8,8 @@ RUN apt-get update -q \
 COPY webnt /opt/webnt
 # A new volume gets the owner of this directory.
 VOLUME /data
-USER 1000:1000
+# A platform that runs images mounts its own folder there, which may be root's: entry.sh makes it ours, and goes on as user 1000.
+# webnt.sh and webnt.ps1 start it as that user.
 EXPOSE 8080
 ENTRYPOINT ["/opt/webnt/entry.sh"]
-CMD ["run"]
+CMD ["serve"]

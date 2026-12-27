@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Installs Windows and runs the desktop: what the container does, and what webnt.sh starts where there is none. WEBNT_DATA is the
 # folder for the root filesystem, the password of the page and the logs; in the container it is a volume, /data.
+#   serve              what a platform that runs images needs: setup until there is a root, then run. Settings, all optional:
+#                      WEBNT_PASSWORD, or else one is made up and written to the log; PORT, 8080; WEBNT_DATA, /data
 #   run                shows the desktop at port WEBNT_PORT, 8080 in the container
 #   local LANGUAGE     makes the root from the Windows below WEBNT_HOST (setup/live.hpp)
 #   download LANGUAGE  makes it from the image Microsoft offers for download
@@ -35,11 +37,17 @@ secrets_of_page() {
     for name in password cookie; do
         [[ -s $data/$name ]] || (umask 077; python3 -c 'import secrets, sys; print(secrets.token_urlsafe(int(sys.argv[1])))' "$([[ $name == cookie ]] && echo 32 || echo 12)" > "$data/$name")
     done
-    WEBNT_PASSWORD=$(cat "$data/password")
     WEBNT_COOKIE=$(cat "$data/cookie")
+    if [[ ${WEBNT_SERVED:-} && ${WEBNT_PASSWORD:-} ]]; then
+        # Who logged in with another password has to do it again.
+        WEBNT_COOKIE=$(sha256sum <<< "$WEBNT_COOKIE $WEBNT_PASSWORD" | cut -d' ' -f1)
+    else
+        WEBNT_PASSWORD=$(cat "$data/password")
+    fi
     export WEBNT_PASSWORD WEBNT_COOKIE
     port=(--container --port 8080)
-    if [[ -n ${WEBNT_PORT:-} ]]; then port=(--port "$WEBNT_PORT"); fi
+    if [[ ${WEBNT_SERVED:-} ]]; then port=(--container --port "${PORT:-8080}")
+    elif [[ -n ${WEBNT_PORT:-} ]]; then port=(--port "$WEBNT_PORT"); fi
 }
 
 from_image() {  # FILE
@@ -51,8 +59,39 @@ from_image() {  # FILE
     "$here/pntsetup" install "$1" "$edition" "$data/new" --edge | progress
 }
 
-command=${1:-run}
+command=${1:-serve}
 case $command in
+serve)
+    if [[ $(id -u) == 0 ]]; then
+        mkdir -p "$data"
+        [[ $(stat -c %u "$data") == 1000 ]] || chown 1000:1000 "$data" || true
+        # Where that is not allowed we stay who we are: this is the platform's sandbox then.
+        if setpriv --reuid 1000 --regid 1000 --clear-groups true 2>/dev/null && setpriv --reuid 1000 --regid 1000 --clear-groups test -w "$data"; then
+            exec setpriv --reuid 1000 --regid 1000 --clear-groups --no-new-privs "$0" serve
+        fi
+    fi
+    [[ -w $data ]] || { echo "failed: $data cannot be written by user $(id -u). Mount the platform's storage there." >&2; exit 1; }
+    # The page can be reached from everywhere, and one can try a password a second.
+    if [[ ${WEBNT_PASSWORD:-} && ${#WEBNT_PASSWORD} -lt 12 ]]; then
+        echo "failed: WEBNT_PASSWORD is too short. It has to have 12 characters or more." >&2
+        exit 1
+    fi
+    export HOME=$data WEBNT_SERVED=1
+    if [[ ! ${WEBNT_PASSWORD:-} ]]; then
+        secrets_of_page
+        echo "The password of the page: $WEBNT_PASSWORD"
+        unset WEBNT_PASSWORD
+    fi
+    if [[ ! -d $root ]]; then
+        echo "There is no Windows yet: open the page and choose one."
+        "$0" setup &
+        page=$!
+        trap 'kill $page 2>/dev/null; exit 143' TERM INT
+        wait $page
+        trap - TERM INT
+    fi
+    exec "$0" run
+    ;;
 installed)
     [[ -d $root ]]
     ;;
@@ -110,7 +149,7 @@ run)
     wait $desktop || true
     ;;
 *)
-    echo "usage: run | setup | local LANGUAGE | download LANGUAGE | image | edge | installed" >&2
+    echo "usage: serve | run | setup | local LANGUAGE | download LANGUAGE | image | edge | installed" >&2
     exit 2
     ;;
 esac
