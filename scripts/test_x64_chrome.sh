@@ -64,7 +64,10 @@ end_chrome() {
     done
     echo "FAIL  taskkill left $(pgrep -xc chrome.exe) processes of Chrome before time $1, and said:"
     tail -n 30 "$said"
-    sudo ./scripts/stuck_x64.sh taskkill.exe | cut -c1-900 | head -200
+    # It asks services, and has been seen to wait for an answer: what do they do?
+    for name in taskkill.exe svchost.exe services.exe; do
+        sudo ./scripts/stuck_x64.sh "$name" | cut -c1-900 | head -1500
+    done
     return 1
 }
 for i in $(seq 25); do
