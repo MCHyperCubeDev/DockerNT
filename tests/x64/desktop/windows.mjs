@@ -21,9 +21,13 @@ s.connect('\\0' + sys.argv[1])
 s.sendall('\\t'.join(['r', *sys.argv[2:]]).encode() + b'\\n')`, session, ...program]);
 const browser = await chromium.launch();
 try {
+<<<<<<< HEAD
   const context = await browser.newContext({viewport: {width: 1280, height: 800}});
   await ears(context);
   const page = await context.newPage();
+=======
+  const page = await browser.newPage({viewport: {width: 1280, height: 800}, ignoreHTTPSErrors: true});
+>>>>>>> origin/claude/project-thread-7p2jv0
   page.on('console', m => console.log(`[page] ${m.text()}`));
   await page.goto(url);
   await page.fill('input[type=password]', process.env.WEBNT_PASSWORD);
@@ -112,7 +116,7 @@ try {
   if (window.length < 20) throw new Error('Notepad has not come');
   const usual = astray(window);
   let x = window[Math.floor(window.length / 2)][0] + 250;
-  let y = Math.max(8, window[0][1] - 36);  // its caption, above the menu
+  let y = window[0][1] + 10;  // its caption, which is white too
   await page.mouse.move(x, y);
   await page.mouse.down();
   let worst = 0, places = new Set(), looks = 0;

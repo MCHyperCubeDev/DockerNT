@@ -9,7 +9,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 image=webnt volume=webnt-data name=webnt
 # Nothing the containers do needs a privilege. Docker's own filter of system calls stays on.
-limits=(--cap-drop ALL --security-opt no-new-privileges)
+limits=(--user 1000:1000 --cap-drop ALL --security-opt no-new-privileges)
 data=${WEBNT_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/webnt}
 command=start how='' source='' port=8080 language=${LC_ALL:-${LC_MESSAGES:-${LANG:-en_US}}}
 usage() { sed -n '3,7s/^# *//p' "$0"; exit "$1"; }

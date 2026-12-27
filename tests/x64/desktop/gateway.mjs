@@ -86,7 +86,12 @@ try {
   const http = await import('node:http');
   const refused = await new Promise(done => http.get(url + 'session', {headers}, r => done(r.statusCode)).on('upgrade', () => done(101)));
   assert.equal(refused, 403);
-  console.log('ok      not from the page of another site');
+  const proxied = await new Promise(done => http.get(url + 'session', {headers: {...headers, 'x-forwarded-host': 'elsewhere.example'}}, r => done(r.statusCode))
+                                    .on('upgrade', (r, socket) => { socket.destroy(); done(101); }));
+  assert.equal(proxied, 101);
+  const login = await fetch(url + 'login', {method: 'POST', redirect: 'manual', headers: {'x-forwarded-proto': 'https'}, body: new URLSearchParams({password: 'right & proper'})});
+  assert.match(login.headers.get('set-cookie'), /; Secure/);
+  console.log('ok      not from the page of another site, but from behind a proxy');
 
   const second = await context.newPage();
   await second.goto(url);
