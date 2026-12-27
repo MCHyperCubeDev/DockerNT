@@ -135,6 +135,30 @@ jobs:
         if: always()
         with: {name: webnt-cloud-logs, path: out/, if-no-files-found: warn, retention-days: 1}
 
+  # Whoever may read the container package gets every tag in it: nothing in the earlier ones may be what does not belong there.
+  published:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[package]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          TOKEN: ${{ github.token }}
+          IMAGE: ghcr.io/${{ github.repository }}
+        run: |
+          image=${IMAGE,,}
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          pull=$(curl -sf -u "$GITHUB_ACTOR:$TOKEN" "https://ghcr.io/token?service=ghcr.io&scope=repository:${image#ghcr.io/}:pull" | jq -r .token)
+          failed=0
+          for tag in $(curl -sf -H "Authorization: Bearer $pull" "https://ghcr.io/v2/${image#ghcr.io/}/tags/list?n=1000" | jq -r '.tags[]'); do
+              echo "== $tag"; docker pull -q "$image:$tag" >/dev/null; docker save "$image:$tag" | python3 scripts/check_image.py || failed=1
+          done
+          docker logout ghcr.io
+          exit $failed
+
   # The image for platforms that take one from a registry: our own programs only.
   publish:
     needs: cloud
@@ -156,14 +180,7 @@ jobs:
           docker load -i webnt/webnt-image.tar.gz
           echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           for tag in "$GITHUB_SHA" test; do docker tag webnt "$image:$tag"; docker push -q "$image:$tag"; done
-          # Whoever may read the package gets every tag in it, so the earlier ones are looked at too.
-          pull=$(curl -sf -u "$GITHUB_ACTOR:$TOKEN" "https://ghcr.io/token?service=ghcr.io&scope=repository:${image#ghcr.io/}:pull" | jq -r .token)
-          failed=0
-          for tag in $(curl -sf -H "Authorization: Bearer $pull" "https://ghcr.io/v2/${image#ghcr.io/}/tags/list?n=1000" | jq -r '.tags[]'); do
-              echo "== $tag"; docker pull -q "$image:$tag" >/dev/null; docker save "$image:$tag" | python3 scripts/check_image.py || failed=1
-          done
           docker logout ghcr.io
-          exit $failed
 
   windows:
     needs: package
