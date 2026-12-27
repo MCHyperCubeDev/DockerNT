@@ -1,32 +1,19 @@
 # The package to run WebNT with, in Docker and directly, and the two ways it gets Windows: the download, on Linux, and the files of
 # the running Windows, in WSL 2. The package has our own programs only; nothing of Windows is cached or uploaded.
 name: WebNT package
+# It takes about 80 minutes of runners, so it runs when asked: by hand, or for a push whose last commit has [package] in its message.
 on:
   push:
     branches: [main, 'claude/**']
-    paths:
-      - 'launch/**'
-      - 'kernel/**'
-      - 'setup/**'
-      - 'shell/**'
-      - 'web/desktop/**'
-      - 'web/ui/**'
-      - 'scripts/build_pages.sh'
-      - 'scripts/*_package.sh'
-      - 'scripts/run_desktop_x64.sh'
-      - 'scripts/win11_x64_image*.json'
-      - 'tests/x64/*.py'
-      - 'tests/x64/cloud.sh'
-      - 'tests/x64/desktop/**'
-      - '.github/workflows/webnt-package.yml'
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
   group: webnt-package-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ contains(github.event.head_commit.message, '[package]') }}
 jobs:
   package:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[package]')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -65,7 +52,7 @@ jobs:
         with:
           name: webnt-x64
           path: build/package/webnt/
-          retention-days: 7
+          retention-days: 1
 
   linux:
     needs: package
@@ -125,7 +112,7 @@ jobs:
           grep -B3 -A3 'access violation' out/again/desktop.log || true
       - uses: actions/upload-artifact@v4
         if: always()
-        with: {name: "webnt-${{ matrix.how }}-linux-logs", path: out/, if-no-files-found: warn, retention-days: 7}
+        with: {name: "webnt-${{ matrix.how }}-linux-logs", path: out/, if-no-files-found: warn, retention-days: 1}
 
   cloud:
     needs: package
@@ -146,9 +133,10 @@ jobs:
       - run: tests/x64/cloud.sh out
       - uses: actions/upload-artifact@v4
         if: always()
-        with: {name: webnt-cloud-logs, path: out/, if-no-files-found: warn, retention-days: 7}
+        with: {name: webnt-cloud-logs, path: out/, if-no-files-found: warn, retention-days: 1}
 
-  # The image for platforms that take one from a registry: our own programs only. The repository is private, and so is the package.
+  # The image for platforms that take one from a registry: our own programs only. The package is private, though the
+  # repository is not.
   publish:
     needs: cloud
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/claude/project-thread-7p2jv0')
@@ -164,8 +152,8 @@ jobs:
           TOKEN: ${{ github.token }}
           IMAGE: ghcr.io/${{ github.repository }}
         run: |
-          [[ $(curl -s -o /dev/null -w '%{http_code}' "https://api.github.com/repos/$GITHUB_REPOSITORY") == 404 ]]  # private still
           image=${IMAGE,,}
+          ! docker manifest inspect "$image:test" >/dev/null 2>&1 || { echo "everybody can read the image"; exit 1; }
           docker load -i webnt/webnt-image.tar.gz
           echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           for tag in "$GITHUB_SHA" test; do docker tag webnt "$image:$tag"; docker push -q "$image:$tag"; done
@@ -234,4 +222,4 @@ jobs:
           Get-ChildItem $env:TEMP\wsl-crashes -ErrorAction SilentlyContinue
       - uses: actions/upload-artifact@v4
         if: always()
-        with: {name: webnt-x64-windows-logs, path: out/, if-no-files-found: warn, retention-days: 7}
+        with: {name: webnt-x64-windows-logs, path: out/, if-no-files-found: warn, retention-days: 1}
