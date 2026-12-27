@@ -101,7 +101,14 @@ jobs:
           export WEBNT_PASSWORD=$(docker exec webnt cat /data/password 2>/dev/null || cat ~/.local/share/webnt/password)
           npm --prefix build/browser-tool install --no-save --ignore-scripts --no-audit --no-fund playwright@1.66.1
           build/browser-tool/node_modules/.bin/playwright install --with-deps chromium >/dev/null
-          node tests/x64/desktop/windows.mjs http://127.0.0.1:8080/ out build/browser-tool
+          if [[ ${{ matrix.how }} == direct ]]; then  # sound too: a program that plays a tone on each side
+            pip install --break-system-packages -q ziglang==0.17.0
+            mkdir -p ~/.local/share/webnt/rootfs/t
+            python3 -m ziglang c++ -target x86_64-windows-gnu -O2 -s -fno-exceptions -fno-rtti -municode -Wl,--subsystem,windows \
+              -o ~/.local/share/webnt/rootfs/t/tone.exe tests/x64/desktop/tone.cpp -lwinmm
+            session=webnt
+          fi
+          node tests/x64/desktop/windows.mjs http://127.0.0.1:8080/ out build/browser-tool ${session:-}
       - name: After it was cut off while it wrote its caches
         if: matrix.how == 'direct'
         run: |
