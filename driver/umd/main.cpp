@@ -918,12 +918,13 @@ bool query_result(Use& u, Query& q, void* data, UINT size, bool may_flush, bool 
     return true;
 }
 void query_data(Handle h, Handle o, void* data, UINT size, UINT flags) {
-    bool ready;
+    bool ready, lost;
     {
         Use u(h);
         ready = query_result(u, *static_cast<Query*>(o.p), data, size, !(flags & 1), false);
+        lost = u.c.lost();
     }
-    if (!ready) dev(h).error(kStillDrawing);
+    if (!ready) dev(h).error(lost ? HRESULT(0x887A0005) : kStillDrawing);  // programs ask until there is an answer
 }
 void set_predicate(Handle h, Handle o, BOOL value) {
     Use u(h);

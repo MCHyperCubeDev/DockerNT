@@ -23,6 +23,7 @@ case $1 in
     # All of it, the programs and the gateway too: a session lives as long as any of its processes.
     trap 'kill -KILL -- -$desktop 2>/dev/null || true; wait $desktop 2>/dev/null || true; for _ in $(seq 50); do grep -q "@test\$" /proc/net/unix || break; sleep 0.1; done' EXIT
     for _ in $(seq 100); do grep -q 8123/ "$dir/out/gateway.txt" && break; sleep 0.2; done
+    [ "$1" = --traffic ] || timeout 60 python3 $work/away.py "$dir/pntgpu"
     # What /login would have given: Gateway.pass_until.
     cookie=$(python3 -c 'import hmac, sys, time; end = str(int(time.time()) + 7200); print(end + "." + hmac.new(sys.argv[1].encode(), end.encode(), "sha256").hexdigest())' "$WEBNT_COOKIE")
     code=0

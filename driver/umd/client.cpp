@@ -103,6 +103,7 @@ u32 Client::flush() {
 
 bool Client::wait(u32 serial) {
     if (int(serial - serial_) >= 0) flush();
+    if (header_->lost) return false;  // `completed` means nothing then
     for (int i = 0; i < 500; ++i) {
         if (done(serial)) return true;
         YieldProcessor();

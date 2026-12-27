@@ -14,11 +14,11 @@ import gateway  # noqa: E402
 
 class Bridge(gateway.Gateway):
     async def show(self, web):
-        self.gpus = gateway.Gpus(web.send)
+        self.gpus = gateway.Gpus(web.send, lambda: asyncio.sleep(0))
         try:
             while (text := await web.receive()) is not None:
-                if text == 'g':
-                    await self.gpus.start(self.name)
+                if text in ('g', 'g 0'):
+                    await self.gpus.start(self.name, text == 'g')
                     print('ready', flush=True)
         finally:
             self.gpus.stop()
