@@ -23,8 +23,10 @@ case $1 in
     # All of it, the programs and the gateway too: a session lives as long as any of its processes.
     trap 'kill -KILL -- -$desktop 2>/dev/null || true; wait $desktop 2>/dev/null || true; for _ in $(seq 50); do grep -q "@test\$" /proc/net/unix || break; sleep 0.1; done' EXIT
     for _ in $(seq 100); do grep -q 8123/ "$dir/out/gateway.txt" && break; sleep 0.2; done
+    # What /login would have given: Gateway.pass_until.
+    cookie=$(python3 -c 'import hmac, sys, time; end = str(int(time.time()) + 7200); print(end + "." + hmac.new(sys.argv[1].encode(), end.encode(), "sha256").hexdigest())' "$WEBNT_COOKIE")
     code=0
-    (cd "$tools" && DIR=$dir node "$OLDPWD/$work/${1#--}.mjs" http://127.0.0.1:8123/ $WEBNT_COOKIE) || code=$?
+    (cd "$tools" && DIR=$dir node "$OLDPWD/$work/${1#--}.mjs" http://127.0.0.1:8123/ "$cookie") || code=$?
     echo '--- the gateway'
     grep -v "^password:" "$dir/out/gateway.txt" | tail -20 || true
     echo '--- the kernel'
