@@ -15,6 +15,7 @@
 #endif
 #include <fcntl.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <time.h>
@@ -680,6 +681,10 @@ static void install_inherited(const BootSpec& spec) {
     *gp<u64>(pp + upp::Environment) = envp;
     *gp<u64>(pp + upp::EnvironmentSize) = env_chars * 2;
     *gp<u64>(p + peb::ProcessParameters) = pp;
+
+    // For ps and pgrep: every process of the session has the same command line otherwise.
+    std::string called = narrow(proc.image_path);
+    prctl(PR_SET_NAME, called.substr(called.find_last_of("\\/") + 1).c_str());
 
     // The initial thread.
     auto th = std::make_shared<Thread>();
