@@ -65,6 +65,8 @@ def main():
                     break
                 time.sleep(.2)
             print('GUI process result:', guest.poll(), flush=True)
+            print('Window creation trace:', flush=True)
+            print('\n'.join(line for line in text.splitlines() if '[win32k] window ' in line), flush=True)
             raise SystemExit('Win32 About dialog not verified; consult winver.log')
         finally:
             if guest.poll() is None:
