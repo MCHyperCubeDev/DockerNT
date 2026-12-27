@@ -26,7 +26,7 @@ try {
     await page.goto(`${address}?gpu=${gpu}`);
     await page.waitForFunction(() => Number(document.documentElement.dataset.pictures) > 0, null, {timeout: 60000});
     // Programs decide when they start.
-    docker('exec', 'cloud', 'python3', '/data/desktop_picture.py', 'webnt', '/data/out/edge.png', '--wait', '120', '--settle', '10', '--title', 'Drawn', '--run',
+    docker('exec', '-e', 'PYTHONPATH=/opt/webnt/web/desktop', 'cloud', 'python3', '/data/desktop_picture.py', 'webnt', '/data/out/edge.png', '--wait', '120', '--settle', '10', '--title', 'Drawn', '--run',
       ['C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', '--no-first-run', '--start-maximized', `--user-data-dir=C:\\Users\\Public\\edge${gpu}`,
         'data:text/html,<title>Drawn</title><body style="background:%2300c040">'].join('\t'));
     const jpeg = await page.screenshot({path: path.join(out, `edge_${gpu}.jpg`), type: 'jpeg', quality: 60});
@@ -43,7 +43,7 @@ try {
       failed = 1;
       console.log(`[picture edge_${gpu}]\n${jpeg.toString('base64').replace(/.{4000}/g, '$&\n')}\n[end of edge_${gpu}]`);
     }
-    docker('exec', 'cloud', 'python3', '/data/desktop_picture.py', 'webnt', '/data/out/edge.png', '--settle', '0', '--wait', '10', '--run', 'taskkill.exe\t/f\t/im\tmsedge.exe');
+    docker('exec', '-e', 'PYTHONPATH=/opt/webnt/web/desktop', 'cloud', 'python3', '/data/desktop_picture.py', 'webnt', '/data/out/edge.png', '--settle', '0', '--wait', '10', '--run', 'taskkill.exe\t/f\t/im\tmsedge.exe');
     await context.close();
   }
 } finally {
