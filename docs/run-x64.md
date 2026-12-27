@@ -1,0 +1,48 @@
+# Run WebNT on x64
+
+The package has our own programs only, once as a container image and once to run directly. Windows comes from one of two places the
+first time, and is kept in a Docker volume, `webnt-data`, or directly in `~/.local/share/webnt`:
+
+| Source | Where | What happens |
+| --- | --- | --- |
+| `download` | Linux, WSL, Windows | downloads the 6.2 GB image Microsoft publishes, checks its SHA-256, takes what is needed, deletes it |
+| `local` | Windows, WSL | copies the files of the Windows this computer runs |
+| a file | everywhere | takes them from an ISO, ESD or WIM file of Windows 11 Pro for x64 |
+
+All of them need a license for Windows 11.
+
+## Start
+
+|  | With Docker | Directly |
+| --- | --- | --- |
+| Windows | [Docker Desktop](https://www.docker.com/products/docker-desktop/), then `webnt.cmd` | WSL 2 with Ubuntu 24.04 (`wsl --install -d Ubuntu-24.04`), then `webnt.cmd -Direct` |
+| Linux or WSL | `./webnt.sh` | `./webnt.sh --direct` |
+
+Without an option they take Docker where it is there. On Windows they ask for the source. Running directly needs Python 3; the
+kernel is built for Ubuntu 24.04, and looks up names on the network with that system's C library.
+
+They then show the address and the password of the desktop. `stop`, `reinstall` and `uninstall` are the other commands;
+`--source`, `--port` and `--language` (`-Source`, `-Port`) the options. On a server the port is not open to others: reach it with
+`ssh -L 8080:127.0.0.1:8080 SERVER`.
+
+## What `local` reads
+
+- The containers see `C:\Windows`, `C:\Users\Default`, the common Start menu and the copy of the registry, all read-only, and only
+  while the files are copied. The desktop itself runs without any folder of the computer.
+- A running Windows keeps its registry locked. An administrator can have it write a copy (`reg save`), so Windows asks for
+  permission once. `SYSTEM`, `SOFTWARE` and `DEFAULT` are copied to a temporary folder and deleted when they are in the volume.
+- `SAM` and `SECURITY`, with the accounts and passwords, are not read. lsass makes new ones.
+- Installed programs do not come along, nor their shortcuts, and no personal folder.
+- Nothing older than Windows 11 24H2 has been tried.
+
+## What the programs may do
+
+Directly, Windows programs can do whatever the user who started them can, and reach that user's files as drive Z:; in WSL that
+includes `/mnt/c`. In a container they see the container only:
+
+`--cap-drop ALL --security-opt no-new-privileges`, as user 1000, under Docker's own seccomp filter: the kernel needs no more. The
+port is published on 127.0.0.1 only.
+
+## Build
+
+`scripts/build_package.sh` on Ubuntu 24.04 makes `build/package/webnt-x64.zip`. `.github/workflows/webnt-package.yml` runs both ways.

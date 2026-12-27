@@ -1,4 +1,4 @@
-# The kernel, the desktop's shell and its page; no file of Windows. scripts/build_docker.sh makes the folder this is built from.
+# The kernel, the desktop's shell and its page; no file of Windows. scripts/build_package.sh makes the folder this is built from.
 # The kernel looks up names with the C library of the system it was linked on, so this is that system.
 FROM ubuntu:24.04
 RUN apt-get update -q \

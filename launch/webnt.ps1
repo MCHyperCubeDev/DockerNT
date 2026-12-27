@@ -1,9 +1,12 @@
-﻿# Runs the desktop in Docker.   webnt [start|stop|reinstall|uninstall] [-Source local|download|FILE] [-Port 8080] [-NoBrowser]
+﻿# Runs the desktop in Docker, or without it in WSL 2.
+#   webnt [start|stop|reinstall|uninstall] [-Docker|-Direct] [-Source local|download|FILE] [-Port 8080] [-NoBrowser]
+# Without -Docker or -Direct it takes Docker if that is installed. -Direct takes the default distribution of WSL, or -Distro NAME.
 # Where Windows comes from the first time: "local" takes the files of the Windows this computer runs, "download" is 6 GB from
 # Microsoft, FILE is an ISO, ESD or WIM file. Nothing of this computer's Windows is changed: the containers see its folders
-# read-only, and only while the files are copied into a volume of Docker's.
+# read-only, and only while the files are copied into a volume of Docker's or into WSL.
 # "hives -Folder DIR" is for webnt.sh in WSL: only writes the copy of the registry.
-param([string]$Command = 'start', [string]$Source = '', [int]$Port = 8080, [switch]$NoBrowser, [string]$Folder)
+param([string]$Command = 'start', [string]$Source = '', [int]$Port = 8080, [switch]$NoBrowser, [switch]$Docker, [switch]$Direct,
+      [string]$Distro = '', [string]$Folder)
 $ErrorActionPreference = 'Stop'
 $image = 'webnt'; $volume = 'webnt-data'; $name = 'webnt'
 $zh = (Get-UICulture).Name -like 'zh*'
@@ -115,9 +118,35 @@ function Start-Desktop {
 }
 
 function Confirm-Loss {
-    $answer = Read-Host $(if ($zh) { '容器里的 Windows 和其中的所有文件会被删除（不影响本机）。输入 yes 继续' }
-                          else { 'The Windows in Docker and all files in it will be deleted; this computer keeps its own. Type yes to go on' })
+    $answer = Read-Host $(if ($zh) { 'WebNT 里的 Windows 和其中的所有文件会被删除（不影响本机）。输入 yes 继续' }
+                          else { 'The Windows of WebNT and all files in it will be deleted; this computer keeps its own. Type yes to go on' })
     if ($answer -ne 'yes') { exit 0 }
+}
+
+# Everything happens in webnt.sh, in WSL. This only starts it, and the browser.
+function Start-Direct {
+    if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) {
+        Stop-With 'This needs WSL 2 or Docker. As an administrator run: wsl --install -d Ubuntu-24.04' '需要 WSL 2 或 Docker。请用管理员身份运行：wsl --install -d Ubuntu-24.04'
+    }
+    $in = @(); if ($Distro) { $in = '-d', $Distro }
+    $options = '--direct', '--port', "$Port", '--language', (Get-UICulture).Name
+    if ($Source) {
+        if ($Source -notin 'local', 'download') { $Source = & wsl.exe @in --exec wslpath -a ((Resolve-Path $Source).Path -replace '\\', '/') }
+        $options += '--source', $Source
+    }
+    & wsl.exe @in --cd $PSScriptRoot --exec bash ./webnt.sh $Command @options
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    if ($Command -in 'start', 'reinstall') {
+        # WSL ends when nothing of Windows uses it: this does, for as long as the desktop runs.
+        Start-Process wsl.exe -WindowStyle Hidden -ArgumentList ($in + ('--cd', "`"$PSScriptRoot`"", '--exec', 'bash', './webnt.sh', 'wait', '--direct'))
+        if (-not $NoBrowser) { Start-Process "http://127.0.0.1:$Port/" }
+    }
+}
+
+if ($Command -in 'start', 'stop', 'reinstall', 'uninstall' -and
+    ($Direct -or (-not $Docker -and -not (Get-Command docker -ErrorAction SilentlyContinue)))) {
+    Start-Direct
+    exit 0
 }
 
 switch ($Command) {
@@ -144,6 +173,6 @@ switch ($Command) {
         Docker-Quietly image rm $image | Out-Null
     }
     default {
-        Say 'webnt [start|stop|reinstall|uninstall] [-Source local|download|FILE] [-Port 8080] [-NoBrowser]' 'webnt [start 启动|stop 停止|reinstall 重新安装|uninstall 删除] [-Source local|download|文件] [-Port 8080] [-NoBrowser]'
+        Say 'webnt [start|stop|reinstall|uninstall] [-Docker|-Direct] [-Source local|download|FILE] [-Port 8080] [-NoBrowser]' 'webnt [start 启动|stop 停止|reinstall 重新安装|uninstall 删除] [-Docker|-Direct 不用 Docker] [-Source local|download|文件] [-Port 8080] [-NoBrowser]'
     }
 }

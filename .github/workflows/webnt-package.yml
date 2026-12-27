@@ -1,28 +1,28 @@
-# The container image, and the two ways it gets Windows: the download on Linux, and the files of the running Windows, through
-# WSL 2. The image has our own programs only; nothing of Windows is cached or uploaded.
-name: WebNT in Docker
+# The package to run WebNT with, in Docker and directly, and the two ways it gets Windows: the download, on Linux, and the files of
+# the running Windows, in WSL 2. The package has our own programs only; nothing of Windows is cached or uploaded.
+name: WebNT package
 on:
   push:
     branches: [main, 'claude/**']
     paths:
-      - 'docker/**'
+      - 'launch/**'
       - 'kernel/**'
       - 'setup/**'
       - 'shell/**'
       - 'web/desktop/**'
-      - 'scripts/*docker*'
+      - 'scripts/*_package.sh'
       - 'scripts/run_desktop_x64.sh'
       - 'scripts/win11_x64_image*.json'
       - 'tests/x64/*.py'
-      - '.github/workflows/webnt-docker.yml'
+      - '.github/workflows/webnt-package.yml'
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: webnt-docker-${{ github.ref }}
+  group: webnt-package-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  image:
+  package:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -41,28 +41,32 @@ jobs:
             ~/.cache/ccache
           key: webnt-compilers-${{ github.sha }}
           restore-keys: webnt-compilers-
-      - run: shellcheck docker/*.sh scripts/*docker.sh
+      - run: shellcheck launch/*.sh scripts/*_package.sh
       - name: Build
         env:
           CMAKE_C_COMPILER_LAUNCHER: ccache
           CMAKE_CXX_COMPILER_LAUNCHER: ccache
-        run: ./scripts/build_docker.sh
+        run: ./scripts/build_package.sh
       - run: python3 tests/x64/test_live.py build/linux-x64/pntsetup
       - run: python3 tests/x64/test_fetch.py
       - uses: actions/upload-artifact@v4
         with:
-          name: webnt-docker
-          path: build/docker/webnt/
+          name: webnt-x64
+          path: build/package/webnt/
           retention-days: 7
 
   linux:
-    needs: image
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        how: [docker, direct]
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: {name: webnt-docker, path: webnt}
+        with: {name: webnt-x64, path: webnt}
       - name: What Microsoft offers in Chinese
         run: |
           curl -fsS "$(python3 -c 'import json; print(json.load(open("scripts/win11_x64_image.json"))["catalog"])')" -o /tmp/products.xml
@@ -76,14 +80,14 @@ jobs:
         run: |
           pip install --break-system-packages -q pillow
           sudo sysctl kernel.yama.ptrace_scope=1  # as Ubuntu has it
-          bash webnt/webnt.sh start --source download --language en-US
-      - run: ./scripts/test_docker.sh out
+          bash webnt/webnt.sh start --${{ matrix.how }} --source download --language en-US
+      - run: ./scripts/test_package.sh out ${{ matrix.how == 'direct' && '~/.local/share/webnt' || '' }}
       - uses: actions/upload-artifact@v4
         if: always()
-        with: {name: webnt-docker-linux-logs, path: out/, if-no-files-found: warn, retention-days: 7}
+        with: {name: webnt-${{ matrix.how }}-linux-logs, path: out/, if-no-files-found: warn, retention-days: 7}
 
   windows:
-    needs: image
+    needs: package
     runs-on: windows-2025
     timeout-minutes: 60
     defaults:
@@ -92,13 +96,13 @@ jobs:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: {name: webnt-docker, path: webnt}
+        with: {name: webnt-x64, path: webnt}
       - name: Docker in WSL 2
         run: |
           $env:WSL_UTF8 = 1
           wsl --version
           wsl --install -d Ubuntu-24.04 --no-launch
-          Start-Process wsl -ArgumentList '-d','Ubuntu-24.04','-u','root','--exec','sleep','infinity' -WindowStyle Hidden
+          wsl --set-default Ubuntu-24.04
           Start-Sleep 20
           wsl -l -v
           wsl -d Ubuntu-24.04 -u root -- bash -c 'uname -r; cat /proc/sys/kernel/yama/ptrace_scope; free -m; apt-get update -q >/dev/null && apt-get install -y -q docker.io python3-pil >/dev/null; for i in $(seq 30); do docker info -f "{{.OSType}} {{.SecurityOptions}}" && break; sleep 1; done; mount | grep /mnt/c'
@@ -115,12 +119,16 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8080/).StatusCode
           if (Get-ChildItem $env:TEMP -Filter 'webnt-*') { throw 'the copy of the registry is still there' }
-      - run: wsl -d Ubuntu-24.04 -u root -- ./scripts/test_docker.sh out
-      - name: Again, from WSL
+      - run: wsl -d Ubuntu-24.04 -u root -- ./scripts/test_package.sh out
+      - name: Again, without Docker
         run: |
-          wsl -d Ubuntu-24.04 -u root -- bash -c 'docker rm -f webnt; docker volume rm webnt-data; bash webnt/webnt.sh start --source local'
+          cmd /c "webnt\webnt.cmd stop < nul"
+          cmd /c "webnt\webnt.cmd start -Direct -Source local -NoBrowser < nul"
           if ($LASTEXITCODE) { exit 1 }
+          Start-Sleep 30  # WSL would have ended by then if nothing kept it
+          (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8080/).StatusCode
           if (Get-ChildItem $env:TEMP -Filter 'webnt-*') { throw 'the copy of the registry is still there' }
+      - run: wsl -d Ubuntu-24.04 -u root -- bash -c './scripts/test_package.sh out/direct ~/.local/share/webnt'
       - uses: actions/upload-artifact@v4
         if: always()
-        with: {name: webnt-docker-windows-logs, path: out/, if-no-files-found: warn, retention-days: 7}
+        with: {name: webnt-x64-windows-logs, path: out/, if-no-files-found: warn, retention-days: 7}

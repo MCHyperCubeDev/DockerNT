@@ -1,0 +1,207 @@
+#!/usr/bin/env bash
+# Runs the desktop on x64 Linux or in WSL, in Docker or directly.
+#   ./webnt.sh [start|stop|reinstall|uninstall] [--docker|--direct] [--source download|local|FILE] [--port 8080] [--language zh-CN]
+# Without --docker or --direct it takes Docker if that runs. Directly, everything is in ~/.local/share/webnt (WEBNT_DATA).
+# Where Windows comes from the first time: download, the default on Linux, is 6 GB from Microsoft; local, in WSL, takes the files
+# of the Windows around it, read-only; FILE is an ISO, ESD or WIM file.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+image=webnt volume=webnt-data name=webnt
+# Nothing the containers do needs a privilege. Docker's own filter of system calls stays on.
+limits=(--cap-drop ALL --security-opt no-new-privileges)
+data=${WEBNT_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/webnt}
+command=start how='' source='' port=8080 language=${LC_ALL:-${LC_MESSAGES:-${LANG:-en_US}}}
+usage() { sed -n '3,6s/^# *//p' "$0"; exit "$1"; }
+while (($#)); do
+    case $1 in
+    start | stop | reinstall | uninstall | wait) command=$1 ;;
+    --docker | --direct) how=${1#--} ;;
+    --source | --port | --language)
+        [[ $# -ge 2 ]] || usage 2
+        printf -v "${1#--}" %s "$2"
+        shift
+        ;;
+    -h | --help | help) usage 0 ;;
+    *) usage 2 ;;
+    esac
+    shift
+done
+language=${language%%.*} language=${language/_/-}
+[[ $language == ??-* ]] || language=en-US
+zh=''; [[ $language == zh* ]] && zh=1
+say() { if [[ $zh ]]; then echo "$2"; else echo "$1"; fi; }
+die() { say "$@" >&2; exit 1; }
+
+choose_how() {
+    local os
+    os=$(docker info -f '{{.OSType}}/{{.Architecture}}' 2>&1) || os="? $os"
+    [[ $how ]] || { [[ $os == linux/x86_64 ]] && how=docker || how=direct; }
+    if [[ $how == docker ]]; then
+        [[ $os == linux/x86_64 ]] || die "Docker for x64 Linux does not answer: $os" "没有可用的 x64 Linux 版 Docker：$os"
+        return
+    fi
+    [[ $(uname -sm) == 'Linux x86_64' ]] || die "This takes x64 Linux, not $(uname -sm)." "需要 x64 Linux，当前是 $(uname -sm)。"
+    [[ $(uname -r) != *-Microsoft ]] || die 'This is WSL 1. It takes WSL 2: wsl --set-version NAME 2' '当前是 WSL 1，需要 WSL 2：wsl --set-version 发行版名称 2'
+    command -v python3 >/dev/null || die 'Python 3 is missing: sudo apt install python3' '缺少 Python 3：sudo apt install python3'
+}
+
+load_image() {
+    if [[ $how == direct ]]; then  # on Linux's own disk, whatever unpacked this and wherever
+        stop
+        mkdir -p "$data"
+        rm -rf "$data/app"
+        cp -r "$here/app" "$data/app"
+        chmod +x "$data/app/"{entry.sh,pocketnt,pntsetup,scripts/run_desktop_x64.sh}
+    elif [[ -f $here/webnt-image.tar.gz ]]; then docker load -q -i "$here/webnt-image.tar.gz" >/dev/null
+    else docker image inspect "$image" >/dev/null 2>&1 || die "$here/webnt-image.tar.gz is missing." "缺少文件：$here/webnt-image.tar.gz"
+    fi
+}
+
+# Runs a command of entry.sh. Before it come options for docker, up to "--"; directly, the environment has what they say.
+entry() {
+    local options=()
+    while [[ $1 != -- ]]; do options+=("$1"); shift; done
+    shift
+    if [[ $how == docker ]]; then docker run --rm "${limits[@]}" "${options[@]}" -v "$volume:/data" "$image" "$@"
+    else
+        WEBNT_DATA=$data "$data/app/entry.sh" "$@"
+    fi
+}
+
+running() {  # directly: whether the desktop runs, and its process
+    pid=$(cat "$data/pid" 2>/dev/null) && [[ $(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null) == *"/entry.sh run "* ]]
+}
+
+stop() {
+    if [[ $how == docker ]]; then
+        docker rm -f "$name" >/dev/null 2>&1 || true
+    elif running; then
+        kill "$pid"
+        while running; do sleep 0.1; done
+        rm -f "$data/pid"
+    fi
+}
+
+confirm_loss() {
+    local answer
+    say 'The Windows of WebNT and all files in it will be deleted. Type yes to go on:' 'WebNT 里的 Windows 和其中的所有文件会被删除。输入 yes 继续：'
+    read -r answer
+    [[ $answer == yes ]] || exit 0
+}
+
+from_wsl() {
+    command -v powershell.exe >/dev/null || die 'Only WSL has a Windows to take the files of.' '只有在 WSL 里才能提取本机 Windows 的文件。'
+    # The current directory is no concern of these programs.
+    windows() { (cd /mnt/c && powershell.exe -NoProfile -ExecutionPolicy Bypass "$@" < /dev/null | tr -d '\r'); }
+    local all system public temp programs status=0
+    # shellcheck disable=SC2016  # PowerShell expands these
+    all=$(windows -Command '$env:SystemRoot; $env:PUBLIC; [IO.Path]::GetTempPath(); (Get-UICulture).Name; $env:ProgramData')
+    { read -r system; read -r public; read -r temp; read -r language; read -r programs; } <<< "$all"
+    system=$(wslpath "$system") public=$(dirname "$(wslpath "$public")") programs=$(wslpath "$programs")/Microsoft
+    hives=$(mktemp -d "$(wslpath "$temp")/webnt-XXXXXXXX") || die 'There is no temporary folder.' '无法建立临时文件夹。'
+    host=$(mktemp -d) || die 'There is no temporary folder.' '无法建立临时文件夹。'
+    trap 'rm -rf "$hives" "$host"' EXIT
+    windows -File "$(wslpath -w "$here/webnt.ps1")" hives -Folder "$(wslpath -w "$hives")" || die 'Windows did not write the copy of its registry.' '导出注册表副本失败。'
+    say 'Copying the files. This takes some minutes.' '正在复制系统文件，需要几分钟。'
+    if [[ $how == direct ]]; then
+        mkdir "$host/Users" "$host/ProgramData"
+        ln -s "$system" "$host/Windows"
+        ln -s "$public/Default" "$host/Users/Default"
+        ln -s "$programs" "$host/ProgramData/Microsoft"
+        ln -s "$hives" "$host/hives"
+    fi
+    WEBNT_HOST=$host entry --network none \
+        --mount "type=bind,source=$system,target=/host/Windows,readonly" \
+        --mount "type=bind,source=$public/Default,target=/host/Users/Default,readonly" \
+        --mount "type=bind,source=$programs/Windows/Start Menu,target=/host/ProgramData/Microsoft/Windows/Start Menu,readonly" \
+        --mount "type=bind,source=$hives,target=/host/hives,readonly" \
+        -- local "$language" || status=$?
+    rm -rf "$hives" "$host"
+    return $status
+}
+
+install() {
+    if [[ -z $source && -t 0 ]] && command -v powershell.exe >/dev/null; then
+        say 'Where should Windows come from?  1) the files of this computer  2) a download from Microsoft, 6 GB' \
+            '系统文件从哪里来？  1) 提取本机的 Windows  2) 从微软下载（约 6 GB）'
+        read -r source
+        [[ $source == 1 ]] && source=local
+        [[ $source == 2 ]] && source=download
+    fi
+    stop  # not while it uses the old files
+    case ${source:-download} in
+    local) from_wsl ;;
+    download)
+        say 'By downloading Windows you accept its license terms. You need a license for Windows 11.' '下载 Windows 即表示接受微软的许可条款，你需要有 Windows 11 许可证。'
+        entry -- download "$language"
+        ;;
+    *)
+        [[ -r $source ]] || die "There is no file $source." "找不到文件：$source"
+        source=$(realpath "$source")
+        WEBNT_IMAGE=$source entry --network none --mount "type=bind,source=$source,target=/image,readonly" -- image
+        ;;
+    esac || die 'Windows could not be installed.' '安装 Windows 失败。'
+}
+
+answers() {
+    local ask='import sys, urllib.request as u; u.build_opener(u.ProxyHandler({})).open("http://127.0.0.1:" + sys.argv[1] + "/")'
+    if [[ $how == docker ]]; then docker exec "$name" python3 -c "$ask" 8080 2>/dev/null
+    else running && python3 -c "$ask" "$port" 2>/dev/null
+    fi
+}
+
+start() {
+    stop
+    if [[ $how == docker ]]; then
+        docker run -d --init --name "$name" "${limits[@]}" -p "127.0.0.1:$port:8080" -v "$volume:/data" "$image" run >/dev/null ||
+            die "The desktop did not start. Is port $port in use? Try --port 8090" "桌面没有启动。端口 $port 可能被占用，可以试试 --port 8090"
+    else
+        # Not of this terminal: it goes on when that is closed.
+        WEBNT_DATA=$data WEBNT_PORT=$port setsid "$data/app/entry.sh" run > "$data/desktop.txt" 2>&1 < /dev/null &
+        echo $! > "$data/pid"
+    fi
+    local i=0 password
+    until answers; do
+        if ((++i >= 60)); then
+            if [[ $how == docker ]]; then docker logs --tail 30 "$name"; else tail -30 "$data/desktop.txt"; stop; fi
+            die "The desktop does not answer. If port $port is in use, try --port 8090" "桌面没有响应。如果端口 $port 被占用，可以试试 --port 8090"
+        fi
+        sleep 0.5
+    done
+    if [[ $how == docker ]]; then password=$(docker exec "$name" cat /data/password); else password=$(cat "$data/password"); fi
+    say "The desktop is at http://127.0.0.1:$port/  password: $password" "桌面地址：http://127.0.0.1:$port/  密码：$password"
+    if [[ $how == direct ]] && command -v powershell.exe >/dev/null; then
+        say 'WSL ends with its last window: leave this one open.' '关闭所有 WSL 窗口后 WSL 会停止，请保持这个窗口打开。'
+    elif ! command -v powershell.exe >/dev/null; then
+        say "On a server, first run on your own computer: ssh -L $port:127.0.0.1:$port SERVER" "如果这是远程服务器，先在自己电脑上运行：ssh -L $port:127.0.0.1:$port 服务器"
+    fi
+}
+
+choose_how
+case $command in
+start)
+    load_image
+    entry --network none -- installed || install
+    start
+    ;;
+reinstall)
+    confirm_loss
+    load_image
+    install
+    start
+    ;;
+stop) stop ;;
+wait) while [[ $how == direct ]] && running; do sleep 2; done ;;  # for webnt.ps1: keeps WSL up
+uninstall)
+    confirm_loss
+    stop
+    if [[ $how == docker ]]; then
+        docker volume rm "$volume" >/dev/null
+        docker image rm "$image" >/dev/null
+    else
+        # What entry.sh made, and nothing else that may be in this folder.
+        for made in app rootfs rootfs.images new old out password pid pocketnt desktop.txt install.txt windows.esd windows.esd.part; do rm -rf "${data:?}/$made"; done
+        rmdir "$data" 2>/dev/null || true
+    fi
+    ;;
+esac

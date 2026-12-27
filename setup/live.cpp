@@ -7,6 +7,8 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <climits>
+#include <cstdlib>
 #include <cstring>
 
 namespace setup {
@@ -103,6 +105,11 @@ struct Reader {
             if (name.empty()) return;
             path += "/" + name;
             const bool last = b == part.size();
+            if (!last) {  // the way there may be a link: webnt.sh makes such a folder
+                char real[PATH_MAX];
+                if (!realpath(path.c_str(), real)) return;
+                path = real;
+            }
             add(*n, name, path, last ? depth : 0);
             Node* next = nullptr;
             for (auto& c : n->children)
@@ -126,7 +133,7 @@ void read_live(const std::string& host, const std::vector<std::string>& parts, L
         if (!same_name(w->name, "Windows")) continue;
         for (auto& s : w->children) {
             if (!same_name(s->name, "WinSxS")) continue;
-            const std::string path = host + "/" + w->name + "/" + s->name;
+            const std::string path = host + "/" + w->name + "/" + s->name;  // a link in it is followed here too
             for (const std::string& name : r.names(path)) {
                 const std::string n = lower(name);
                 if (n.rfind("amd64_microsoft.windows.c", 0) == 0 && n.find("controls") != std::string::npos &&

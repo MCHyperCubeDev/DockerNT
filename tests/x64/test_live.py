@@ -84,6 +84,19 @@ class LiveTests(unittest.TestCase):
         self.assertEqual((self.out / 'Windows/System32/comctl32.dll').read_bytes(), b'26100.4202')
         self.assertEqual((self.out / 'Windows/System32/zh-CN/comctl32.dll.mui').read_bytes(), b'26100.4202')
 
+    def test_a_folder_of_links(self):  # what webnt.sh makes in WSL
+        self.file(MENU + 'Paint.lnk', b'L\0C:\\Windows\\system32\\mspaint.exe\0')
+        self.file(CONTROLS + '26100.1_none_0/comctl32.dll', b'6')
+        c, self.host = self.host, Path(self.folder.name, 'links')
+        for folder in ('Users', 'ProgramData'):
+            (self.host / folder).mkdir(parents=True)
+        for link in ('Windows', 'Users/Default', 'ProgramData/Microsoft', 'hives'):
+            (self.host / link).symlink_to(c / link)
+        self.assertEqual(self.live(), 0, self.said)
+        self.assertEqual((self.out / 'Windows/System32/comctl32.dll').read_bytes(), b'6')
+        for path in ('Users/user/NTUSER.DAT', MENU + 'Paint.lnk', 'Windows/System32/config/SOFTWARE'):
+            self.assertTrue(self.has(path), path)
+
     def test_shortcuts(self):
         self.file(MENU + 'Notepad.lnk', b'L\0' + '%windir%\\system32\\notepad.exe'.encode('utf-16-le'))
         self.file(MENU + 'Paint.lnk', b'L\0C:\\Windows\\system32\\mspaint.exe\0')

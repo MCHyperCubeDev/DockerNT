@@ -1,4 +1,4 @@
-"""docker/fetch.py against a server that breaks the connection."""
+"""launch/fetch.py against a server that breaks the connection."""
 import contextlib
 import hashlib
 import http.server
@@ -9,7 +9,7 @@ import threading
 import unittest
 from pathlib import Path
 
-spec = importlib.util.spec_from_file_location('fetch', Path(__file__).resolve().parents[2] / 'docker/fetch.py')
+spec = importlib.util.spec_from_file_location('fetch', Path(__file__).resolve().parents[2] / 'launch/fetch.py')
 fetch = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fetch)
 DATA = bytes(range(256)) * 20_000

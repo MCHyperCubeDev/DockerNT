@@ -1,2 +1,3 @@
-docker/webnt.cmd -text
+launch/webnt.cmd -text
 *.sh text eol=lf
+launch/README.txt -text

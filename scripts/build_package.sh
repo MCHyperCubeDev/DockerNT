@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Builds the container image webnt, and build/docker/webnt-docker.zip: the image with the scripts that start it on Windows.
+# Builds the container image webnt, and build/package/webnt-x64.zip: the image, the same programs to run without Docker (app/),
+# and the scripts that start them on Linux and Windows.
 # Needs what build_kernel_x64.sh and build_shell.sh need, docker and zip.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -9,14 +10,14 @@ if [[ ${1:-} != --packed-only ]]; then
     ./scripts/build_shell.sh x86_64
     ./scripts/build_driver.sh
 fi
-out=build/docker
+out=build/package
 rm -rf "$out"
 app=$out/context/webnt
 mkdir -p "$app/scripts" "$app/web"
-cp docker/Dockerfile "$out/context/"
+cp launch/Dockerfile "$out/context/"
 strip -o "$app/pocketnt" build/linux-x64/pocketnt
 strip -o "$app/pntsetup" build/linux-x64/pntsetup
-cp build/guest/x64/pntshell.exe docker/entry.sh docker/fetch.py LICENSE scripts/win11_x64_image*.json "$app/"
+cp build/guest/x64/pntshell.exe launch/entry.sh launch/fetch.py LICENSE scripts/win11_x64_image*.json "$app/"
 cp build/guest/pntaudio64.dll "$app/pntaudio.dll"
 cp build/guest/pntd3d64.dll "$app/pntd3d.dll"
 cp scripts/run_desktop_x64.sh "$app/scripts/"
@@ -26,6 +27,7 @@ rm -rf "$app/web/desktop/__pycache__"
 docker build ${DOCKER_BUILD_OPTIONS:-} -t webnt "$out/context"
 mkdir "$out/webnt"
 docker save webnt | gzip -9 > "$out/webnt/webnt-image.tar.gz"
-cp docker/webnt.cmd docker/webnt.ps1 docker/webnt.sh LICENSE "$out/webnt/"
-(cd "$out" && zip -qr webnt-docker.zip webnt)
-ls -l "$out/webnt" "$out/webnt-docker.zip"
+cp -r "$app" "$out/webnt/app"
+cp launch/webnt.cmd launch/webnt.ps1 launch/webnt.sh launch/README.txt LICENSE "$out/webnt/"
+(cd "$out" && zip -qr webnt-x64.zip webnt)
+ls -l "$out/webnt" "$out/webnt-x64.zip"
