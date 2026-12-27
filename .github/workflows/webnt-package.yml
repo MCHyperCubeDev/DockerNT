@@ -118,6 +118,8 @@ jobs:
           wsl -l -v
           wsl -d Ubuntu-24.04 -u root --exec bash tests/x64/prepare_wsl.sh
           if ($LASTEXITCODE) { exit 1 }
+          # Docker Desktop keeps its WSL running. Here it would end when no program of Windows uses it.
+          Start-Process wsl -WindowStyle Hidden -ArgumentList '-d', 'Ubuntu-24.04', '-u', 'root', '--exec', 'sleep', 'infinity'
           # What Docker Desktop would have put there.
           mkdir shim | Out-Null
           "@python `"$PWD\tests\x64\docker_in_wsl.py`" %*" | Out-File -Encoding ascii shim\docker.cmd

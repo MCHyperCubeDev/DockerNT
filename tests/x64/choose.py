@@ -17,11 +17,15 @@ opener.open(url + '/login', urllib.parse.urlencode({'password': os.environ['WEBN
 request = urllib.request.Request(url + '/install', json.dumps({'source': source, 'language': language}).encode(), {'Origin': url})
 print('install:', opener.open(request).status, flush=True)
 before, until = None, time.monotonic() + 1500
+answered = time.monotonic()
 while time.monotonic() < until:
     try:
         state = json.load(opener.open(url + '/state', timeout=10))
+        answered = time.monotonic()
     except OSError as e:  # between the one page and the other
         state = {'phase': f'nobody answers ({type(e).__name__})'}
+        if time.monotonic() - answered > 120:
+            sys.exit('nobody answers any more')
     setup = state.get('setup', {})
     now = (state['phase'], setup.get('step'), int(10 * setup.get('done', 0) / (setup.get('total') or 1)))
     if now != before:
