@@ -161,7 +161,7 @@ jobs:
 
   # The image for platforms that take one from a registry: our own programs only.
   publish:
-    needs: cloud
+    needs: [cloud, linux, windows]
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/claude/project-thread-7p2jv0')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -179,7 +179,7 @@ jobs:
           image=${IMAGE,,}
           docker load -i webnt/webnt-image.tar.gz
           echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          for tag in "$GITHUB_SHA" test; do docker tag webnt "$image:$tag"; docker push -q "$image:$tag"; done
+          for tag in "$GITHUB_SHA" test v3; do docker tag webnt "$image:$tag"; docker push -q "$image:$tag"; done
           docker logout ghcr.io
 
   windows:
