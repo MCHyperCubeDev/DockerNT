@@ -36,6 +36,8 @@ const server = spawn('python3', ['-m', 'http.server', '8099', '--bind', '127.0.0
 const browser = await chromium.launch({channel: 'chromium', args: [
   '--use-gl=angle', '--use-angle=swiftshader', '--use-vulkan=swiftshader', '--use-webgpu-adapter=swiftshader', '--enable-features=Vulkan',
   '--enable-unsafe-webgpu', '--enable-unsafe-swiftshader', '--disable-dev-shm-usage']});
+const small = png => execFileSync('ffmpeg', ['-loglevel', 'error', '-i', '-', '-vf', 'scale=192:108:flags=area', '-pix_fmt', 'gray', '-f', 'rawvideo', '-'], {input: png});
+const difference = (a, b) => a.reduce((sum, v, i) => sum + Math.abs(v - b[i]), 0) / a.length;
 const log = path.join(dir, 'out/desktop.log');
 const programs = {
   Chrome: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
@@ -48,7 +50,7 @@ try {
     await context.addCookies([{name: 'webnt', value: cookie, url: address}]);
     const page = await context.newPage();
     let pictures = 0, pictureBytes = 0, presents = 0;
-    page.on('websocket', s => s.on('framereceived', ({payload}) => {
+    page.on('websocket', s => s.url().includes('/gpu/') || s.on('framereceived', ({payload}) => {
       if (typeof payload === 'string') presents += payload.startsWith('k ');
       else if (payload.readUInt16LE(4)) ++pictures, pictureBytes += payload.length;
     }));
@@ -86,6 +88,24 @@ try {
       const jpeg = await page.screenshot({type: 'jpeg', quality: 50});
       console.log(`[picture ${name}_${gpu}]\n${jpeg.toString('base64').replace(/.{4000}/g, '$&\n')}\n[end of ${name}_${gpu}]`);
       result((await page.evaluate(() => document.querySelectorAll('#behind canvas').length) > 0) === (gpu !== '0'), `${name} is drawn ${gpu === '0' ? 'by the processor' : 'by the browser\'s GPU'}`);
+    }
+    if (there && gpu !== '0') {
+      // The page is loaded again, as when a connection broke; then by a browser without WebGPU. What the program had on the GPU is gone.
+      open('one.html', 'First article');
+      await wait(4000);
+      const before = small(await page.screenshot());
+      for (const [how, query] of [['the page is loaded again', 'any'], ['a browser without WebGPU takes over', '0']]) {
+        await page.goto(`${address}?gpu=${query}`);
+        const began = Date.now();
+        let off = 255, shot;
+        do {
+          await wait(1000);
+          off = difference(before, small(shot = await page.screenshot()));
+        } while (off > 4 && Date.now() - began < 45000);
+        const canvases = await page.evaluate(() => document.querySelectorAll('#behind canvas').length);
+        result(off <= 4, `${name} shows the same after ${how}: ${((Date.now() - began) / 1000).toFixed(0)} s, difference ${off.toFixed(1)}, drawn by the ${canvases ? 'GPU' : 'processor'}`);
+        if (off > 4) console.log(`[picture ${name}_again_${query}]\n${(await page.screenshot({type: 'jpeg', quality: 40})).toString('base64').replace(/.{4000}/g, '$&\n')}\n[end of ${name}_again_${query}]`);
+      }
     }
     spawnSync('python3', [path.join(root, 'scripts/desktop_picture.py'), 'test', path.join(dir, 'out/traffic.png'), '--size', '1920x1080', '--settle', '0', '--wait', '3',
       '--run', `taskkill.exe\t/f\t/im\t${path.win32.basename(program)}`], {stdio: 'ignore'});
