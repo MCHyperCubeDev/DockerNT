@@ -160,7 +160,14 @@ install_in_browser() {
     fi
     launch setup "${options[@]}"
     say 'Open the page and choose there where Windows comes from. Leave this running until the desktop is there.' '请打开网页，在里面选择系统文件来源。桌面出现之前不要关闭这里。'
+    local told=0 failed
     while alive; do
+        failed=$(all_log | grep '^failed: ' | tail -n "+$((told + 1))") || true
+        if [[ $failed ]]; then
+            told=$((told + $(wc -l <<< "$failed")))
+            all_log | tail -n 9
+            say 'That did not work. The page says why, and you can choose again there.' '安装没有成功，原因见上面和网页。可以在网页里重新选择。'
+        fi
         if [[ ${hives:-} && -e $hives/request ]]; then
             rm -f "$hives/request"
             if save_hives; then echo "ok $language" > "$hives/answer"; else echo refused > "$hives/answer"; fi
@@ -175,6 +182,7 @@ alive() {
     if [[ $how == docker ]]; then [[ $(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null) == true ]]; else running; fi
 }
 
+all_log() { if [[ $how == docker ]]; then docker logs "$name" 2>&1; else cat "$data/desktop.txt"; fi; }
 show_log() { if [[ $how == docker ]]; then docker logs --tail 30 "$name"; else tail -30 "$data/desktop.txt"; fi; }
 
 answers() {
@@ -222,6 +230,9 @@ start() {
 get_windows() { if [[ $source ]]; then install; else install_in_browser; fi; }
 
 choose_how
+if [[ $command == start || $command == reinstall ]]; then
+    if [[ $how == docker ]]; then say 'Runs in Docker.' '运行方式：Docker'; else say 'Runs directly, without Docker.' '运行方式：直接运行，不用 Docker'; fi
+fi
 case $command in
 start)
     load_image

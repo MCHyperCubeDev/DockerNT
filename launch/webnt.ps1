@@ -105,6 +105,7 @@ function Install-Windows {
 
 # Asks in the browser instead, and stays until Windows is installed. Then the container that sees this Windows' folders is gone.
 function Install-InBrowser {
+    $told = 0
     $hives = New-Hives
     try {
         Start-Container 'setup' (@('-e', 'WEBNT_LOCAL=1') + (Get-Mounts $hives))
@@ -116,6 +117,13 @@ function Install-InBrowser {
                 $p = Start-Process powershell.exe -Wait -PassThru -NoNewWindow -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", 'hives', '-Folder', "`"$hives`""
                 [IO.File]::WriteAllText("$hives\answer", $(if ($p.ExitCode) { 'refused' } else { "ok $((Get-UICulture).Name)" }))
             }
+            $log = @(Get-Log)
+            $failed = @($log -match '^failed: ').Count
+            if ($failed -gt $told) {
+                $told = $failed
+                $log | Select-Object -Last 9 | ForEach-Object { Write-Host $_ }
+                Say 'That did not work. The page says why, and you can choose again there.' '安装没有成功，原因见上面和网页。可以在网页里重新选择。'
+            }
             Start-Sleep -Milliseconds 500
         }
     }
@@ -126,6 +134,9 @@ function Install-InBrowser {
     }
     $script:NoBrowser = $true  # it is open, and goes on by itself
 }
+
+# Docker writes what the container said to its own standard error, which PowerShell 5 would take for errors.
+function Get-Log { $ErrorActionPreference = 'Continue'; & docker logs $name 2>&1 | ForEach-Object { "$_" } }
 
 function Test-Installed { Docker-Quietly run --rm @limits --network none -v "${volume}:/data" $image installed }
 function Get-Windows { if ($Source) { Install-Windows } else { Install-InBrowser } }
@@ -189,6 +200,7 @@ if ($Command -in 'start', 'stop', 'reinstall', 'uninstall' -and
     exit 0
 }
 
+if ($Command -in 'start', 'reinstall') { Say 'Runs in Docker.' '运行方式：Docker' }
 switch ($Command) {
     'start' {
         Test-Docker

@@ -51,8 +51,27 @@ try {
   await page.click('text=进入');
   await page.waitForSelector('[data-source=local]');
   await picture('choose');
-  assert.equal((await fetch(url + 'install', {method: 'POST', body: '{"source":"download"}', headers: {cookie: 'webnt=the-same-cookie', origin: 'http://elsewhere'}})).status, 403);
+  assert.equal((await fetch(url + 'install', {method: 'POST', body: '{"source":"download"}', headers: {cookie: 'webnt=the-same-cookie'}})).status, 403);
   console.log('ok      nothing for the page of another site');
+
+  // More than there is room for: what the page says when it knows, and when only the server does.
+  const large = path.join(folder, 'large.iso');
+  fs.writeFileSync(large, '');
+  fs.truncateSync(large, 19e9);
+  const room = async free => page.route('**/state', async route => {
+    const answer = await route.fetch(), state = await answer.json();
+    if (state.setup) state.setup.free = free;
+    await route.fulfill({response: answer, json: state});
+  });
+  await room(3e9);
+  await page.waitForTimeout(1000);
+  await page.click('[data-source=image]');
+  await page.setInputFiles('input[type=file]', large);
+  await page.click('#install');
+  await page.waitForSelector('#error >> text=需要 24.0 GB，只剩 3.0 GB');
+  await picture('space');
+  await page.unroute('**/state');
+  console.log('ok      a file there is no room for');
 
   await page.click('[data-source=download]');
   await page.click('text=简体中文');  // the other language, and back

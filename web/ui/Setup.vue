@@ -18,7 +18,6 @@ const NOTES = {
 const ERRORS = {
   permission: text('Without the permission the registry cannot be read. Try again, or download Windows.', '没有获得授权，无法读取注册表。可以重试，或改为下载。'),
   upload: text('The file did not arrive whole. Choose it again.', '文件没有传完，请重新选择。'),
-  space: text('There is not enough space for this file.', '空间不足，放不下这个文件。'),
 };
 </script>
 
@@ -45,6 +44,13 @@ const sources = computed(() => [
 ]);
 
 const step = computed(() => sending.value && phase.value === 'choose' ? STEPS[source.value][0] : phase.value === 'working' ? state.value.step : 'start');
+const why = computed(() => {
+  if (error.value !== 'space') return ERRORS[error.value] ?? error.value;
+  const {free, needs} = state.value, gb = n => (n / 1e9).toFixed(1);
+  const needed = gb(needs[source.value] + (source.value === 'image' ? file.value?.size ?? 0 : 0));
+  return text(`There is not enough space where WebNT keeps its files: ${needed} GB are needed, ${gb(free)} GB are free.`,
+              `WebNT 存放文件的磁盘空间不足：需要 ${needed} GB，只剩 ${gb(free)} GB。`);
+});
 const steps = computed(() => {
   const list = STEPS[source.value || {permission: 'local', copy: 'local', upload: 'image'}[step.value] || 'download'];
   return list.map((name, i) => ({name, is: Math.sign(i - list.indexOf(step.value))}));  // -1 done, 0 now, 1 to come
@@ -56,6 +62,8 @@ const told = computed(() => {
   return `${(done / 1e9).toFixed(1)} / ${(total / 1e9).toFixed(1)} GB`;
 });
 
+const headers = {'X-WebNT': '1'};  // setup.py wants it
+let broken = false;  // a request ended without an answer
 async function look() {
   try {
     const answer = await fetch('/state', {cache: 'no-store'});
@@ -63,7 +71,8 @@ async function look() {
     const now = await answer.json();
     if (now.phase === 'desktop') return location.reload();  // this page's address shows it now
     if (!source.value && now.phase === 'choose') source.value = now.setup.local ? 'local' : 'download';
-    if (now.phase === 'choose' && phase.value !== 'choose') error.value = now.setup.error;
+    if (now.phase === 'choose' && phase.value !== 'choose') error.value = now.setup.error || (broken ? 'upload' : '');
+    broken = false;
     if (!languages.value.length) languages.value = Object.entries(now.setup.languages).map(([id, name]) => ({id, name}));
     state.value = now.setup;
     phase.value = now.phase;
@@ -75,16 +84,21 @@ async function look() {
 
 async function install() {
   if (!ready.value || sending.value) return;
-  sending.value = true;
   error.value = '';
+  if (source.value === 'image' && state.value.free < state.value.needs.image + file.value.size) {
+    error.value = 'space';
+    return;
+  }
+  sending.value = true;
   try {
     const answer = source.value === 'image'
-      ? await fetch('/image', {method: 'POST', body: file.value})
-      : await fetch('/install', {method: 'POST', body: JSON.stringify({source: source.value, language: language.value})});
+      ? await fetch('/image', {method: 'POST', headers, body: file.value})
+      : await fetch('/install', {method: 'POST', headers, body: JSON.stringify({source: source.value, language: language.value})});
     if (answer.ok) phase.value = 'working', state.value = {...state.value, step: STEPS[source.value][source.value === 'image' ? 1 : 0], done: 0, total: 0};
-    else phase.value = 'choose', error.value = await answer.text();
+    else phase.value = 'choose', error.value = await answer.text() || `HTTP ${answer.status}`;
   } catch {
     phase.value = '';  // what became of it comes with the state
+    broken = true;
   }
   sending.value = false;
 }
@@ -97,7 +111,7 @@ onMounted(look);
       <h1>{{ text('Where should Windows come from?', 'Windows 系统文件从哪里来？') }}</h1>
       <p class="soft">{{ text("You choose this once. WebNT itself has none of Microsoft's files.", '只需要选一次。WebNT 自己不带微软的文件。') }}</p>
       <div v-if="error" id="error"><InfoBar :IsOpen="true" :IsClosable="false" Severity="Error"
-               :Title="ERRORS[error] ? '' : text('That did not work.', '安装没有成功。')" :Message="ERRORS[error] ?? error" /></div>
+               :Title="ERRORS[error] || error === 'space' ? '' : text('That did not work.', '安装没有成功。')" :Message="why" /></div>
       <div class="sources" role="radiogroup">
         <div v-for="s in sources" :key="s.id" class="source" :class="{chosen: source === s.id}" :data-source="s.id" @click="source = s.id">
           <RadioButton GroupName="source" :IsChecked="source === s.id" :Content="s.name" @Checked="source = s.id" />

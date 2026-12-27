@@ -18,6 +18,7 @@ try {
   await page.goto(url);
   await page.fill('input[type=password]', process.env.WEBNT_PASSWORD);
   await page.keyboard.press('Enter');
+  await page.waitForSelector('#screen', {state: 'attached'});  // the other page
   // How many colours the busiest line has: the kernel's own background has one or two in a line.
   const colours = () => page.evaluate(() => {
     const c = document.getElementById('screen');
