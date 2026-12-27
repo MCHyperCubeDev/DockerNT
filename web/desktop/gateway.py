@@ -531,6 +531,7 @@ class Gateway:
                 elif text in ('g', 'g 0') and not gpus.server:
                     self.gpus = gpus
                     await gpus.start(self.name, text == 'g' and os.environ.get('WEBNT_GPU') != '0')
+                    await session.send('G')  # should a program not have noticed yet that the last one has gone
                 elif text in ('s 0', 's 1'):
                     listens = text == 's 1'
                     if listens and not session.sound:

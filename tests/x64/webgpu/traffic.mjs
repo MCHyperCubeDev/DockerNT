@@ -91,10 +91,13 @@ try {
     }
     if (there && gpu !== '0') {
       // The page is loaded again, as when a connection broke; then by a browser without WebGPU. What the program had on the GPU is gone.
+      await page.reload();  // while it draws all the time, and reads
+      await wait(5000);
       open('one.html', 'First article');
       await wait(4000);
-      const before = small(await page.screenshot());
-      for (const [how, query] of [['the page is loaded again', 'any'], ['a browser without WebGPU takes over', '0']]) {
+      const before = small(await page.screenshot()), light = before.reduce((a, b) => a + b, 0) / before.length;
+      result(light > 150, `${name} goes on after the page was loaded again during a video, ${light.toFixed(0)} light`);
+      for (const [how, query] of [['the page is loaded again', 'any'], ['it is loaded once more', 'any'], ['a browser without WebGPU takes over', '0']]) {
         await page.goto(`${address}?gpu=${query}`);
         const began = Date.now();
         let off = 255, shot;

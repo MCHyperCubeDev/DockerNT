@@ -50,6 +50,7 @@ void describe();               // once the browser has said what its GPU can do:
 void start();                  // the same, and makes ready to draw
 void run(const Command* c);
 void told(const std::string&);  // on the thread that listens to the browser
-void away();                   // likewise: nobody looks any more. The program goes on, unless it wants to know what was drawn
+void away();                   // likewise: nobody looks any more. The program goes on, until it wants to know what was drawn
+bool unanswered();             // it does
 
 }  // namespace web

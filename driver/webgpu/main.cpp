@@ -228,8 +228,13 @@ void listen_thread() {
     // What the program has on the GPU is gone. It is told when somebody looks again: it asks for a GPU at once then, and gets
     // the processor when there is none.
     away();
-    int viewer;
-    while ((viewer = link::next_viewer()) < 0) usleep(200000);
+    int viewer, waited = 0;
+    while ((viewer = link::next_viewer()) < 0) {
+        usleep(200000);
+        // Loading the page again takes a moment. Chrome ends a GPU process that says nothing for longer.
+        waited = unanswered() ? waited + 1 : 0;
+        if (waited > 40) die("the program reads what nobody has drawn");
+    }
     close(viewer);
     die("the browser has gone");
 }
@@ -252,7 +257,11 @@ void die(const char* why) {
         wake(&g_header->ready);
         g_header->completed = g_header->completed + 1;  // whoever waits looks again
         wake(&g_header->completed);
-        if (const int viewer = ran ? link::next_viewer() : -1; viewer >= 0) link::say_lost(viewer);
+        // Who draws nothing does not notice: somebody who looks has to be told, also when that is only later. When the program
+        // has noticed and ends, so does this (socket_thread).
+        int viewer = -1;
+        while (ran && !g_replay && g_record < 0 && (viewer = link::next_viewer()) < 0) usleep(200000);
+        if (viewer >= 0) link::say_lost(viewer);
     }
     _exit(1);
 }

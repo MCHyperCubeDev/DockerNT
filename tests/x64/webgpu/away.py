@@ -32,8 +32,8 @@ def listener(name):
     return s
 
 
-def run(program, viewer):
-    name = f'away{os.getpid()}{viewer}'
+def run(program, viewer, reads=False, late=False):
+    name = f'away{os.getpid()}{viewer}{reads}{late}'
     gateway = listener(name)
     memory = os.memfd_create('ring')
     os.ftruncate(memory, HEADER + RING)
@@ -52,28 +52,50 @@ def run(program, viewer):
     assert until(lambda: get('ready')) and not get('lost'), 'it did not start'
     at = 0
 
-    def flush(serial):
+    def put(op, *words):
         nonlocal at
-        struct.pack_into('<4I', shared, HEADER + at, 1, 16, serial, 0)
-        at += 16
+        struct.pack_into(f'<{2 + len(words)}I', shared, HEADER + at, op, 8 + 4 * len(words), *words)
+        at += 8 + 4 * len(words)
+
+    def flush(serial):
+        put(1, serial, 0)
         struct.pack_into('<I', shared, AT['head'], at)
         struct.pack_into('<I', shared, AT['sleeping'], 0)
         LIBC.syscall(202, ctypes.c_void_p(address + AT['sleeping']), 1, 1, None, None, 0)  # FUTEX_WAKE
+    if reads:  # a copy from memory into a buffer that the program reads
+        for number, kind in ((1, 0), (2, 1)):
+            kernel.send(struct.pack('<IIQ', kind, 0, 1 << 20))
+            answer, fds, _, _ = socket.recv_fds(kernel, 4, 1)
+            assert struct.unpack('<I', answer)[0] == number and fds
+            os.close(fds[0])
+        put(6, 1, 256, 2, 0, 0, 0)
+        put(25, 1, 0, 0, 0, 256, 0, 1, 0)
     flush(1)
+    time.sleep(0.3)
     browser.close()
     gateway.close()
-    for serial in range(2, 40):
-        flush(serial)
-        assert until(lambda: get('completed') == serial), f'submission {serial} is not done while nobody looks: {get("completed")}'
-    time.sleep(0.5)
+    if reads:
+        time.sleep(2)
+        assert get('completed') == 0, 'the program reads what has not come'
+    else:
+        for serial in range(2, 40):
+            flush(serial)
+            assert until(lambda: get('completed') == serial), f'submission {serial} is not done while nobody looks: {get("completed")}'
+        time.sleep(0.5)
     assert not get('lost') and gpu.poll() is None, 'the program lost its GPU while nobody looked'
+    if late:
+        assert until(lambda: get('lost'), 12) and gpu.poll() is None, 'the program waits for ever'
+        time.sleep(0.5)
     again = listener(name + viewer)
     said = b''
     while said != b'lost\n':  # it looks first whether somebody is there
         said = again.accept()[0].recv(100)
     assert get('lost') == 1 and until(lambda: gpu.poll() is not None), 'it goes on'
-    print(f'ok      the browser has gone, and one {"without WebGPU" if viewer else "with WebGPU"} comes')
+    print(f'ok      the browser has gone, and one {"without WebGPU" if viewer else "with WebGPU"} comes'
+          f'{" late" if late else ""}{", while the program reads" if reads else ""}')
 
 
 for which in ('', '-none'):
     run(sys.argv[1], which)
+    run(sys.argv[1], which, reads=True)
+run(sys.argv[1], '', reads=True, late=True)

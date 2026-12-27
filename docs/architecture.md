@@ -311,7 +311,7 @@ When the browser goes (the page is loaded again, the connection breaks), what pr
 looks, `pntgpu` says at once that everything is done, so programs go on. Once somebody looks again, the driver reports the device
 as removed, and the host has the windows drawn again (`G`), by which their programs notice. Chrome and Edge start their GPU process
 anew then: on the new browser's GPU, or with the processor when it has none. A program that wants to read what was drawn while nobody
-looks loses its device right away.
+looks waits for up to eight seconds, and then loses its device.
 
 What the browser's GPU has drawn stays in the browser. `pntgpu` puts a mark (`KeptPicture`) where the pixels of a present would be.
 For the kernel such a frame has no pixels: the window, or the part of the overlay where the visual is, becomes a hole in the

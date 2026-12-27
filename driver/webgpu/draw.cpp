@@ -256,7 +256,7 @@ void settle(const Place& p, u32 size) {
             submit(0);
             continue;
         }
-        g_cv.wait(lk, [&] { return int(g_acked - until) >= 0 || g_away; });
+        g_cv.wait(lk, [&] { return int(g_acked - until) >= 0; });
     }
 }
 
@@ -1880,11 +1880,16 @@ void take_done(u32 submission) {  // with g_mu
 }
 
 void all_done() {  // with g_mu, while nobody looks
-    if (!g_reads.empty()) die("the program reads what nobody has drawn");
+    if (!g_reads.empty()) return;  // what it wants to know does not come: it waits, until main.cpp says that the GPU is gone
     if (!g_sent.empty()) take_done(g_sent.rbegin()->first);
 }
 
 }  // namespace
+
+bool unanswered() {
+    std::lock_guard lk(g_mu);
+    return !g_reads.empty();
+}
 
 void away() {
     std::lock_guard lk(g_mu);
