@@ -21,13 +21,9 @@ s.connect('\\0' + sys.argv[1])
 s.sendall('\\t'.join(['r', *sys.argv[2:]]).encode() + b'\\n')`, session, ...program]);
 const browser = await chromium.launch();
 try {
-<<<<<<< HEAD
-  const context = await browser.newContext({viewport: {width: 1280, height: 800}});
+  const context = await browser.newContext({viewport: {width: 1280, height: 800}, ignoreHTTPSErrors: true});
   await ears(context);
   const page = await context.newPage();
-=======
-  const page = await browser.newPage({viewport: {width: 1280, height: 800}, ignoreHTTPSErrors: true});
->>>>>>> origin/claude/project-thread-7p2jv0
   page.on('console', m => console.log(`[page] ${m.text()}`));
   await page.goto(url);
   await page.fill('input[type=password]', process.env.WEBNT_PASSWORD);
