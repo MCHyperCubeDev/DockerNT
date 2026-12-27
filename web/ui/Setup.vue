@@ -19,6 +19,19 @@ const ERRORS = {
   permission: text('Without the permission the registry cannot be read. Try again, or download Windows.', '没有获得授权，无法读取注册表。可以重试，或改为下载。'),
   upload: text('The file did not arrive whole. Choose it again.', '文件没有传完，请重新选择。'),
 };
+// What pocketnt --check looks at: kernel/src/selfcheck.cpp.
+const CHECKS = {
+  'system-calls': text('Catching system calls (seccomp)', '拦截系统调用（seccomp）'),
+  'thread-register': text('The register for thread data (gs)', '线程数据寄存器（gs）'),
+  faults: text('Memory faults', '内存访问异常'),
+  'write-faults': text('Telling writes from reads in memory faults', '区分内存异常是读还是写'),
+  addresses: text('Fixed and large memory areas', '固定地址和大块内存地址'),
+  files: text('Running programs from the data folder', '在数据文件夹里运行程序'),
+  processes: text('Memory shared between processes', '进程之间共享内存'),
+  sockets: text('Local sockets', '本地套接字'),
+  threads: text('A thousand threads', '一千个线程'),
+  kernel: text('Starting the kernel', '启动内核'),
+};
 </script>
 
 <script setup>
@@ -27,10 +40,12 @@ import {computed, onMounted, ref, shallowRef} from 'vue';
 import {Button, ComboBox, InfoBar, ProgressBar, ProgressRing, RadioButton, SymbolIcon} from 'winuionweb';
 
 const state = shallowRef(null), phase = ref(''), error = ref(''), source = ref(''), sending = ref(false);
-const language = ref(chinese ? 'zh-CN' : 'en-US'), file = shallowRef(null), picker = ref();
+const language = ref(chinese ? 'zh-CN' : 'en-US'), file = shallowRef(null), picker = ref(), leave = ref();
 const languages = shallowRef([]);  // set once: with another array the ComboBox forgets what is selected
 const choosing = computed(() => phase.value === 'choose' && !sending.value);
-const ready = computed(() => source.value && (source.value !== 'image' || file.value));
+const found = is => (state.value?.check ?? []).filter(c => c[0] === is).map(([, name, why]) => `${CHECKS[name] ?? name}${why ? text(': ', '：') + why : ''}`);
+const missing = computed(() => found('missing')), limited = computed(() => found('limited'));
+const ready = computed(() => !missing.value.length && source.value && (source.value !== 'image' || file.value));
 
 const sources = computed(() => [
   ...(state.value?.local ? [{id: 'local', name: text("Take this computer's Windows", '提取本机的 Windows'), size: text('No download', '不用下载'),
@@ -110,6 +125,13 @@ onMounted(look);
     <section v-if="choosing" id="choose">
       <h1>{{ text('Where should Windows come from?', 'Windows 系统文件从哪里来？') }}</h1>
       <p class="soft">{{ text("You choose this once. WebNT itself has none of Microsoft's files.", '只需要选一次。WebNT 自己不带微软的文件。') }}</p>
+      <div v-if="state.check?.length" id="check">
+        <InfoBar v-if="missing.length" :IsOpen="true" :IsClosable="false" Severity="Error" :Title="text('Windows programs cannot run here.', '这里运行不了 Windows 程序。')"
+                 :Message="text('This system does not allow: ', '这个系统不允许：') + missing.join(text('; ', '；'))" />
+        <InfoBar v-else-if="limited.length" :IsOpen="true" :IsClosable="false" Severity="Warning" :Title="text('This system can run it, with limits.', '自检通过，但有限制。')"
+                 :Message="limited.join(text('; ', '；'))" />
+        <InfoBar v-else :IsOpen="true" :IsClosable="false" Severity="Success" :Title="text('This system can run Windows programs.', '自检通过，这里可以运行 Windows 程序。')" />
+      </div>
       <div v-if="error" id="error"><InfoBar :IsOpen="true" :IsClosable="false" Severity="Error"
                :Title="ERRORS[error] || error === 'space' ? '' : text('That did not work.', '安装没有成功。')" :Message="why" /></div>
       <div class="sources" role="radiogroup">
@@ -130,6 +152,7 @@ onMounted(look);
       <input ref="picker" type="file" accept=".iso,.esd,.wim" hidden @change="file = picker.files[0]">
       <footer>
         <p class="soft small">{{ text("You need a license for Windows 11. By going on you accept Microsoft's license terms.", '需要有 Windows 11 许可证。继续即表示接受微软的许可条款。') }}</p>
+        <form ref="leave" method="post" action="/logout" @submit.prevent><Button id="logout" @Click="leave.submit()">{{ text('Log out', '退出登录') }}</Button></form>
         <Button id="install" Style="AccentButtonStyle" MinWidth="120" :IsEnabled="!!ready" @Click="install">{{ text('Install', '开始安装') }}</Button>
       </footer>
     </section>
@@ -152,7 +175,7 @@ onMounted(look);
 
 <style scoped>
 h1 + p { margin-top: 4px }
-#error { margin-top: 20px }
+#error, #check { margin-top: 20px }
 .sources { display: grid; gap: 4px; margin: 24px 0 }
 /* As a card of WinUI's settings pages. */
 .source { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 0 16px; padding: 12px 16px 14px; cursor: pointer;

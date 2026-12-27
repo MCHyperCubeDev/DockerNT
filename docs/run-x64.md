@@ -61,8 +61,12 @@ then on. Of the sources a platform has `download` and an uploaded file.
 | Port | 8080, or what `PORT` says; HTTP and WebSocket |
 | Storage | `/data`, 15 GB: 10.7 GB while it installs, 4.6 GB afterwards |
 | Memory | 4 GB |
-| `WEBNT_PASSWORD` | the page's password, 12 characters or more; without it one is made up and written to the log |
+| `WEBNT_PASSWORD` | the page's password: 12 characters or more, not only digits, 6 different ones; without it one is made up and written to the log |
 | `WEBNT_ADDRESS` | the page's address, only if the log says that a proxy hides it |
+
+Before it asks for Windows, it looks whether Windows programs can run there at all (`pocketnt --check DIR`), and says in the log and on
+the page what is missing. Nothing but the login page can be reached without the password; a login lasts 30 days or until one logs out,
+and one password a second can be tried.
 
 It needs no rights: as root it only takes over `/data`, then goes on as user 1000. Sandboxes that emulate Linux, such as gVisor, have
 not been tried with Windows.

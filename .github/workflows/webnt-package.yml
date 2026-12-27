@@ -117,7 +117,7 @@ jobs:
   cloud:
     needs: package
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@v4
       - name: Room for Windows
@@ -135,8 +135,7 @@ jobs:
         if: always()
         with: {name: webnt-cloud-logs, path: out/, if-no-files-found: warn, retention-days: 1}
 
-  # The image for platforms that take one from a registry: our own programs only. The package is private, though the
-  # repository is not.
+  # The image for platforms that take one from a registry: our own programs only.
   publish:
     needs: cloud
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/claude/project-thread-7p2jv0')

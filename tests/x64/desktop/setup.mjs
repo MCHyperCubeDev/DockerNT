@@ -3,6 +3,7 @@
 import {spawn} from 'node:child_process';
 import {createRequire} from 'node:module';
 import {strict as assert} from 'node:assert';
+import {createHmac} from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -28,7 +29,9 @@ local)
 esac
 `, {mode: 0o755});
 const port = 20000 + process.pid % 20000, url = `http://127.0.0.1:${port}/`;
-const env = {...process.env, WEBNT_PASSWORD: 'a password', WEBNT_COOKIE: 'the-same-cookie'};
+const env = {...process.env, WEBNT_PASSWORD: 'a password', WEBNT_COOKIE: 'the-same-cookie',
+             WEBNT_CHECK: 'ok faults\nlimited threads only 500 more threads can be started'};
+const end = Math.floor(Date.now() / 1000) + 60, pass = `${end}.${createHmac('sha256', 'the-same-cookie').update(String(end)).digest('hex')}`;
 const start = (program, ...args) => spawn('python3', [path.join(web, program), ...args, '--port', port], {stdio: ['ignore', 'inherit', 'inherit'], env});
 const setup = start('setup.py', folder, '--entry', entry, '--host-folder', host);
 const ended = new Promise(r => setup.on('exit', r));
@@ -50,8 +53,9 @@ try {
   await page.fill('input[type=password]', 'a password');
   await page.click('text=进入');
   await page.waitForSelector('[data-source=local]');
+  await page.waitForSelector('#check >> text=一千个线程：only 500 more');
   await picture('choose');
-  assert.equal((await fetch(url + 'install', {method: 'POST', body: '{"source":"download"}', headers: {cookie: 'webnt=the-same-cookie'}})).status, 403);
+  assert.equal((await fetch(url + 'install', {method: 'POST', body: '{"source":"download"}', headers: {cookie: `webnt=${pass}`}})).status, 403);
   console.log('ok      nothing for the page of another site');
 
   // More than there is room for: what the page says when it knows, and when only the server does.

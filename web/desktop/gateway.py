@@ -45,6 +45,7 @@ SCRIPT = 'text/javascript; charset=utf-8'
 PUBLIC = {'/text.js': ('text.js', SCRIPT)} | {
     f'/ui/{f.name}': (f'ui/{f.name}', SCRIPT if f.suffix == '.js' else 'text/css; charset=utf-8')
     for f in (HERE / 'ui').glob('*') if f.suffix in ('.js', '.css')}
+STAY = 30 * 24 * 3600     # seconds until the password is asked for again
 MOST = 1 << 20          # bytes in one message from the browser: the clipboard's text is the longest
 STRIPS = max(1, min(4, os.cpu_count() or 1))  # of a large picture, packed at the same time
 # What a browser may say to the session. Starting programs (r) is not among it: that is what the desktop is for.
@@ -289,10 +290,16 @@ class Gateway:
         writer.write('\r\n'.join(head).encode() + b'\r\n\r\n' + body)
         await writer.drain()
 
+    def pass_until(self, end):
+        """The cookie of who gave the password. It ends by itself, also where somebody kept a copy."""
+        return f'{end}.{hmac.new(self.cookie.encode(), str(end).encode(), "sha256").hexdigest()}'
+
     def known(self, headers):
         for part in headers.get('cookie', '').split(';'):
             name, _, value = part.strip().partition('=')
-            if name == 'webnt' and hmac.compare_digest(value.encode(), self.cookie.encode()):
+            end = value.partition('.')[0]
+            if name == 'webnt' and re.fullmatch('[0-9]{1,12}', end) and int(end) > time.time() \
+                    and hmac.compare_digest(value.encode(), self.pass_until(end).encode()):
                 return True
         return False
 
@@ -314,6 +321,8 @@ class Gateway:
     async def request(self, reader, writer, method, path, headers):
         if path == '/login' and method == 'POST':
             return await self.login(reader, writer, headers)
+        if path == '/logout' and method == 'POST':
+            return await self.answer(writer, 303, more=['Location: /', 'Set-Cookie: webnt=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0'])
         if method != 'GET':
             return await self.answer(writer, 405)
         if path in PUBLIC:
@@ -348,7 +357,7 @@ class Gateway:
             return await self.answer(writer, 303, more=['Location: /#wrong'])
         # A proxy in front of this may be what has the certificate.
         secure = self.secure or headers.get('x-forwarded-proto', '').partition(',')[0].strip() == 'https'
-        cookie = f'Set-Cookie: webnt={self.cookie}; Path=/; HttpOnly; SameSite=Strict' + ('; Secure' if secure else '')
+        cookie = f'Set-Cookie: webnt={self.pass_until(int(time.time()) + STAY)}; Path=/; HttpOnly; SameSite=Strict; Max-Age={STAY}' + ('; Secure' if secure else '')
         await self.answer(writer, 303, more=['Location: /', cookie])
 
     async def session(self, reader, writer, headers):
