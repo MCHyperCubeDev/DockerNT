@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Starts Windows' desktop and shows it in a browser. Ends with Ctrl-C.
+#   scripts/run_desktop_x64.sh DIR [options of web/desktop/gateway.py]     DIR is what scripts/install_x64.sh made
+set -euo pipefail
+here=$(cd "$(dirname "$0")/.." && pwd)
+cd "$1"
+shift
+name=webnt-$$
+mkdir -p out
+./pocketnt --root rootfs --log out/desktop.log "${WEBNT_LOG:--v}" --no-console --session "$name" > out/desktop.txt 2>&1 < /dev/null &
+kernel=$!
+trap 'kill $kernel 2>/dev/null' EXIT
+for _ in $(seq 100); do
+    grep -q "@$name\$" /proc/net/unix && break
+    kill -0 $kernel 2>/dev/null || { cat out/desktop.txt; exit 1; }
+    sleep 0.1
+done
+python3 "$here/web/desktop/gateway.py" "$name" --run pntshell.exe "$@"
