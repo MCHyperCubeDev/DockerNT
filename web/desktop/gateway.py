@@ -18,6 +18,7 @@ drawn, "z <width> <height>" for the size it wants, and input lines (kernel/src/w
 import argparse
 import asyncio
 import base64
+import collections
 import contextlib
 import fcntl
 import hashlib
@@ -46,7 +47,6 @@ PUBLIC = {'/text.js': ('text.js', SCRIPT)} | {
     for f in (HERE / 'ui').glob('*') if f.suffix in ('.js', '.css')}
 MOST = 1 << 20          # bytes in one message from the browser: the clipboard's text is the longest
 STRIPS = max(1, min(4, os.cpu_count() or 1))  # of a large picture, packed at the same time
-UNSEEN = 2              # pictures on the way that the browser has not drawn yet
 # What a browser may say to the session. Starting programs (r) is not among it: that is what the desktop is for.
 ALLOWED = re.compile(r'(?:k \d{1,3} [01]|c \d{1,7}|m -?\d{1,5} -?\d{1,5} [0-7]|[wh] -?\d{1,5}|z \d{1,4} \d{1,4}|f|[tp] [^\r\n\0]*)')
 
@@ -175,6 +175,55 @@ class Session:
         if self.sound_memory:
             self.sound_memory.close()
         self.fds, self.sound_memory = [], None
+
+
+class Line:
+    """How much is on the way to the browser. Two pictures always may be: one is drawn while the next one comes. To someone far
+    away that would be few pictures a second, so more may be as long as they do not wait for each other on the way: what waits
+    there is old when it is seen. That shows in how long the answers take, compared with the shortest time lately."""
+
+    LEAST, MOST_PICTURES = 1 << 17, 40
+    WAIT = 0.04         # seconds that a picture may take longer than the quickest one
+    LATELY = 10         # seconds
+
+    def __init__(self):
+        self.sent = collections.deque()  # when, and how many bytes
+        self.bytes = self.last = 0
+        self.budget = self.LEAST
+        self.held = False    # the budget was too small for what there was
+        self.cut = 0.0       # when it was last made smaller
+        self.quickest = [(0.0, float('inf'))] * 2  # of this span of time and of the one before
+
+    def ready(self):
+        if len(self.sent) < 2:
+            return True
+        if len(self.sent) < self.MOST_PICTURES and self.bytes + self.last <= self.budget:
+            return True
+        self.held = True
+        return False
+
+    def send(self, size):
+        self.sent.append((time.monotonic(), size))
+        self.bytes += size
+        self.last = size
+
+    def drawn(self):
+        if not self.sent:
+            return
+        now = time.monotonic()
+        then, size = self.sent.popleft()
+        self.bytes -= size
+        took = now - then
+        if now - self.quickest[0][0] > self.LATELY / 2:
+            self.quickest = [(now, took), self.quickest[0]]
+        elif took < self.quickest[0][1]:
+            self.quickest[0] = (self.quickest[0][0], took)
+        if took > min(q for _, q in self.quickest) + self.WAIT:
+            if now - self.cut > took:  # once for all that were on the way
+                self.budget, self.cut = max(self.LEAST, min(self.budget, self.bytes + size) * 3 // 4), now
+        elif self.held:
+            self.budget = min(self.budget + size, 1 << 24)
+            self.held = False
 
 
 class WebSocket:
@@ -336,7 +385,7 @@ class Gateway:
         dpi = os.environ.get('POCKETNT_DPI', '')
         await web.send(f's {int(dpi) * 100 // 96 if dpi.isdigit() else 100}')
         dirty = None            # what changed and has not been sent
-        free = UNSEEN
+        way = Line()
         listens = False
         wake = asyncio.Event()
 
@@ -356,10 +405,10 @@ class Gateway:
                 wake.set()
 
         async def from_browser():
-            nonlocal free, listens
+            nonlocal listens
             while (text := await web.receive()) is not None:
                 if text == 'a':
-                    free = min(free + 1, UNSEEN)
+                    way.drawn()
                     wake.set()
                 elif text in ('s 0', 's 1'):
                     listens = text == 's 1'
@@ -369,11 +418,11 @@ class Gateway:
                     await session.send(text)
 
         async def pictures():
-            nonlocal dirty, free
+            nonlocal dirty
             while True:
                 await wake.wait()
                 wake.clear()
-                if not dirty or not free or not session.memory:
+                if not dirty or not session.memory or not way.ready():
                     continue
                 l, t, r, b = dirty
                 l, t, r, b = max(l, 0), max(t, 0), min(r, session.width), min(b, session.height)
@@ -382,7 +431,7 @@ class Gateway:
                     size = session.width, session.height
                     data = await session.picture(l, t, r - l, b - t)
                     if data and size == (session.width, session.height):
-                        free -= 1
+                        way.send(len(data))
                         await web.send(data)
                     else:  # it has another size now, and all of it is to be drawn
                         dirty = (0, 0, session.width, session.height)

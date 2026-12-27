@@ -17,6 +17,7 @@ on:
       - 'scripts/win11_x64_image*.json'
       - 'tests/x64/*.py'
       - 'tests/x64/cloud.sh'
+      - 'tests/x64/desktop/**'
       - '.github/workflows/webnt-package.yml'
   workflow_dispatch:
 permissions:
@@ -54,6 +55,7 @@ jobs:
         run: ./scripts/build_package.sh
       - run: python3 tests/x64/test_live.py
       - run: python3 tests/x64/test_fetch.py
+      - run: python3 tests/x64/desktop/far.py
       - name: The page that asks where Windows comes from
         run: |
           npm --prefix build/browser-tool install --no-save --ignore-scripts --no-audit --no-fund playwright@1.66.1
@@ -99,7 +101,14 @@ jobs:
           export WEBNT_PASSWORD=$(docker exec webnt cat /data/password 2>/dev/null || cat ~/.local/share/webnt/password)
           npm --prefix build/browser-tool install --no-save --ignore-scripts --no-audit --no-fund playwright@1.66.1
           build/browser-tool/node_modules/.bin/playwright install --with-deps chromium >/dev/null
-          node tests/x64/desktop/windows.mjs http://127.0.0.1:8080/ out build/browser-tool
+          if [[ ${{ matrix.how }} == direct ]]; then  # sound too: a program that plays a tone on each side
+            pip install --break-system-packages -q ziglang==0.17.0
+            mkdir -p ~/.local/share/webnt/rootfs/t
+            python3 -m ziglang c++ -target x86_64-windows-gnu -O2 -s -fno-exceptions -fno-rtti -municode -Wl,--subsystem,windows \
+              -o ~/.local/share/webnt/rootfs/t/tone.exe tests/x64/desktop/tone.cpp -lwinmm
+            session=webnt
+          fi
+          node tests/x64/desktop/windows.mjs http://127.0.0.1:8080/ out build/browser-tool ${session:-}
       - name: After it was cut off while it wrote its caches
         if: matrix.how == 'direct'
         run: |
@@ -110,8 +119,8 @@ jobs:
           bash webnt/webnt.sh start --direct
           mkdir out/again
           at=~/.local/share/webnt
-          python3 $at/app/scripts/desktop_picture.py webnt out/again/desktop.png --wait 90
-          python3 $at/app/scripts/desktop_picture.py webnt out/again/explorer.png --run 'explorer.exe C:\Windows' --wait 60
+          python3 scripts/desktop_picture.py webnt out/again/desktop.png --wait 90
+          python3 scripts/desktop_picture.py webnt out/again/explorer.png --run 'explorer.exe C:\Windows' --wait 60
           cp $at/out/desktop.log out/again/
           grep -B3 -A3 'access violation' out/again/desktop.log || true
       - uses: actions/upload-artifact@v4
