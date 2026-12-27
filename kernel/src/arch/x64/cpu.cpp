@@ -3,9 +3,11 @@
 
 #include <asm/prctl.h>
 #include <signal.h>
+#include <sys/mman.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <cstring>
 
 #include "../../debug.hpp"
@@ -86,6 +88,18 @@ void merge_context(const Context& from, Context& to) {
 }
 
 std::optional<u32> service_of_stub(u64 va) { return x64_service(gp<u8>(va), 24); }
+
+// Linux 6.11 has uretprobe as 335 and 6.18 uprobe as 336. Newer kernels, and those that got the change later, let these two past
+// every seccomp filter: the first ends in SIGILL, the second fails, and we never hear of it. lsass.exe calls the first when it
+// starts, by way of bcd.dll. With a higher bit set the number is nothing to Linux, and
+// service_of_trap does not look at that bit. The page is this process's own copy.
+void hide_service(u64 va, u32 number) {
+    if (number != 335 && number != 336) return;
+    const u64 from = align_down(va, kPage), size = align_up(va + 8, kPage) - from;
+    if (mprotect(gp<void>(from), size, PROT_READ | PROT_WRITE) != 0) fatal("ntdll cannot be changed: %s", strerror(errno));
+    gp<u8>(va)[6] |= 1;  // mov eax, 1014Fh
+    if (mprotect(gp<void>(from), size, PROT_READ | PROT_EXEC) != 0) fatal("ntdll cannot be run: %s", strerror(errno));
+}
 
 std::optional<u32> service_of_trap(const ucontext_t* uc) {
     const u8* at = gp<u8>(pc(uc) - 2);

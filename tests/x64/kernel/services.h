@@ -1,5 +1,5 @@
 // The fixture's own NT: a few services with numbers of our choosing. The kernel learns them from ntdll.dll's stubs, as
-// it does with Windows'.
+// it does with Windows'. 0x14f and 0x150 are numbers that Linux takes for itself (arch/x64/cpu.cpp: hide_service).
 #pragma once
 typedef unsigned long long u64;
 typedef unsigned int u32;
@@ -32,4 +32,6 @@ typedef unsigned char u8;
     SERVICE(NtRemoveIoCompletion, 0x23)       \
     SERVICE(NtCreateJobObject, 0x24)          \
     SERVICE(NtSetInformationJobObject, 0x25)  \
-    SERVICE(NtAssignProcessToJobObject, 0x26)
+    SERVICE(NtAssignProcessToJobObject, 0x26) \
+    SERVICE(NtSetEvent, 0x14f)                \
+    SERVICE(NtResetEvent, 0x150)
