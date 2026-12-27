@@ -7,6 +7,12 @@ on:
     paths:
       - 'scripts/win11_x64_image.json'
       - 'scripts/test_x64_media.py'
+      - 'tests/x64/real_ntdll.cpp'
+      - 'kernel/src/arch/x64/loaded_pe.hpp'
+      - 'kernel/src/arch/x64/enter.S'
+      - 'kernel/src/arch/x64/pe_image.hpp'
+      - 'kernel/src/arch/nt_clock.hpp'
+      - 'kernel/src/arch/syscall_stubs.hpp'
       - '.github/workflows/webnt-windows-media.yml'
   workflow_dispatch:
 permissions:

@@ -38,3 +38,27 @@ pn_x64_call4:
     pop %r12
     ret
 .size pn_x64_call4,.-pn_x64_call4
+
+// System V: entry and stack in RDI/RSI, a1..a4 in registers, a5/a6 on host stack.
+// Microsoft x64: a1..a4 in RCX/RDX/R8/R9, a5/a6 above the 32-byte home space.
+.globl pn_x64_call6
+.type pn_x64_call6,@function
+pn_x64_call6:
+    mov 8(%rsp),%rax
+    mov 16(%rsp),%r11
+    push %r12
+    mov %rsp,%r12
+    mov %rsi,%rsp
+    and $-16,%rsp
+    sub $48,%rsp
+    mov %rax,32(%rsp)
+    mov %r11,40(%rsp)
+    mov %rdi,%r11
+    mov %rcx,%r10
+    mov %rdx,%rcx
+    mov %r10,%rdx
+    call *%r11
+    mov %r12,%rsp
+    pop %r12
+    ret
+.size pn_x64_call6,.-pn_x64_call6

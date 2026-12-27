@@ -28,6 +28,6 @@ python3 -m unittest discover -s tests/x64 -p 'test_*.py'
 as --64 tests/x64/reloc_guest.S -o build/x64/reloc_guest.o
 ld -mi386pep --dll --no-insert-timestamp --enable-reloc-section --entry fixture_entry --export-all-symbols \
     -o build/x64/reloc_guest.dll build/x64/reloc_guest.o
-"${CXX:-g++}" -std=c++20 -O2 -Wall -Wextra -Werror tests/x64/reloc_probe.cpp -o build/x64/reloc_probe
+"${CXX:-g++}" -std=c++20 -O2 -Wall -Wextra -Werror tests/x64/reloc_probe.cpp kernel/src/arch/x64/enter.S -o build/x64/reloc_probe
 build/x64/reloc_probe build/x64/reloc_guest.dll
 "${CXX:-g++}" -std=c++20 -O2 -Wall -Wextra -Werror tests/x64/real_ntdll.cpp kernel/src/arch/x64/enter.S -o build/x64/real_ntdll
