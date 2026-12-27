@@ -120,6 +120,9 @@ void trap_init();
 void trap_report_init();  // SIGUSR2 makes a thread log where it is
 // Per-thread setup: alternate signal stack and host x18 area.
 void trap_thread_init(Thread* th);
+// For threads of the kernel's own: no signal is theirs to take, but a fault of their own still gets to the log. Linux ends
+// a process without a word when a thread faults that has the signal for it blocked.
+void block_signals();
 
 // Starts a Windows thread at ntdll!LdrInitializeThunk; never returns.
 [[noreturn]] void run_initial_thread(Thread* th, const Context& ctx);

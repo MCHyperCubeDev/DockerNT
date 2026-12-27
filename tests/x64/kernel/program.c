@@ -102,6 +102,30 @@ u32 entry(u8* peb) {
     check((u32)NT(NtResumeThread)(thread, &before) == 0 && before == 1, "NtResumeThread");
     __atomic_store_n(&stage, 2, __ATOMIC_SEQ_CST);
     check((u32)NT(NtWaitForSingleObject)(thread, 0ull, 0ull) == 0, "it ended");
+
+    // A thread of the kernel passes a job's messages on to the port that this thread is using all the while.
+    enum { JOBS = 400 };
+    u64 port = 0, wrong = 0, told = 0, own = 0, posted = 0;
+    check((u32)NT(NtCreateIoCompletion)(&port, 0x1F0003ull, 0ull, 0ull) == 0, "NtCreateIoCompletion");
+    for (u64 i = 0; i < JOBS; ++i) {
+        u64 job = 0, to[2] = {7, port};
+        wrong += (u32)NT(NtCreateJobObject)(&job, 0x1F001Full, 0ull) != 0;
+        wrong += (u32)NT(NtSetInformationJobObject)(job, 7ull, to, 16ull) != 0;
+        wrong += (u32)NT(NtAssignProcessToJobObject)(job, ~0ull) != 0;
+        for (int k = 0; k < 50; ++k, ++posted) wrong += (u32)NT(NtSetIoCompletion)(port, 8ull, 0ull, 0ull, 0ull) != 0;
+        for (int k = 0; k < 50; ++k) {
+            u64 key = 0, value = 0, io[2], now = 0;
+            if ((u32)NT(NtRemoveIoCompletion)(port, &key, &value, io, &now) != 0) break;
+            told += key == 7, own += key == 8;
+        }
+    }
+    for (;;) {
+        u64 key = 0, value = 0, io[2];
+        long long second = -10000000;
+        if ((u32)NT(NtRemoveIoCompletion)(port, &key, &value, io, &second) != 0) break;
+        told += key == 7, own += key == 8;
+    }
+    check(!wrong && told == JOBS && own == posted, "every message of 400 jobs came to their port, and what was posted there");
     NT(NtTerminateProcess)(~0ull, failed ? 1ull : 42ull);
     return 0;
 }

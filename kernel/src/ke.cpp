@@ -118,12 +118,6 @@ socklen_t address_of(i32 host_pid, sockaddr_un& a) {
     return static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + 1 + static_cast<size_t>(n));
 }
 
-void block_signals() {
-    sigset_t all;
-    sigfillset(&all);
-    pthread_sigmask(SIG_BLOCK, &all, nullptr);
-}
-
 }  // namespace
 
 bool in_job(const Cell* process, const Job* job) {
