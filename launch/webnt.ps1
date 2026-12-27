@@ -245,6 +245,6 @@ switch ($Command) {
         Docker-Quietly image rm $image | Out-Null
     }
     default {
-        Say 'webnt [start|stop|edge|reinstall|uninstall] [-Docker|-Direct] [-Source local|download|FILE] [-Port 8080] [-NoBrowser]' 'webnt [start 启动|stop 停止|reinstall 重新安装|uninstall 删除] [-Docker|-Direct 不用 Docker] [-Source local|download|文件] [-Port 8080] [-NoBrowser]'
+        Say 'webnt [start|stop|edge|reinstall|uninstall] [-Docker|-Direct] [-Source local|download|FILE] [-Port 8080] [-NoBrowser]' 'webnt [start 启动|stop 停止|edge 补装本机的 Edge|reinstall 重新安装|uninstall 删除] [-Docker|-Direct 不用 Docker] [-Source local|download|文件] [-Port 8080] [-NoBrowser]'
     }
 }
