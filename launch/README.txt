@@ -12,7 +12,7 @@ Linux（x64，Ubuntu 24.04）
   bash webnt.sh             有 Docker 就用 Docker，否则直接运行
   bash webnt.sh --direct    不用 Docker
 
-桌面大小跟随浏览器窗口。鼠标移到页面顶部中间会出现全屏按钮。
+桌面大小跟随浏览器窗口。鼠标移到页面顶部中间会出现全屏按钮。点一下页面后才有声音；录音是静音。
 停止 stop，补装本机的 Edge 用 edge，重装 reinstall，删除 uninstall，例如 webnt.cmd stop 或 bash webnt.sh stop
 请预留约 15 GB 空间。升级：关掉启动窗口，用新版覆盖原目录，再双击 webnt.cmd，装好的 Windows 会保留。压缩包里没有微软的文件，你需要有 Windows 11 许可证。
 直接运行时，桌面里的程序能访问当前用户的文件；用 Docker 时只能访问容器内部。
@@ -32,5 +32,6 @@ Linux (x64, Ubuntu 24.04)
   bash webnt.sh --direct    does without Docker
 
 The desktop is as large as the browser's window; a button for full screen comes down in the middle of the upper edge.
+Sound begins with the first click on the page; recording is silent.
 Other commands: stop, edge (adds this computer's Edge to an older installation), reinstall, uninstall. Leave about 15 GB free. Nothing of Microsoft's is in this package: you need a license
 for Windows 11. Run directly, the programs on the desktop can reach your files; in Docker only what is in the container.

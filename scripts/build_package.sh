@@ -25,9 +25,16 @@ cp build/guest/pntd3d64.dll "$app/pntd3d.dll"
 cp scripts/run_desktop_x64.sh "$app/scripts/"
 cp -r web/desktop "$app/web/"
 rm -rf "$app/web/desktop/__pycache__"
+revision=$(git rev-parse HEAD)
+cat > "$app/SOURCE.txt" <<END
+WebNT is under the GNU General Public License, version 3: see LICENSE.
+The source of these programs: https://github.com/MCHyperCubeDev/WebNT/tree/$revision
+Of others, in the pages: web/desktop/ui/LICENSES.txt
+END
 # shellcheck disable=SC2086  # options for docker, such as a proxy
-docker build ${DOCKER_BUILD_OPTIONS:-} -t webnt "$out/context"
+docker build ${DOCKER_BUILD_OPTIONS:-} --build-arg REVISION="$revision" -t webnt "$out/context"
 mkdir "$out/webnt"
+docker save webnt | python3 scripts/check_image.py "$app"
 docker save webnt | gzip -9 > "$out/webnt/webnt-image.tar.gz"
 cp -r "$app" "$out/webnt/app"
 cp launch/webnt.cmd launch/webnt.ps1 launch/webnt.sh launch/README.txt LICENSE "$out/webnt/"
