@@ -23,6 +23,7 @@ struct Arena {
     u8* map = nullptr;
     u8* sent = nullptr;
     u64 size = 0;
+    bool read = false;  // the program reads what is written there: it is not in the browser at all
 };
 inline Arena g_arenas[1024];
 inline u8* at(const Place& p) { return g_arenas[p.arena].map + p.offset; }
@@ -41,7 +42,8 @@ bool receive(std::string& message);  // the next one; false when the browser has
 
 // ---- draw.cpp: from the driver's commands to WebGPU's ----
 
-void start();                  // once the browser has said what its GPU can do; fills in the header
+void describe();               // once the browser has said what its GPU can do: puts it into the header
+void start();                  // the same, and makes ready to draw
 void run(const Command* c);
 void told(const std::string&);  // on the thread that listens to the browser
 

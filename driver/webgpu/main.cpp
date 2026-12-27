@@ -55,13 +55,13 @@ int new_memory(u64 size) {
     return fd;
 }
 // Puts it into the table; number 0 is none.
-u32 add_arena(int fd, u64 size) {
+u32 add_arena(int fd, u64 size, u32 kind) {
     u32 n = g_arena_count + 1;
     if (n >= std::size(g_arenas)) return 0;
     void* m = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     void* s = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (m == MAP_FAILED || s == MAP_FAILED) return 0;
-    g_arenas[n] = {static_cast<u8*>(m), static_cast<u8*>(s), size};
+    g_arenas[n] = {static_cast<u8*>(m), static_cast<u8*>(s), size, kind == Readback};
     g_arena_count = n;
     return n;
 }
@@ -113,7 +113,7 @@ void socket_thread() {
         while (n < 0 && errno == EINTR);
         if (n != sizeof q) _exit(0);  // the process has ended
         int fd = new_memory(q.size);
-        u32 number = fd < 0 ? 0 : add_arena(fd, q.size);
+        u32 number = fd < 0 ? 0 : add_arena(fd, q.size, q.kind);
         msghdr m{};
         iovec io{&number, sizeof number};
         m.msg_iov = &io;
@@ -189,7 +189,7 @@ int replay(const char* file) {
         if (head[0] == RArena) {
             u64 size = u64(head[1]) << 32 | head[2];
             int fd = new_memory(size);
-            if (fd < 0 || !add_arena(fd, size)) return log("no memory"), 1;
+            if (fd < 0 || !add_arena(fd, size, *reinterpret_cast<const u32*>(data.data()))) return log("no memory"), 1;
             close(fd);
         } else if (head[0] == RMemory) {
             memcpy(at({head[1], head[2]}), data.data(), head[3]);
@@ -255,10 +255,14 @@ int main(int argc, char** argv) {
         std::string name = std::string(folder) + "/" + std::to_string(getpid()) + ".gpu";
         g_record = open(name.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
         if (g_record < 0) die("the recording cannot be made");
-        for (u32 i = 1; i < 116; ++i) g_header->formats[i] = Sampled | Target | Blendable | Vertex | Storage | Filtered;
-        for (u32 i : {19, 20, 40, 44, 45, 53, 55, 39}) g_header->formats[i] = Sampled | Depth;
-        g_header->max_samples = 4;
-        g_header->timestamp_frequency = 1000000000;
+        // As if this were the GPU of a browser that has these.
+        const char* features = getenv("POCKETNT_GPU_FEATURES");
+        std::string hello = features ? features : "depth32float-stencil8 bgra8unorm-storage texture-compression-bc float32-filterable float32-blendable "
+                                                  "rg11b10ufloat-renderable texture-formats-tier1 norm16-filterable";
+        std::replace(hello.begin(), hello.end(), ' ', '\n');
+        told("webgpu\n" + hello);
+        describe();
+        if (const char* samples = getenv("POCKETNT_GPU_SAMPLES")) g_header->max_samples = u32(atoi(samples));
     } else {
         const char* name = getenv("WEBNT_GPU");
         if (!name || !link::open(name)) die("no browser with WebGPU looks at the desktop");

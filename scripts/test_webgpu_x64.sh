@@ -15,11 +15,23 @@ case $1 in
     mkdir -p "$dir/rootfs/t" "$dir/out/recorded"
     cp build/guest/x64/gpu.exe "$dir/rootfs/t/"
     cd "$dir"
+    # What Direct3D makes of GPUs that lack something.
+    base='depth32float-stencil8 bgra8unorm-storage texture-compression-bc float32-filterable float32-blendable rg11b10ufloat-renderable'
+    try() {
+        echo "[device] $1 samples, $2: $(POCKETNT_GPU_SAMPLES=$1 POCKETNT_GPU_FEATURES="$base $2" POCKETNT_GPU_RECORD=/tmp timeout -s KILL 60 \
+            ./pocketnt --root rootfs --log out/device.log -v --no-console 'C:\t\gpu.exe' none -v 2>/dev/null < /dev/null | tr '\r\n' '  ')"
+    }
+    try 4 'texture-formats-tier1 norm16-filterable'
+    try 12 'texture-formats-tier1 norm16-filterable'
+    try 14 'texture-formats-tier1 norm16-filterable'
+    try 4 ''
+    try 12 ''
+    grep -aE '887a0020|pntd3d|d3d11|ERROR|dxgk|gpu' out/device.log | tail -40 | cut -c1-300 || true
     POCKETNT_GPU_RECORD=$PWD/out/recorded timeout -s KILL 300 ./pocketnt --root rootfs --log out/gpu.log -v --no-console 'C:\t\gpu.exe' -v > out/gpu.txt 2>&1 < /dev/null || true
-    tail -30 out/gpu.txt
-    grep -aE '\[gpu\]|\[pntd3d\]' out/gpu.log | head -20
+    cat out/gpu.txt
     ls -l out/recorded
-    tar -cJf out/recorded.tar.xz -C out recorded -C ../rootfs $(cd rootfs && ls | grep -aE '^gpu-.*-warp\.raw$' | tr '\n' ' ')
+    mv rootfs/gpu-*-warp.raw out/recorded/ 2>/dev/null || true
+    tar -cJf out/recorded.tar.xz -C out recorded
     ls -l out/recorded.tar.xz
     echo '[recorded]'
     base64 -w 8000 out/recorded.tar.xz
