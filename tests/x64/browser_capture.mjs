@@ -30,5 +30,5 @@ try{
  const capture=await page.screenshot({path:path.join(root,'WebNT-winver-browser.png'),fullPage:true});
  const encoded=capture.toString('base64');
  if(encoded.length<=180000)console.log('WINVER_BROWSER_PNG_BASE64='+encoded);
- console.log('PASS: browser WebGPU displayed the genuine Windows compositor frame (all RGB pixels compared)');
+ console.log('PASS: browser WebGPU offscreen rendering and Canvas presentation of genuine Windows frame (all RGB pixels compared)');
 }finally{await browser.close()}

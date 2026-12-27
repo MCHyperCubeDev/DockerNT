@@ -20,8 +20,11 @@ try{
  if(!navigator.gpu)throw Error('WebGPU unavailable');
  const adapter=await navigator.gpu.requestAdapter();if(!adapter)throw Error('no WebGPU adapter');
  const device=await adapter.requestDevice();
- const format=navigator.gpu.getPreferredCanvasFormat(), target=canvas.getContext('webgpu');
- target.configure({device,format,alphaMode:'opaque',usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.COPY_SRC});
+ // Use an offscreen GPU render target. Headless Chromium's SwiftShader
+ // swapchain can return correct readback but expose a blank compositor layer.
+ // Present the verified GPU result via Canvas2D for portable captured replay.
+ const format='rgba8unorm';
+ const target=device.createTexture({size:[w,h],format,usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.COPY_SRC});
  const input=device.createTexture({size:[w,h],format:'rgba8unorm',usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST});
  device.queue.writeTexture({texture:input},bytes,{bytesPerRow:w*4},[w,h]);
  const shader=device.createShaderModule({code:`
@@ -36,29 +39,24 @@ try{
  const pipeline=device.createRenderPipeline({layout:'auto',vertex:{module:shader,entryPoint:'vs'},fragment:{module:shader,entryPoint:'fs',targets:[{format}]},primitive:{topology:'triangle-list'}});
  const bind=device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[{binding:0,resource:input.createView()}]});
  const stride=Math.ceil(w*4/256)*256, readback=device.createBuffer({size:stride*h,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ});
- const current=target.getCurrentTexture(), enc=device.createCommandEncoder();
+ const current=target, enc=device.createCommandEncoder();
  const pass=enc.beginRenderPass({colorAttachments:[{view:current.createView(),loadOp:'clear',storeOp:'store',clearValue:{r:0,g:0,b:0,a:1}}]});
  pass.setPipeline(pipeline);pass.setBindGroup(0,bind);pass.draw(3);pass.end();
  enc.copyTextureToBuffer({texture:current},{buffer:readback,bytesPerRow:stride},[w,h]);device.queue.submit([enc.finish()]);
  await readback.mapAsync(GPUMapMode.READ);
- const actual=new Uint8Array(readback.getMappedRange()), bgr=format.startsWith('bgra');
+ const actual=new Uint8Array(readback.getMappedRange()), visible=new Uint8ClampedArray(w*h*4);
  let diff=0;
- for(let y=0;y<h;y++)for(let x=0;x<w;x++){
-  const p=(y*w+x)*4,q=y*stride+x*4;
-  if(Math.abs(bytes[p]-actual[q+(bgr?2:0)])>1||Math.abs(bytes[p+1]-actual[q+1])>1||Math.abs(bytes[p+2]-actual[q+(bgr?0:2)])>1)diff++;
+ for(let y=0;y<h;y++){
+  visible.set(actual.subarray(y*stride,y*stride+w*4),y*w*4);
+  for(let x=0;x<w;x++){
+   const p=(y*w+x)*4;
+   if(Math.abs(bytes[p]-visible[p])>1||Math.abs(bytes[p+1]-visible[p+1])>1||Math.abs(bytes[p+2]-visible[p+2])>1)diff++;
+  }
  }
  readback.unmap();if(diff!==0)throw Error(diff+' framebuffer pixels differ');
- // The presentation surface is transient. Render again after mapAsync and
- // keep presenting so a browser screenshot sees an actual submitted frame.
- function present(){
-  const encoder=device.createCommandEncoder();
-  const framePass=encoder.beginRenderPass({colorAttachments:[{view:target.getCurrentTexture().createView(),loadOp:'clear',storeOp:'store',clearValue:{r:0,g:0,b:0,a:1}}]});
-  framePass.setPipeline(pipeline);framePass.setBindGroup(0,bind);framePass.draw(3);framePass.end();device.queue.submit([encoder.finish()]);
-  requestAnimationFrame(present);
- }
- requestAnimationFrame(present);
+ canvas.getContext('2d',{alpha:false}).putImageData(new ImageData(visible,w,h),0,0);
  await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
- status.textContent='WebGPU · '+w+'×'+h+' · GPU readback passed';
+ status.textContent='WebGPU · '+w+'×'+h+' · GPU readback passed · Canvas presentation';
  document.body.dataset.ready='true';document.body.dataset.renderer='WebGPU';
 }catch(error){status.textContent=String(error);document.body.dataset.ready='error';console.error(error);}
 </script></body></html>
