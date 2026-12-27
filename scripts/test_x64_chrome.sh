@@ -64,7 +64,10 @@ end_chrome() {
     done
     echo "FAIL  taskkill left $(pgrep -xc chrome.exe) processes of Chrome before time $1, and said:"
     tail -n 30 "$said"
-    sudo ./scripts/stuck_x64.sh taskkill.exe | cut -c1-900 | head -200
+    # It asks services, and has been seen to wait for an answer: what do they do?
+    for name in taskkill.exe svchost.exe services.exe; do
+        sudo ./scripts/stuck_x64.sh "$name" | cut -c1-900 | head -1500
+    done
     return 1
 }
 for i in $(seq 25); do
@@ -78,7 +81,8 @@ for i in $(seq 25); do
         failed=1 hung=1
         break 2
     done
-    echo "PASS  Chrome, time $i"
+    # A session has room for 256 (ke.hpp): a number that grows from time to time says that something stays behind.
+    echo "PASS  Chrome, time $i ($(pgrep -xc chrome.exe) processes of Chrome, $(find /proc -maxdepth 2 -path '/proc/[0-9]*/exe' -lname '*/pocketnt' 2>/dev/null | wc -l) of the kernel in all)"
 done
 if [[ $hung == 1 ]]; then
     echo '--- where Chrome is'
