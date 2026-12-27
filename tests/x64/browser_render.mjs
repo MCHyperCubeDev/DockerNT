@@ -10,7 +10,9 @@ try {
  let ready=false;
  for(let i=0;i<40;i++){try{ready=(await fetch('http://127.0.0.1:18765/')).ok;}catch{}if(ready)break;await new Promise(r=>setTimeout(r,100));}
  assert(ready,'prototype server not ready');
- browser=await chromium.launch({headless:true,args:['--use-angle=swiftshader','--enable-unsafe-webgpu','--enable-unsafe-swiftshader','--disable-dev-shm-usage']});
+ // Use the full Chromium new-headless browser and Chromium's Vulkan/SwiftShader
+ // pixel-test switches. This is a controlled local-only software adapter test.
+ browser=await chromium.launch({channel:'chromium',headless:true,args:['--use-gl=angle','--use-angle=swiftshader','--use-vulkan=swiftshader','--use-webgpu-adapter=swiftshader','--enable-features=Vulkan','--disable-vulkan-surface','--enable-unsafe-webgpu','--enable-unsafe-swiftshader','--disable-dev-shm-usage']});
  const page=await browser.newPage({viewport:{width:1280,height:1000},deviceScaleFactor:1});
  page.on('console',msg=>{if(msg.type()==='error'||msg.type()==='warning')console.log(msg.type(),msg.text());});
  page.on('pageerror',e=>console.error(e.message));

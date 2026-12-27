@@ -30,7 +30,7 @@ jobs:
       - name: Install WABT and headless Chromium dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y wabt
+          sudo apt-get install -y wabt libvulkan1 mesa-vulkan-drivers
           npm --prefix build/browser-tool install --no-save --ignore-scripts --no-audit --no-fund playwright@1.66.1
           build/browser-tool/node_modules/.bin/playwright install --with-deps chromium
       - name: Build native x64 command stream and WASM validator
