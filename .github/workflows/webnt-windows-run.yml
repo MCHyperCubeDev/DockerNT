@@ -11,6 +11,8 @@ on:
       - 'driver/**'
       - 'web/desktop/**'
       - 'tests/x64/desktop/windows.mjs'
+      - 'tests/x64/browser_*.mjs'
+      - 'scripts/webnt_live.py'
       - 'scripts/*x64*'
       - 'scripts/desktop_picture.py'
       - 'scripts/lib_x64_pictures.sh'
@@ -84,6 +86,14 @@ jobs:
           npm --prefix build/browser-tool install --no-save --ignore-scripts --no-audit --no-fund playwright@1.66.1
           build/browser-tool/node_modules/.bin/playwright install --with-deps chromium >/dev/null
           node tests/x64/desktop/windows.mjs http://127.0.0.1:8080/ pnt/out build/browser-tool
+      - name: The About dialog, shown with WebGPU and closed with a click in the browser
+        if: success() || failure()
+        run: |
+          sudo apt-get install -y -q libvulkan1 mesa-vulkan-drivers
+          npm --prefix build/browser-tool install --no-save --ignore-scripts --no-audit --no-fund playwright@1.66.1 pngjs@7.0.0
+          python3 scripts/test_kernel_x64_gui.py
+          node tests/x64/browser_capture.mjs
+          python3 scripts/test_kernel_x64_live.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:

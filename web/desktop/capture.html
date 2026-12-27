@@ -1,0 +1,62 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<title>WebNT · Windows 11 x64 真实画面</title>
+<style>
+:root{color-scheme:dark;font:14px system-ui,sans-serif;background:#14191f;color:#e8edf2}
+body{margin:0;display:grid;justify-items:center;gap:12px;padding:18px}
+header{width:min(1024px,100%);display:flex;justify-content:space-between;align-items:center}
+strong{font-size:18px}small{color:#a6b3c2}
+canvas{display:block;max-width:100%;height:auto;outline:1px solid #48586a}
+</style></head><body>
+<header><div><strong>WebNT</strong> &nbsp; Windows 11 x64 · winver.exe<br><small>原生 NT 进程的真实捕获帧；仅回放，尚不可交互</small></div><small id="status">正在初始化 WebGPU…</small></header>
+<canvas id="screen" aria-label="Windows 客体的真实帧"></canvas>
+<script type="module">
+const canvas=document.querySelector('#screen'), status=document.querySelector('#status');
+try{
+ const img=new Image();img.src='data:image/png;base64,__FRAME_BASE64__';await img.decode();
+ const w=img.naturalWidth,h=img.naturalHeight;
+ canvas.width=w;canvas.height=h;
+ const source=new OffscreenCanvas(w,h), ctx=source.getContext('2d');
+ ctx.drawImage(img,0,0);const bytes=ctx.getImageData(0,0,w,h).data;
+ if(!navigator.gpu)throw Error('WebGPU unavailable');
+ const adapter=await navigator.gpu.requestAdapter();if(!adapter)throw Error('no WebGPU adapter');
+ const device=await adapter.requestDevice();
+ // Use an offscreen GPU render target. Headless Chromium's SwiftShader
+ // swapchain can return correct readback but expose a blank compositor layer.
+ // Present the verified GPU result via Canvas2D for portable captured replay.
+ const format='rgba8unorm';
+ const target=device.createTexture({size:[w,h],format,usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.COPY_SRC});
+ const input=device.createTexture({size:[w,h],format:'rgba8unorm',usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST});
+ device.queue.writeTexture({texture:input},bytes,{bytesPerRow:w*4},[w,h]);
+ const shader=device.createShaderModule({code:`
+ @group(0) @binding(0) var frame: texture_2d<f32>;
+ @vertex fn vs(@builtin(vertex_index) i:u32)->@builtin(position) vec4f {
+   var v=array<vec2f,3>(vec2f(-1.,-1.),vec2f(3.,-1.),vec2f(-1.,3.));
+   return vec4f(v[i],0.,1.);
+ }
+ @fragment fn fs(@builtin(position) p:vec4f)->@location(0) vec4f{
+   return textureLoad(frame,vec2i(p.xy),0);
+ }`});
+ const pipeline=device.createRenderPipeline({layout:'auto',vertex:{module:shader,entryPoint:'vs'},fragment:{module:shader,entryPoint:'fs',targets:[{format}]},primitive:{topology:'triangle-list'}});
+ const bind=device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[{binding:0,resource:input.createView()}]});
+ const stride=Math.ceil(w*4/256)*256, readback=device.createBuffer({size:stride*h,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ});
+ const current=target, enc=device.createCommandEncoder();
+ const pass=enc.beginRenderPass({colorAttachments:[{view:current.createView(),loadOp:'clear',storeOp:'store',clearValue:{r:0,g:0,b:0,a:1}}]});
+ pass.setPipeline(pipeline);pass.setBindGroup(0,bind);pass.draw(3);pass.end();
+ enc.copyTextureToBuffer({texture:current},{buffer:readback,bytesPerRow:stride},[w,h]);device.queue.submit([enc.finish()]);
+ await readback.mapAsync(GPUMapMode.READ);
+ const actual=new Uint8Array(readback.getMappedRange()), visible=new Uint8ClampedArray(w*h*4);
+ let diff=0;
+ for(let y=0;y<h;y++){
+  visible.set(actual.subarray(y*stride,y*stride+w*4),y*w*4);
+  for(let x=0;x<w;x++){
+   const p=(y*w+x)*4;
+   if(Math.abs(bytes[p]-visible[p])>1||Math.abs(bytes[p+1]-visible[p+1])>1||Math.abs(bytes[p+2]-visible[p+2])>1)diff++;
+  }
+ }
+ readback.unmap();if(diff!==0)throw Error(diff+' framebuffer pixels differ');
+ canvas.getContext('2d',{alpha:false}).putImageData(new ImageData(visible,w,h),0,0);
+ await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+ status.textContent='WebGPU · '+w+'×'+h+' · GPU readback passed · Canvas presentation';
+ document.body.dataset.ready='true';document.body.dataset.renderer='WebGPU';
+}catch(error){status.textContent=String(error);document.body.dataset.ready='error';console.error(error);}
+</script></body></html>

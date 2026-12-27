@@ -183,12 +183,32 @@ NTSYS(NtGdiGetTextCharsetInfo) {
     return sets[0];
 }
 
-// NtGdiGetCharSet(hdc, *codepage) -> charset. x64's gdi32 passes the first only: what is in the second's place is left over.
+// Native NtGdiGetCharSet takes only an HDC and returns (charset << 16)
+// | codepage. The second argument register is unspecified, not a pointer.
+// ABI reference: ReactOS win32ss/gdi/ntgdi/text.c (NtGdiGetCharSet).
 NTSYS(NtGdiGetCharSet) {
     auto f = font_of(c);
-    u8 cs = f ? font_charsets(*f->file)[0] : 0;
-    if (arch::kMachine != 0x8664 && c.arg(1)) *gp<u32>(c.arg(1)) = cs == 134 ? 936 : 1252;
-    return cs;
+    if (!f) return 0;
+    auto sets = font_charsets(*f->file);
+    const u8 cs = std::find(sets.begin(), sets.end(), f->charset) != sets.end() ? f->charset : sets.front();
+    u32 cp = 1252;
+    switch (cs) {
+        case 2: cp = 42; break;
+        case 128: cp = 932; break;
+        case 129: cp = 949; break;
+        case 134: cp = 936; break;
+        case 136: cp = 950; break;
+        case 161: cp = 1253; break;
+        case 162: cp = 1254; break;
+        case 163: cp = 1258; break;
+        case 177: cp = 1255; break;
+        case 178: cp = 1256; break;
+        case 186: cp = 1257; break;
+        case 204: cp = 1251; break;
+        case 222: cp = 874; break;
+        case 238: cp = 1250; break;
+    }
+    return (u32{cs} << 16) | cp;
 }
 
 // NtGdiGetRealizationInfo(hdc, FONT_REALIZATION_INFO*): {size, flags, cache number, instance, files,
