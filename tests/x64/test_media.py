@@ -31,3 +31,14 @@ class MediaTests(unittest.TestCase):
             media.verify(p,good)
             with self.assertRaises(ValueError): media.verify(p,good|{'size':9})
             with self.assertRaises(ValueError): media.verify(p,good|{'sha256':'0'*64})
+
+    def test_casefold_extract_paths(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d); (root/'WINDOWS').mkdir()
+            sys32=root/'WINDOWS'/'System32'; sys32.mkdir()
+            (sys32/'KernelBase.dll').write_bytes(b'fixture')
+            self.assertEqual(media.casefold_child(media.casefold_child(root,'windows'),'system32'),sys32)
+            self.assertEqual(media.casefold_child(sys32,'kernelbase.dll').name,'KernelBase.dll')
+            with self.assertRaises(ValueError): media.casefold_child(sys32,'missing.dll')
+            (sys32/'kernelbase.dll').write_bytes(b'duplicate')
+            with self.assertRaises(ValueError): media.casefold_child(sys32,'kernelbase.dll')

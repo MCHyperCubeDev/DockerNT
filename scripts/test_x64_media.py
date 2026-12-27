@@ -6,6 +6,7 @@ Run only with an appropriate Windows license. Never commit or upload media.
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -75,6 +76,14 @@ def select_image(xml):
     return matches[0]
 
 
+def casefold_child(directory, name):
+    # Preserve the WIM's actual filenames on a case-sensitive Linux host.
+    matches = [p for p in directory.iterdir() if p.name.casefold() == name.casefold()]
+    if len(matches) != 1:
+        raise ValueError(f'expected one case-insensitive match for {name}, found {len(matches)}')
+    return matches[0]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--work', type=Path, default=Path('build/x64/media'))
@@ -95,13 +104,15 @@ def main():
     root.mkdir(exist_ok=True)
     subprocess.run(['wimlib-imagex','extract',str(media),index,
                     *('/Windows/System32/'+name for name in FILES),
-                    '--dest-dir='+str(root),'--no-acls','--preserve-dir-structure'],check=True)
-    sys32 = root/'Windows'/'System32'
-    for name in FILES:
-        if not (sys32/name).is_file():
+                    '--dest-dir='+str(root),'--no-acls','--no-globs','--preserve-dir-structure'],
+                   check=True, env=os.environ | {'WIMLIB_IMAGEX_IGNORE_CASE': '1'})
+    sys32 = casefold_child(casefold_child(root, 'Windows'), 'System32')
+    modules = {name: casefold_child(sys32, name) for name in FILES}
+    for name, path in modules.items():
+        if not path.is_file() or path.is_symlink():
             raise ValueError(f'missing imported module: {name}')
-    subprocess.run([str(args.probe.resolve()),'--inspect-ntdll',str(sys32/'ntdll.dll')],check=True)
-    subprocess.run([str(args.probe.resolve()),'--inspect-win32u',str(sys32/'win32u.dll')],check=True)
+    subprocess.run([str(args.probe.resolve()),'--inspect-ntdll',str(modules['ntdll.dll'])],check=True)
+    subprocess.run([str(args.probe.resolve()),'--inspect-win32u',str(modules['win32u.dll'])],check=True)
     print('PASS: genuine AMD64 NT DLLs imported and syscall stubs decoded; not executed')
 
 
