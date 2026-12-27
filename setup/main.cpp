@@ -1,4 +1,4 @@
-// pntsetup makes a PocketNT root filesystem from a Windows 11 ARM64 image: an ISO, .esd or .wim file. The app runs
+// pntsetup makes a PocketNT root filesystem from a Windows 11 ARM64 or AMD64 image: an ISO, .esd or .wim file. The app runs
 // it on the phone; it works on a computer just as well.
 //
 //   pntsetup list IMAGE                                  the editions, one a line, separated by tabs
@@ -104,7 +104,7 @@ struct Entry {
     }
 };
 
-Entry choose(const Node& image, const std::string& lang, bool edge) {
+Entry choose(const Node& image, const std::string& lang, bool edge, int architecture, bool console_only) {
     Entry root;
     const Node* system = at(image, "Windows/System32");
     if (!system) fail("This edition is not a complete Windows.");
@@ -118,17 +118,24 @@ Entry choose(const Node& image, const std::string& lang, bool edge) {
             sys32.child(f->name).put(*f);
     }
     for (std::string part : kParts) {
+        if (architecture==9) {
+            if (const auto i=part.find("FrameworkArm64");i!=std::string::npos)part.replace(i,14,"Framework64");
+            if (const auto i=part.find("GAC_Arm64");i!=std::string::npos)part.replace(i,9,"GAC_64");
+        }
+        if(console_only && !(part.starts_with("Windows/System32/") || part=="Windows/Globalization" || part=="Windows/Fonts" || part=="Windows/en-US" || part=="Windows/{lang}" || part=="Windows/Registration"))continue;
         if (const size_t i = part.find("{lang}"); i != std::string::npos) part.replace(i, 6, lang);
         if (const Node* n = at(image, part)) root.path(part).put(*n);
     }
     const char* const kEdge = "Program Files (x86)/Microsoft/Edge";
-    if (const Node* n = edge ? at(image, kEdge) : nullptr) root.path(kEdge).put(*n);
+    if (const Node* n = edge && !console_only ? at(image, kEdge) : nullptr) root.path(kEdge).put(*n);
     for (const char* user : {"Users/Default/", "Users/user/"})
         for (const char* what : {"NTUSER.DAT", "AppData/Roaming/Microsoft"})
-            if (const Node* n = at(image, std::string("Users/Default/") + what)) root.path(std::string(user) + what).put(*n);
+            if(!console_only || std::strcmp(what,"NTUSER.DAT")==0)
+                if (const Node* n = at(image, std::string("Users/Default/") + what)) root.path(std::string(user) + what).put(*n);
 
     // Every program gets version 6 of the common controls, which also does what version 5 did. Their strings
     // belong to the version.
+    const std::string arch=architecture==9?"amd64":"arm64";
     if (const Node* sxs = at(image, "Windows/WinSxS")) {
         // ..._6.0.26100.4202_none_...: the numbers count as numbers.
         auto version = [](const std::string& name) {
@@ -152,15 +159,15 @@ Entry choose(const Node& image, const std::string& lang, bool edge) {
             }
             return best;
         };
-        if (const Node* f = newest("arm64_microsoft.windows.common-controls_6595b64144ccf1df_6.0.", "", "comctl32.dll"))
+        if (const Node* f = newest(arch+"_microsoft.windows.common-controls_6595b64144ccf1df_6.0.", "", "comctl32.dll"))
             sys32.child("comctl32.dll").put(*f);
         for (const std::string& l : {lang, std::string("en-US")})
-            if (const Node* f = newest("arm64_microsoft.windows.c..-controls.resources_6595b64144ccf1df_6.0.",
+            if (const Node* f = newest(arch+"_microsoft.windows.c..-controls.resources_6595b64144ccf1df_6.0.",
                                        "_" + lower(l) + "_", "comctl32.dll.mui"))
                 sys32.child(l).child("comctl32.dll.mui").put(*f);
     }
     // WPF looks for the lists of fonts that make up its own here on every 64-bit Windows.
-    if (const Node* wpf = at(image, "Windows/Microsoft.NET/FrameworkArm64/v4.0.30319/WPF"))
+    if (const Node* wpf = !console_only && architecture==12?at(image, "Windows/Microsoft.NET/FrameworkArm64/v4.0.30319/WPF"):nullptr)
         for (auto& f : wpf->children)
             if (const std::string n = lower(f->name); n.size() > 14 && n.compare(n.size() - 14, 14, ".compositefont") == 0)
                 root.path("Windows/Microsoft.NET/Framework64/v4.0.30319/WPF").child(f->name).put(*f);
@@ -248,19 +255,19 @@ int thread_count() {
     return std::clamp(n, 1, 16);
 }
 
-const Wim::Edition& edition(const Wim& wim, const char* index) {
+const Wim::Edition& edition(const Wim& wim, const char* index,int architecture) {
     for (auto& e : wim.editions())
         if (e.index == std::atoi(index)) {
-            if (e.architecture != 12) fail("This edition is not for ARM64. PocketNT needs Windows 11 for Arm.");
+            if (e.architecture != architecture) fail("This edition does not match the requested Windows architecture.");
             return e;
         }
     fail("The image has no edition %s.", index);
 }
 
-void install(const Wim& wim, const char* index, const std::string& out, bool edge) {
-    const Wim::Edition& e = edition(wim, index);
+void install(const Wim& wim, const char* index, const std::string& out, bool edge,int architecture,bool console_only) {
+    const Wim::Edition& e = edition(wim, index,architecture);
     const std::unique_ptr<Node> image = wim.tree(e.index);
-    const Entry root = choose(*image, e.language.empty() ? "en-US" : e.language, edge);
+    const Entry root = choose(*image, e.language.empty() ? "en-US" : e.language, edge,architecture,console_only);
     std::vector<std::unique_ptr<Output>> files;
     lay_out(root, out, wim, files);
     u64 total = 0;
@@ -299,8 +306,8 @@ void install(const Wim& wim, const char* index, const std::string& out, bool edg
 }
 
 // Compares by SHA-1 every file below `dir` that the image has too.
-void verify(const Wim& wim, const char* index, const std::string& dir) {
-    const std::unique_ptr<Node> image = wim.tree(edition(wim, index).index);
+void verify(const Wim& wim, const char* index, const std::string& dir,int architecture) {
+    const std::unique_ptr<Node> image = wim.tree(edition(wim, index,architecture).index);
     u64 same = 0, other = 0, absent = 0;
     std::function<void(const Node&, const std::string&)> walk = [&](const Node& n, const std::string& path) {
         for (auto& c : n.children) {
@@ -334,8 +341,8 @@ void verify(const Wim& wim, const char* index, const std::string& dir) {
 int run(int argc, char** argv) {
     const std::string what = argc > 1 ? argv[1] : "";
     if (!((what == "list" && argc == 3) || ((what == "install" || what == "verify") && argc >= 5))) {
-        std::fprintf(stderr, "usage: pntsetup list IMAGE\n       pntsetup install IMAGE EDITION OUT [--edge]\n"
-                             "       pntsetup verify IMAGE EDITION DIR\n");
+        std::fprintf(stderr, "usage: pntsetup list IMAGE\n       pntsetup install IMAGE EDITION OUT [--edge] [--arch arm64|x64] [--console]\n"
+                             "       pntsetup verify IMAGE EDITION DIR [--arch arm64|x64]\n");
         return 2;
     }
     rlimit files{};
@@ -352,11 +359,17 @@ int run(int argc, char** argv) {
         for (auto& e : wim.editions())
             std::printf("%d\t%s\t%s\t%s\t%d\t%d\t%s\n", e.index, e.id.c_str(), e.name.c_str(), e.language.c_str(),
                         e.architecture, e.build, e.kind.c_str());
-    } else if (what == "install") {
-        install(wim, argv[3], argv[4], argc > 5 && std::strcmp(argv[5], "--edge") == 0);
-        std::printf("ok\n");
     } else {
-        verify(wim, argv[3], argv[4]);
+        int architecture=12;bool edge=false,console_only=false;
+        for(int i=5;i<argc;++i){
+            const std::string flag=argv[i];
+            if(flag=="--edge")edge=true;
+            else if(flag=="--console")console_only=true;
+            else if(flag=="--arch"&&i+1<argc){const std::string arch=argv[++i];if(arch=="x64")architecture=9;else if(arch=="arm64")architecture=12;else fail("Unknown architecture: %s",arch.c_str());}
+            else fail("Unknown setup option: %s",flag.c_str());
+        }
+        if(what=="install"){install(wim,argv[3],argv[4],edge,architecture,console_only);std::printf("ok\n");}
+        else verify(wim,argv[3],argv[4],architecture);
     }
     return 0;
 }

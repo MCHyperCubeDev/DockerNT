@@ -592,13 +592,26 @@ void build_hardware(RegNode& machine) {
     RegNode& hw = ensure(machine, u"HARDWARE", true);
     RegNode& desc = ensure(hw, u"DESCRIPTION", true);
     RegNode& sys = ensure(desc, u"System", true);
+#if defined(__x86_64__)
+    set_sz(sys,u"Identifier",u"AMD64 Family 6");
+#else
     set_sz(sys, u"Identifier", u"ARM64 Family 8 Model 0 Revision 0");
+#endif
     RegNode& bios = ensure(sys, u"BIOS", true);
     set_sz(bios, u"SystemManufacturer", u"PocketNT");
+#if defined(__x86_64__)
+    set_sz(bios,u"SystemProductName",u"WebNT Linux host");
+#else
     set_sz(bios, u"SystemProductName", u"Android device");
+#endif
     RegNode& cp = ensure(sys, u"CentralProcessor", true);
     for (u32 i = 0; i < g_config.cpus; ++i) {
         RegNode& c = ensure(cp, widen(std::to_string(i)), true);
+#if defined(__x86_64__)
+        set_sz(c,u"ProcessorNameString",u"AMD64 Linux host processor");
+        set_sz(c,u"Identifier",u"AMD64 Family 6");
+        set_dword(c,u"~MHz",2000);
+#else
         set_sz(c, u"ProcessorNameString", u"ARMv8 (64-bit) Processor");
         set_sz(c, u"Identifier", u"ARMv8 (64-bit) Family 8 Model D4B Revision 0");
         set_sz(c, u"VendorIdentifier", u"ARM Limited");
@@ -645,6 +658,7 @@ void build_hardware(RegNode& machine) {
         PN_ID(u"CP 403E", "S3_0_C0_C7_6")
         PN_ID(u"CP 403F", "S3_0_C0_C7_7")
 #undef PN_ID
+#endif
     }
     ensure(sys, u"FloatingPointProcessor", true);
     ensure(hw, u"DEVICEMAP", true);
@@ -1354,7 +1368,11 @@ void registry_init(const std::string& root, const std::u16string& user_sid) {
     RegNode* vars = system.get();
     for (const std::u16string& k : {widen(set), std::u16string(u"Control"), std::u16string(u"Session Manager"), std::u16string(u"Environment")})
         vars = &ensure(*vars, k, false);
+#if defined(__x86_64__)
+    set_sz(*vars,u"PROCESSOR_ARCHITECTURE",u"AMD64");
+#else
     set_sz(*vars, u"PROCESSOR_ARCHITECTURE", u"ARM64");
+#endif
     set_sz(*vars, u"NUMBER_OF_PROCESSORS", widen(std::to_string(g_config.cpus)));
 
     // The name server that answers with Android's resolver (nt/dns.cpp).

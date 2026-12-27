@@ -17,6 +17,9 @@ namespace pn { extern bool g_ec; }
 #include <string>
 
 #include "image.hpp"
+#if defined(__x86_64__)
+#include "arch/x64/abi.hpp"
+#endif
 #include "object.hpp"
 
 namespace pn {
@@ -103,11 +106,22 @@ struct Call {
     Thread* th;
     bool replaced = false;  // handler loaded a new context; x0 must not be overwritten
 
+#if defined(__x86_64__)
+    u64 sp() const { return x64::SyscallFrame{*uc}.sp(); }
+    u64 pc() const { return x64::SyscallFrame{*uc}.pc(); }
+    u64 frame_pointer() const { return x64::SyscallFrame{*uc}.reg(REG_RBP); }
+    u64 arg(int i) { auto frame=x64::SyscallFrame{*uc};return i<4?frame.register_arg(i):*reinterpret_cast<const u64*>(frame.sp()+frame.stack_offset(i)); }
+    void result(u64 r) {x64::SyscallFrame{*uc}.result(r);}
+#else
     u64& x(int i) { return reinterpret_cast<u64*>(uc->uc_mcontext.regs)[i]; }
     u64 sp() const { return uc->uc_mcontext.sp; }
+    u64 pc() const { return uc->uc_mcontext.pc; }
+    u64 frame_pointer() const { return uc->uc_mcontext.regs[29]; }
     u64 arg(int i) {
         return i < 8 ? x(i) : *reinterpret_cast<u64*>(uc->uc_mcontext.sp + static_cast<u64>(i - 8) * 8 + (g_ec ? 16 : 0));
     }
+    void result(u64 r) {x(0)=r;}
+#endif
     u32 arg32(int i) { return static_cast<u32>(arg(i)); }
     // A BOOLEAN: only its low byte is defined, the rest of the register or stack slot is garbage.
     bool flag(int i) { return static_cast<u8>(arg(i)) != 0; }

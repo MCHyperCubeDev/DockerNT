@@ -8,14 +8,20 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 file(GLOB POCKETNT_SOURCES CONFIGURE_DEPENDS src/*.cpp src/*.S src/nt/*.cpp src/win32k/*.cpp)
-add_executable(pocketnt ${POCKETNT_SOURCES})
-
-# x18 holds the Windows TEB while Windows code runs; the kernel must never use it.
-target_compile_options(pocketnt PRIVATE -ffixed-x18 -fno-sanitize=shadow-call-stack
-  -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -fno-rtti)
-# Static, so the only host code the seccomp filter lets through is this binary and the vDSO.
-# Far from where programs are: those that cannot be moved are for 0x400000, where static programs are too.
-target_link_options(pocketnt PRIVATE -static -Wl,-z,noexecstack -Wl,--image-base=0x1F00000000)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND NOT ANDROID)
+  list(REMOVE_ITEM POCKETNT_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/trap.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/debug.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/oldcpu.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/enter.S")
+  list(APPEND POCKETNT_SOURCES src/arch/x64/trap.cpp src/arch/x64/debug.cpp src/arch/x64/oldcpu.cpp src/arch/x64/enter.S)
+  add_executable(pocketnt ${POCKETNT_SOURCES})
+  target_include_directories(pocketnt PRIVATE src)
+  target_compile_options(pocketnt PRIVATE -fPIE -fno-rtti -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
+  target_link_options(pocketnt PRIVATE -static-pie -pthread -Wl,-z,noexecstack)
+else()
+  add_executable(pocketnt ${POCKETNT_SOURCES})
+  # ARM64 x18 holds the Windows TEB while Windows code runs.
+  target_compile_options(pocketnt PRIVATE -ffixed-x18 -fno-sanitize=shadow-call-stack
+    -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -fno-rtti)
+  target_link_options(pocketnt PRIVATE -static -Wl,-z,noexecstack -Wl,--image-base=0x1F00000000)
+endif()
 
 # Makes the root filesystem from an image, in the app and on a computer.
 file(GLOB PNTSETUP_SOURCES CONFIGURE_DEPENDS ../setup/*.cpp)

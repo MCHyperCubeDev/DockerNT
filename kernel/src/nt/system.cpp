@@ -181,7 +181,7 @@ static NTSTATUS system_info(u32 cls, u64 buf, u32 len, u32* ret) {
             struct {
                 u16 Architecture, Level, Revision, MaximumProcessors;
                 u32 FeatureBits;
-            } p{12, 0x0D, 0x0001, static_cast<u16>(g_config.cpus), 0};
+            } p{kNativeProcessorArchitecture, kNativeProcessorArchitecture==9?u16(6):u16(0x0D), 0x0001, static_cast<u16>(g_config.cpus), 0};
             return put_fixed(buf, len, ret, p);
         }
         case 0x02: {  // SystemPerformanceInformation: zeros with plausible memory counts
@@ -366,7 +366,7 @@ NTSYS(NtQuerySystemInformationEx) {
         if (ret) *ret = 8;
         if (len < 8) return st::BUFFER_TOO_SMALL;
         std::memset(gp<void>(buf), 0, std::min<u32>(len, 0x14));
-        *gp<u32>(buf) = 0xFAA64;
+        *gp<u32>(buf) = 0xF0000 | kNativeMachine;
         return st::SUCCESS;
     }
     if (cls == 0x6B) {  // SystemLogicalProcessorAndGroupInformation
@@ -862,7 +862,7 @@ NTSYS(NtRaiseHardError) {
         dump_state(c.uc, 0);
         // What was called before is still below the stack pointer: signed return addresses show where the error came from.
         std::string old;
-        u64 sp = c.uc->uc_mcontext.sp;
+        u64 sp = c.sp();
         for (u64 at = sp - 0x1800; at < sp; at += 8) {
             u64 v = *gp<u64>(at), plain = v & 0x7FFFFFFFFFull;
             if (v >> 39 == 0 || v >> 55 == 0x1FF || plain < 0x10000 || (plain & 3)) continue;

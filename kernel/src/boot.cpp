@@ -8,7 +8,9 @@
 #include "spawn.hpp"
 
 #include <filesystem>
+#if defined(__aarch64__)
 #include <asm/hwcap.h>
+#endif
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -104,16 +106,22 @@ static void setup_kusd() {
 
     u8* k = g_kusd_rw;
     *reinterpret_cast<u32*>(k + kusd::TickCountMultiplier) = 0x0FA00000;
-    *reinterpret_cast<u16*>(k + kusd::ImageNumberLow) = 0xAA64;
-    *reinterpret_cast<u16*>(k + kusd::ImageNumberHigh) = 0xAA64;
+    *reinterpret_cast<u16*>(k + kusd::ImageNumberLow) = kNativeMachine;
+    *reinterpret_cast<u16*>(k + kusd::ImageNumberHigh) = kNativeMachine;
     const char16_t* root = u"C:\\Windows";
     std::memcpy(k + kusd::NtSystemRoot, root, 2 * std::char_traits<char16_t>::length(root));
     *reinterpret_cast<u32*>(k + kusd::NtBuildNumber) = g_config.build;
     *reinterpret_cast<u32*>(k + kusd::NtProductType) = 1;  // NtProductWinNt
     k[kusd::ProductTypeIsValid] = 1;
-    *reinterpret_cast<u16*>(k + kusd::NativeProcessorArchitecture) = 12;  // PROCESSOR_ARCHITECTURE_ARM64
+    *reinterpret_cast<u16*>(k + kusd::NativeProcessorArchitecture) = kNativeProcessorArchitecture;
     *reinterpret_cast<u32*>(k + kusd::NtMajorVersion) = 10;
     *reinterpret_cast<u32*>(k + kusd::NtMinorVersion) = 0;
+#if defined(__x86_64__)
+    std::memset(k+kusd::ProcessorFeatures,0,64);
+    // Baseline AMD64 features. Advanced instructions are not advertised until
+    // their context/CPU-feature support is validated.
+    for(int f:{2,3,6,8,10,12,14}) k[kusd::ProcessorFeatures+f]=1;
+#else
     // PF_* feature flags: those of every ARM64 processor, and those Linux says this one has. JavaScript engines
     // write FJCVTZS where flag 44 is set, and a processor before ARMv8.3 ends the program there.
     for (int f : {2, 12, 19, 23, 25, 26, 27, 29}) k[kusd::ProcessorFeatures + f] = 1;
@@ -121,6 +129,7 @@ static void setup_kusd() {
     const struct { int flag; unsigned long needs; } optional[] = {
         {30, crypto}, {31, HWCAP_CRC32}, {34, HWCAP_ATOMICS}, {43, HWCAP_ASIMDDP}, {44, HWCAP_JSCVT}, {45, HWCAP_LRCPC}};
     for (auto& f : optional) k[kusd::ProcessorFeatures + f.flag] = (has & f.needs) == f.needs;
+#endif
     *reinterpret_cast<u32*>(k + kusd::SuiteMask) = 0x110;  // single user terminal server
     *reinterpret_cast<u32*>(k + kusd::ActiveConsoleId) = 1;
     // Spin-wait backoff divides by this; Windows measures it at boot.
@@ -346,7 +355,11 @@ static std::vector<std::u16string> default_environment() {
         "OS=Windows_NT",
         "Path=",
         "PATHEXT=.COM;.EXE;.BAT;.CMD",
+#if defined(__x86_64__)
+        "PROCESSOR_ARCHITECTURE=AMD64",
+#else
         "PROCESSOR_ARCHITECTURE=ARM64",
+#endif
         "ProgramData=C:\\ProgramData",
         "ProgramFiles=C:\\Program Files",
         "ProgramFiles(x86)=C:\\Program Files (x86)",
@@ -427,7 +440,9 @@ static void install_inherited(const BootSpec& spec) {
 
     NTSTATUS s;
     auto exe = open_image_section(dos_to_nt(spec.image), s);
+#if defined(__aarch64__)
     if (exe && x64_allowed()) g_ec = exe->img.machine == IMAGE_FILE_MACHINE_AMD64 && !exe->img.il_only;
+#endif
     // A program that cannot be moved has its place before anything else takes some of it.
     u64 eb = 0;
     if (exe && exe->img.runs() && !exe->img.reloc_rva && !nt_success(map_image(exe, eb))) eb = 0;
@@ -680,10 +695,18 @@ static void install_inherited(const BootSpec& spec) {
     ctx.Pc = g_ntdll.RtlUserThreadStart;
     debug_image_mapped(narrow(exe->nt_path), eb);
     debug_image_mapped("ntdll.dll", nb);
+#if defined(__x86_64__)
+    ctx.Rcx=eb+exe->img.entry_rva;
+    ctx.Rdx=p;
+    ctx.Rsp=align_down(th->stack_base-0x28,16)+8;
+    ctx.EFlags=0x202;ctx.SegCs=0x33;ctx.SegSs=0x2b;ctx.MxCsr=0x1f80;
+    const u16 fcw=0x27f;std::memcpy(ctx.FltSave,&fcw,sizeof(fcw));std::memcpy(ctx.FltSave+0x18,&ctx.MxCsr,sizeof(ctx.MxCsr));
+#else
     ctx.X[0] = eb + exe->img.entry_rva;
     ctx.X[1] = p;
     ctx.X[18] = th->teb;
     ctx.Sp = th->stack_base;
+#endif
     PN_INFO("[boot] %s at %llx, ntdll at %llx, PEB %llx, TEB %llx", narrow(image_dos).c_str(), (unsigned long long)eb,
             (unsigned long long)nb, (unsigned long long)p, (unsigned long long)th->teb);
     // A child tells its parent where things are, then waits for NtResumeThread.

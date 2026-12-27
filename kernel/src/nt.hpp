@@ -5,6 +5,9 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#if defined(__x86_64__)
+#include "arch/x64/nt_context.hpp"
+#endif
 
 namespace pn {
 
@@ -155,6 +158,14 @@ struct ClientId {
     u64 UniqueThread;
 };
 
+#if defined(__x86_64__)
+using Context=x64::Context;
+using x64::CONTEXT_CONTROL; using x64::CONTEXT_INTEGER; using x64::CONTEXT_FLOATING_POINT;
+using x64::CONTEXT_DEBUG_REGISTERS; using x64::CONTEXT_FULL; using x64::CONTEXT_AMD64; using x64::CONTEXT_SEGMENTS;
+inline constexpr u16 kNativeMachine=0x8664, kNativeProcessorArchitecture=9;
+inline u64 context_result(const Context& c){return c.Rax;}
+inline void context_result(Context& c,u64 result){c.Rax=result;}
+#else
 // ARM64 CONTEXT (winnt.h).
 constexpr u32 CONTEXT_ARM64 = 0x00400000;
 constexpr u32 CONTEXT_CONTROL = CONTEXT_ARM64 | 0x1;
@@ -183,6 +194,10 @@ static_assert(offsetof(Context, Sp) == 0x100);
 static_assert(offsetof(Context, V) == 0x110);
 static_assert(offsetof(Context, Fpcr) == 0x310);
 static_assert(sizeof(Context) == 0x390);
+inline constexpr u16 kNativeMachine=0xaa64, kNativeProcessorArchitecture=12;
+inline u64 context_result(const Context& c){return c.X[0];}
+inline void context_result(Context& c,u64 result){c.X[0]=result;}
+#endif
 
 constexpr u32 EXCEPTION_MAXIMUM_PARAMETERS = 15;
 struct ExceptionRecord {
