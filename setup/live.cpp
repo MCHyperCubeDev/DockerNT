@@ -83,6 +83,7 @@ struct Reader {
         for (const std::string& below : names(path)) {
             const std::string p = path + "/" + below;
             if (ends_with(path, "/wbem") && lower(below) == "repository") continue;  // in use; made again from the classes
+            if (lower(below) == "installer" && lower(path).find("/edge/application/") != std::string::npos) continue;  // all of Edge again, packed
             if (ends_with(path, "/programs") && lower(below) == "startup") continue;  // other programs'
             if (ends_with(below, ".lnk") && lower(p).find("/start menu/") != std::string::npos && !leads_to_windows(p)) continue;
             add(*n, below, p, depth - 1);

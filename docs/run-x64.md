@@ -34,7 +34,7 @@ the copy of its registry when the page wants it. When Windows is installed that 
 
 ## What `local` reads
 
-- The containers see `C:\Windows`, `C:\Users\Default`, the common Start menu and the copy of the registry, all read-only, and only
+- The containers see `C:\Windows`, `C:\Users\Default`, the common Start menu, Edge's program folder and the copy of the registry, all read-only, and only
   while the files are copied. The desktop itself runs without any folder of the computer.
 - A running Windows keeps its registry locked. An administrator can have it write a copy (`reg save`), so Windows asks for
   permission once. `SYSTEM`, `SOFTWARE` and `DEFAULT` are copied to a temporary folder and deleted when they are in the volume.

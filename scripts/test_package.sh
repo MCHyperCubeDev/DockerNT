@@ -34,6 +34,8 @@ picture desktop --wait 120
 picture notepad --run notepad.exe --wait 45 --settle 4 --input 't Hello from WebNT'
 picture explorer --run 'explorer.exe C:\Windows' --wait 45 --settle 8
 picture taskmgr --run taskmgr.exe --wait 45 --settle 6
+picture edge --run $'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\t--no-first-run\thttps://example.com/' \
+    --title 'Example Domain' --wait 90 --settle 6
 [[ $data != /data ]] || docker stats --no-stream --format 'memory {{.MemUsage}}, {{.PIDs}} threads' webnt
 at du -sm "$data" "$data/rootfs"
 get "$data/out/desktop.log"

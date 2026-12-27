@@ -120,6 +120,8 @@ std::vector<std::string> parts_of(const std::string& lang, int architecture) {
     return all;
 }
 
+constexpr char kEdge[] = "Program Files (x86)/Microsoft/Edge";
+
 Entry choose(const Node& image, const std::string& lang, bool edge, int architecture) {
     const bool arm = architecture == kArm64;
     const std::string net = arm ? "FrameworkArm64" : "Framework64", side = arm ? "arm64_" : "amd64_";
@@ -138,7 +140,6 @@ Entry choose(const Node& image, const std::string& lang, bool edge, int architec
     for (const std::string& part : parts_of(lang, architecture)) {
         if (const Node* n = at(image, part)) root.path(part).put(*n);
     }
-    const char* const kEdge = "Program Files (x86)/Microsoft/Edge";
     if (const Node* n = edge ? at(image, kEdge) : nullptr) root.path(kEdge).put(*n);
     for (const char* user : {"Users/Default/", "Users/user/"})
         for (const char* what : {"NTUSER.DAT", "AppData/Roaming/Microsoft"})
@@ -333,9 +334,10 @@ void install_live(const std::string& host, std::string lang, const std::string& 
     // The registry comes from "hives". The accounts and their passwords (SAM, SECURITY) stay where they are: lsass makes new ones.
     std::erase_if(parts, [](auto& p) { return p.find("/config/") != std::string::npos; });
     for (const char* p : {"Users/Default/NTUSER.DAT", "Users/Default/AppData/Roaming/Microsoft"}) parts.push_back(p);
+    parts.push_back(std::string(kEdge) + "/Application");
     Live live;
     read_live(host, parts, live);
-    Entry root = choose(live.tree, lang, false, architecture);
+    Entry root = choose(live.tree, lang, true, architecture);
     std::vector<std::unique_ptr<Node>> hives;
     for (const char* name : {"SYSTEM", "SOFTWARE", "DEFAULT"}) {
         const std::string path = host + "/hives/" + name;

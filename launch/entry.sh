@@ -47,7 +47,7 @@ from_image() {  # FILE
     list=$("$here/pntsetup" list "$1") || { echo "$list" | progress; exit 1; }
     edition=$(awk -F'\t' '$2 == "Professional" && $5 == "9" && $7 == "Client" && !n++ { print $1 }' <<< "$list")
     [[ -n $edition ]] || { echo "error The image has no Windows 11 Pro for x64." | progress; exit 1; }
-    "$here/pntsetup" install "$1" "$edition" "$data/new" | progress
+    "$here/pntsetup" install "$1" "$edition" "$data/new" --edge | progress
 }
 
 command=${1:-run}

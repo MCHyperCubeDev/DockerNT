@@ -94,19 +94,20 @@ windows() { (cd /mnt/c && powershell.exe -NoProfile -ExecutionPolicy Bypass "$@"
 
 # Finds the Windows around WSL. Then `mounts` are its folders for docker, and `host` a folder with links to them.
 find_windows() {
-    local all system public temp programs
+    local all system public temp programs edge
     # shellcheck disable=SC2016  # PowerShell expands these
-    all=$(windows -Command '$env:SystemRoot; $env:PUBLIC; [IO.Path]::GetTempPath(); (Get-UICulture).Name; $env:ProgramData')
-    { read -r system; read -r public; read -r temp; read -r language; read -r programs; } <<< "$all"
-    system=$(wslpath "$system") public=$(dirname "$(wslpath "$public")") programs=$(wslpath "$programs")/Microsoft
+    all=$(windows -Command '$env:SystemRoot; $env:PUBLIC; [IO.Path]::GetTempPath(); (Get-UICulture).Name; $env:ProgramData; ${env:ProgramFiles(x86)}')
+    { read -r system; read -r public; read -r temp; read -r language; read -r programs; read -r edge; } <<< "$all"
+    system=$(wslpath "$system") public=$(dirname "$(wslpath "$public")") programs=$(wslpath "$programs")/Microsoft edge=$(wslpath "$edge")/Microsoft
     hives=$(mktemp -d "$(wslpath "$temp")/webnt-XXXXXXXX") || die 'There is no temporary folder.' '无法建立临时文件夹。'
     host=$(mktemp -d) || die 'There is no temporary folder.' '无法建立临时文件夹。'
     trap forget_windows EXIT
     trap 'exit 130' INT TERM
-    mkdir "$host/Users" "$host/ProgramData"
+    mkdir "$host/Users" "$host/ProgramData" "$host/Program Files (x86)"
     ln -s "$system" "$host/Windows"
     ln -s "$public/Default" "$host/Users/Default"
     ln -s "$programs" "$host/ProgramData/Microsoft"
+    ln -s "$edge" "$host/Program Files (x86)/Microsoft"
     ln -s "$hives" "$host/hives"
     # The container writes into hives only to ask for the registry. It is another user there.
     chmod 777 "$hives" 2>/dev/null || true
@@ -114,6 +115,9 @@ find_windows() {
             --mount "type=bind,source=$public/Default,target=/host/Users/Default,readonly"
             --mount "type=bind,source=$programs/Windows/Start Menu,target=/host/ProgramData/Microsoft/Windows/Start Menu,readonly"
             --mount "type=bind,source=$hives,target=/host/hives")
+    if [[ -d $edge/Edge/Application ]]; then
+        mounts+=(--mount "type=bind,source=$edge/Edge/Application,target=/host/Program Files (x86)/Microsoft/Edge/Application,readonly")
+    fi
 }
 
 forget_windows() {

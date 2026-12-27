@@ -73,7 +73,9 @@ function New-Hives {
 function Get-Mounts([string]$Hives) {
     $menu = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu'
     $default = Join-Path (Split-Path $env:PUBLIC) 'Default'
-    ($env:SystemRoot, '/host/Windows'), ($default, '/host/Users/Default'), ($menu, '/host/ProgramData/Microsoft/Windows/Start Menu') |
+    $edge = Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application'
+    ($env:SystemRoot, '/host/Windows'), ($default, '/host/Users/Default'), ($menu, '/host/ProgramData/Microsoft/Windows/Start Menu'),
+        ($edge, '/host/Program Files (x86)/Microsoft/Edge/Application') | Where-Object { Test-Path $_[0] } |
         ForEach-Object { '--mount'; "type=bind,source=$($_[0]),target=$($_[1]),readonly" }
     '--mount'; "type=bind,source=$Hives,target=/host/hives"  # it writes there to ask for the registry
 }
