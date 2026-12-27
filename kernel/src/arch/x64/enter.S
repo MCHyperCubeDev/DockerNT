@@ -62,3 +62,30 @@ pn_x64_call6:
     pop %r12
     ret
 .size pn_x64_call6,.-pn_x64_call6
+
+// Production initial-thread bridge: restore Windows AMD64 CONTEXT integer
+// registers onto the guest stack; GS is already the thread's TEB.
+// The context is from our kernel, not a host ucontext_t.
+.globl pn_x64_enter_context
+.type pn_x64_enter_context,@function
+pn_x64_enter_context:
+    mov %rdi,%r11
+    mov 0x98(%r11),%rsp
+    pushq 0xf8(%r11)
+    mov 0x78(%r11),%rax
+    mov 0x80(%r11),%rcx
+    mov 0x88(%r11),%rdx
+    mov 0x90(%r11),%rbx
+    mov 0xa0(%r11),%rbp
+    mov 0xa8(%r11),%rsi
+    mov 0xb0(%r11),%rdi
+    mov 0xb8(%r11),%r8
+    mov 0xc0(%r11),%r9
+    mov 0xc8(%r11),%r10
+    mov 0xd8(%r11),%r12
+    mov 0xe0(%r11),%r13
+    mov 0xe8(%r11),%r14
+    mov 0xf0(%r11),%r15
+    mov 0xd0(%r11),%r11
+    ret
+.size pn_x64_enter_context,.-pn_x64_enter_context

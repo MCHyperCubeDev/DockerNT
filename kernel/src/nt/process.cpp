@@ -446,7 +446,9 @@ NTSYS(NtSetInformationThread) {
 static void load_context(Call& c, const Context& ctx) {
     context_to_uc(ctx, c.uc);
     // x18 is the TEB and belongs to the kernel: no context a thread loads can change it.
+#if defined(__aarch64__)
     if (c.th) c.uc->uc_mcontext.regs[18] = c.th->teb;
+#endif
     c.replaced = true;
 }
 
@@ -455,7 +457,7 @@ NTSYS(NtContinue) {
     std::memcpy(&ctx, gp<void>(c.arg(0)), sizeof(ctx));
     bool test_alert = c.arg(1) & 1;
     load_context(c, ctx);
-    if (test_alert) deliver_apc(c.uc, static_cast<u32>(ctx.X[0]));
+    if (test_alert) deliver_apc(c.uc, static_cast<u32>(context_result(ctx)));
     return st::SUCCESS;
 }
 
@@ -466,7 +468,7 @@ NTSYS(NtContinueEx) {
     // A small value is a BOOLEAN TestAlert; otherwise a KCONTINUE_ARGUMENT {Type, Flags}.
     bool test_alert = arg < 0x10000 ? (arg & 1) : (*gp<u32>(arg + 4) & 1);
     load_context(c, ctx);
-    if (test_alert) deliver_apc(c.uc, static_cast<u32>(ctx.X[0]));
+    if (test_alert) deliver_apc(c.uc, static_cast<u32>(context_result(ctx)));
     return st::SUCCESS;
 }
 
@@ -505,7 +507,7 @@ NTSYS(NtGetContextThread) {
         return st::SUCCESS;
     }
     context_from_uc(c.uc, cur);
-    cur.X[0] = st::SUCCESS;  // what the caller sees after the call returns
+    context_result(cur,st::SUCCESS);  // what the caller sees after the call returns
     cur.ContextFlags = flags;
     std::memcpy(out, &cur, sizeof(cur));
     return st::SUCCESS;
@@ -536,7 +538,7 @@ NTSYS(NtTerminateProcess) {
     if (status >= 0xC0000000u) {
         // A process that ends on an error: where it decided to.
         u64 mask = AddressSpace::get().limit() - 1;
-        u64 fp = c.uc->uc_mcontext.regs[29];
+        u64 fp = c.frame_pointer();
         std::string bt;
         for (int k = 0; k < 16 && fp && AddressSpace::get().readable(fp, 16); ++k) {
             char b[24];
