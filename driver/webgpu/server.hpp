@@ -30,6 +30,8 @@ inline u8* at(const Place& p) { return g_arenas[p.arena].map + p.offset; }
 
 void done(u32 serial);  // the program may go on with what waited for this submission
 
+void behind(u32 ms);     // how much later it had better begin its next picture, unless this changes before
+
 // ---- link.cpp: the browser ----
 
 namespace link {

@@ -46,8 +46,46 @@ static_assert(kFunctions == 155);
 // D3D11_1DDI_VIDEODEVICEFUNCS, by position: those that have to say something. A driver without them gets no device for a
 // program that asks for D3D11_CREATE_DEVICE_VIDEO_SUPPORT, as video players do.
 enum VideoFn {
-    VideoDecoderProfileCount = 0, CheckVideoDecoderFormat = 2, VideoDecoderConfigCount = 3, VideoDecoderBufferTypeCount = 5,
-    CheckVideoProcessorFormat = 17, VideoProcessorCaps = 18, ContentProtectionCaps = 58, kVideoFunctions = 81
+    VideoDecoderProfileCount, VideoDecoderProfile, CheckVideoDecoderFormat, VideoDecoderConfigCount, VideoDecoderConfig,
+    VideoDecoderBufferTypeCount, VideoDecoderBufferInfo, CalcPrivateVideoDecoderSize, CreateVideoDecoder, DestroyVideoDecoder,
+    VideoDecoderBeginFrame = 11, VideoDecoderEndFrame, VideoDecoderSubmitBuffers, CalcPrivateVideoProcessorEnumSize,
+    CreateVideoProcessorEnum, DestroyVideoProcessorEnum, CheckVideoProcessorFormat, VideoProcessorCaps, VideoProcessorRateConversionCaps,
+    CalcPrivateVideoProcessorSize = 22, CreateVideoProcessor, DestroyVideoProcessor, VideoProcessorSetOutputTargetRect,
+    VideoProcessorSetOutputBackgroundColor, VideoProcessorSetOutputColorSpace, VideoProcessorSetStreamColorSpace = 34,
+    VideoProcessorSetStreamSourceRect = 36, VideoProcessorSetStreamDestRect, VideoProcessorBlt = 47, CalcPrivateVideoDecoderOutputViewSize,
+    CreateVideoDecoderOutputView, DestroyVideoDecoderOutputView, CalcPrivateVideoProcessorInputViewSize, CreateVideoProcessorInputView,
+    DestroyVideoProcessorInputView, CalcPrivateVideoProcessorOutputViewSize, CreateVideoProcessorOutputView, DestroyVideoProcessorOutputView,
+    ContentProtectionCaps = 58, CalcPrivateCryptoSessionSize = 60, CalcPrivateAuthenticatedChannelSize = 71, kVideoFunctions = 81
+};
+
+struct DecoderDesc { GUID profile; UINT width, height, format; };  // D3D11_1DDI_VIDEO_DECODER_DESC
+struct DecoderConfig {                                             // D3D11_1DDI_VIDEO_DECODER_CONFIG
+    GUID encryption[3];
+    UINT raw, other[11];
+    USHORT min_targets, specific;
+};
+struct DecoderBufferInfo { UINT type, size, usage; };
+struct DecoderBuffer {  // D3D11_1DDI_VIDEO_DECODER_BUFFER_DESC
+    Handle resource;
+    UINT type, index, offset, size, first_block, blocks, width, height, stride, reserved;
+    void* iv;
+    UINT iv_size;
+    BOOL partial;
+    UINT encrypted[3];
+};
+static_assert(sizeof(DecoderBuffer) == 80);
+struct BeginFrameArgs { Handle view; const void* key; UINT key_size; };
+struct DecoderViewArgs { Handle resource; GUID profile; UINT mip, layer, layers; };
+struct ProcessorInputArgs { Handle resource, processors; UINT four_cc, mip, layer, layers; };
+struct ProcessorOutputArgs { Handle resource, processors; UINT mip, layer, layers; };
+struct ProcessorStream {  // D3D11_1DDI_VIDEO_PROCESSOR_STREAM
+    BOOL enable;
+    UINT output, input, past, future;
+    void* past_views;
+    Handle view;
+    void *future_views, *past_right;
+    Handle right;
+    void* future_right;
 };
 
 struct AdapterFuncs {  // D3D10_2DDI_ADAPTERFUNCS

@@ -97,6 +97,9 @@ int main() {
     HWND over = make(L"layers", 350, 150, 200, 60, WS_EX_TOPMOST);
     SetWindowLongPtr(over, GWLP_USERDATA, 1);
     InvalidateRect(over, 0, TRUE);
+    // Direct3D asks for the display's rate only when this has changed since nought.
+    auto settings = reinterpret_cast<ULONG(WINAPI*)()>(GetProcAddress(GetModuleHandle(L"gdi32"), "GdiEntry13"));
+    if (!settings || !settings()) return printf("the display was never set up\n"), 1;
     printf("feature level %x\n", level);
     for (int n = 0;; ++n) {
         MSG m;
@@ -105,6 +108,15 @@ int main() {
         const float x = n < 30 ? .25f : 1;
         CK(k[0].draw({x, 0, 0, 1}, {0, x, 0, 1}));
         CK(k[1].draw({0, 0, x, 1}, {x, x, x, 1}));
+        // How it was shown, as Chrome asks after each picture of a video.
+        for (auto& one : k) {
+            IDXGISwapChainMedia* media;
+            DXGI_FRAME_STATISTICS_MEDIA how = {};
+            CK(one.chain->QueryInterface(__uuidof(IDXGISwapChainMedia), reinterpret_cast<void**>(&media)));
+            const HRESULT e = media->GetFrameStatisticsMedia(&how);
+            if (n == 30) printf("shown: %08lx, picture %u, way %d, for %u\n", e, how.PresentCount, how.CompositionMode, how.ApprovedPresentDuration);
+            media->Release();
+        }
         if (n == 30) printf("drawn\n"), fflush(stdout);
         Sleep(n < 30 ? 30 : 200);
     }

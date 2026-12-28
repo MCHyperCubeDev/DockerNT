@@ -267,6 +267,9 @@ void gdi_connect() {
     t.shared = base;
     make_stock_objects(t);
     for (u32 i = 0; i < 22; ++i) *gp<u64>(base + 0x1800b0 + 8 * i) = stock_object(i);  // GetStockObject's table
+    // How often the display was set up. dxgi.dll takes nought for what it knows already, and then divides by the rate it has not
+    // asked for yet.
+    *gp<u32>(base + 0x180090) = 1;
     *gp<u32>(base + 0x180094) = 1;              // the language pack: gdi32 shapes text itself (Uniscribe)
     *gp<u64>(process().peb + 0xF8) = base;      // PEB->GdiSharedHandleTable
     PN_INFO("[gdi] handle table at %llx", (unsigned long long)base);

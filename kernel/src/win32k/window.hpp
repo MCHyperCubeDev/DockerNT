@@ -466,6 +466,10 @@ struct Display {
     u64 background = 0, background_size = 0;  // the desktop's own pixels
     u32 views = 0;   // how many windows are in views of their own
     u64 front = 0;   // the one that has the input, 0: the desktop
+    u64 moving = 0;  // the window that is dragged at the moment, or moved with the arrow keys
+    bool follows = false;            // it is where the pointer takes it: this far from there
+    i32 grab_x = 0, grab_y = 0;
+    u64 lifted = 0;  // the same window while the display shows it by itself (host.cpp): moving it changes no picture
     std::atomic<u32> reading{0};  // a program looks at the screen's pixels
     std::atomic<u32> event_log{0};  // the event log service: 1 when a program wants it, 2 when it was started
     std::atomic<u32> services{0};  // Windows' services: 1 when a program wants them, 2 lsass runs, 3 all started

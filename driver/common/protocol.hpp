@@ -32,6 +32,9 @@ struct Header {
     u64 timestamp_frequency;
     u8 formats[192];         // Features of each DXGI format
     volatile u32 left;       // it is or will be lost only because who looked at the desktop has left
+    u32 decodes;             // the kinds of compressed video that the reader takes: a bit for each Codec
+    volatile u32 behind;     // more is on its way to be seen than is good: the next picture had better begin so many milliseconds later
+    volatile u32 beats;      // how often the program has waited for the display. Who does that can be held back there
 };
 enum Features : u8 { Sampled = 1, Target = 2, Blendable = 4, Depth = 8, Vertex = 16, Storage = 32, Decoded = 64, Filtered = 128 };
 
@@ -67,6 +70,7 @@ enum class Op : u32 {
     DepthState, Raster, StreamTargets,
     ClearTarget, ClearDepth, ClearUav, ClearRects, Draw, DrawIndexed, DrawIndirect, Dispatch, DispatchIndirect, DrawAuto, BeginQuery, EndQuery, Predicate,
     CreateQuery, DestroyQuery, CopyCount,
+    Decode, DestroyDecoder, ConvertVideo,
 };
 
 struct Command {
@@ -136,6 +140,12 @@ struct IndirectCmd : Command { u32 buffer, offset, indexed, pad; };
 struct DispatchCmd : Command { u32 x, y, z, pad; };
 struct QueryCmd : Command { u32 id, type; Place result; };  // CreateQuery and EndQuery say where the result goes
 struct CopyCountCmd : Command { u32 to, offset; Place counter; };
+// A compressed picture, for one layer of two images: brightness, and color. What DXVA has for it, one after the other: the
+// parameters (with H.264 the matrices are at their end), and the bytes of the video.
+enum class Codec : u32 { Vp9, H264 };
+struct DecodeCmd : Command { u32 decoder; Codec codec; u32 image[2], layer, width, height, params, bytes; Place at; u32 pad; };
+// Video to RGB: a part of a picture, stretched to a part of an image. Within `area`, what is not covered is black.
+struct ConvertVideoCmd : Command { u32 from[2], from_layer, to, to_layer, bt601, full_range, pad; int32_t source[4], dest[4], area[4]; };
 
 enum class QueryType : u32 { Occlusion, OcclusionAny, Timestamp, Statistics, StreamOut };
 

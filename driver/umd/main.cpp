@@ -12,7 +12,7 @@ using namespace gpu;
 
 namespace {
 
-enum Table { Images, Buffers, Views, Shaders, Layouts, Blends, Depths, Rasters, Samplers, Queries, Contexts };
+enum Table { Images, Buffers, Views, Shaders, Layouts, Blends, Depths, Rasters, Samplers, Queries, Contexts, Decoders };
 
 constexpr HRESULT kStillDrawing = HRESULT(0x887B0001);  // DXGI_DDI_ERR_WASSTILLDRAWING, not DXGI's own
 
@@ -982,6 +982,10 @@ void format_support(Handle h, UINT f, UINT* caps) {
     if (x & Vertex) r |= 0x100;
     if (x & Storage) r |= 0x200;
     if (x & (Vertex | Sampled)) r |= 0x400;
+    if (dev(h).client->header().decodes) {  // of video: decoded to, and the video processor's input and output
+        if (f == kNv12) r |= 1 | 0x4000 | 0x400 | 0x20 | 0x80;
+        if (f == 28 || f == 87) r |= 0x40;
+    }
     *caps = r ? r : 0x80000000;
 }
 void sample_quality(Handle h, UINT f, UINT count, UINT* levels) {
@@ -1114,35 +1118,237 @@ HRESULT reclaim(ReclaimArgs* a) {  // what was offered is still there: nobody to
 
 // ---- video ----
 
-// The phone's GPU decodes and converts no video here, and says so: players then decode on the processor and draw the
+// The browser decodes, when it can. Where it cannot, no video is decoded here, and players do it on the processor and draw the
 // pictures as textures. All they need for that is a device.
 HRESULT no_video(Handle) { return E_NOTIMPL; }
 SIZE_T small(Handle, const void*) { return 64; }
-void no_profiles(Handle, UINT* n) { *n = 0; }
-void no_decoder_format(Handle, const GUID*, UINT, BOOL* yes) { *yes = FALSE; }
-void no_configs(Handle, const void*, UINT* n) { *n = 0; }
-void no_processor_format(Handle, Handle, UINT, UINT* what) { *what = 0; }
-void no_processor(Handle, Handle, UINT* caps) { memset(caps, 0, 9 * sizeof *caps); }
 HRESULT no_protection(Handle, const GUID*, const GUID*, void*) { return HRESULT(0x8876087A); }
 
+constexpr GUID kNoEncryption = {0x1b81bed0, 0xa0c7, 0x11d3, {0xb9, 0x84, 0x00, 0xc0, 0x4f, 0x2e, 0x73, 0xc5}};  // DXVA_NoEncrypt
+constexpr GUID kProfiles[] = {{0x463707f8, 0xa1d0, 0x4585, {0x87, 0x6d, 0x83, 0xaa, 0x6d, 0x60, 0xb8, 0x9e}},
+                             {0x1b81be68, 0xa0c7, 0x11d3, {0xb9, 0x84, 0x00, 0xc0, 0x4f, 0x2e, 0x73, 0xc5}}};  // of each Codec
+enum { PictureParameters = 1, Matrices = 5, SliceControl = 6, Bitstream = 7 };
+constexpr UINT kDecoderBuffers[] = {PictureParameters, SliceControl, Bitstream, Matrices};  // the last only with H.264
+constexpr u32 kMatrices = 224;                                                              // DXVA_Qmatrix_H264
+
+int codec_of(Handle h, const GUID& profile) {
+    for (u32 i = 0; i < ARRAYSIZE(kProfiles); ++i)
+        if (!memcmp(&kProfiles[i], &profile, sizeof profile)) return dev(h).client->header().decodes >> i & 1 ? int(i) : -1;
+    return -1;
+}
+bool can_decode(Handle h, const DecoderDesc& d) {
+    return codec_of(h, d.profile) >= 0 && d.format == kNv12 && d.width && d.height && d.width <= 8192 && d.height <= 8192 && u64(d.width) * d.height <= 4096 * 2304;
+}
+
+void decoder_profiles(Handle h, UINT* n) {
+    *n = 0;
+    for (auto& p : kProfiles) *n += codec_of(h, p) >= 0;
+}
+void decoder_profile(Handle h, UINT i, GUID* to) {
+    for (auto& p : kProfiles)
+        if (codec_of(h, p) >= 0 && !i--) *to = p;
+}
+void decoder_format(Handle h, const GUID* p, UINT format, BOOL* yes) { *yes = codec_of(h, *p) >= 0 && format == kNv12; }
+void decoder_configs(Handle h, const DecoderDesc* d, UINT* n) { *n = can_decode(h, *d); }
+void decoder_config(Handle h, const DecoderDesc* d, UINT, DecoderConfig* c) {
+    memset(c, 0, sizeof *c);
+    for (GUID& g : c->encryption) g = kNoEncryption;
+    c->raw = codec_of(h, d->profile) == int(Codec::H264) ? 2 : 1;  // with slices told of in short
+    c->min_targets = 1;
+}
+void decoder_buffers(Handle h, const DecoderDesc* d, UINT* n) { *n = can_decode(h, *d) ? ARRAYSIZE(kDecoderBuffers) - (codec_of(h, d->profile) != int(Codec::H264)) : 0; }
+void decoder_buffer(Handle, const DecoderDesc* d, UINT i, DecoderBufferInfo* b) {
+    b->type = kDecoderBuffers[i];
+    b->size = b->type == Bitstream ? max_u(1 << 20, d->width * d->height * 3 / 2) : b->type == SliceControl ? 65536 : 4096;
+    b->usage = kDynamic;
+}
+
+struct Decoder {
+    u32 id, width, height;
+    Codec codec;
+    ViewObject* to;           // of the frame that is being put together
+    std::vector<u8>*params, *matrices, *bytes;
+};
+SIZE_T size_decoder(Handle, const void*) { return sizeof(Decoder); }
+HRESULT create_decoder(Handle h, const DecoderDesc* a, Handle to, Handle) {
+    if (!can_decode(h, *a)) return E_INVALIDARG;
+    Use u(h);
+    *static_cast<Decoder*>(to.p) = {u.c.new_id(Decoders), a->width, a->height, Codec(codec_of(h, a->profile)), nullptr, new std::vector<u8>, new std::vector<u8>, new std::vector<u8>};
+    return S_OK;
+}
+void destroy_decoder(Handle h, Handle o) {
+    Use u(h);
+    auto& d = *static_cast<Decoder*>(o.p);
+    u.object(Op::DestroyDecoder, d.id);
+    u.c.free_id(Decoders, d.id);
+    delete d.params;
+    delete d.matrices;
+    delete d.bytes;
+}
+HRESULT begin_frame(Handle, Handle o, const BeginFrameArgs* a) {
+    auto& d = *static_cast<Decoder*>(o.p);
+    d.to = static_cast<ViewObject*>(a->view.p);
+    d.params->clear(), d.matrices->clear(), d.bytes->clear();
+    return S_OK;
+}
+// A frame can come in several goes, when it is larger than the buffer.
+HRESULT submit_buffers(Handle h, Handle o, UINT count, const DecoderBuffer* b) {
+    Use u(h);
+    auto& d = *static_cast<Decoder*>(o.p);
+    const u8 *bits = nullptr, *slices = nullptr;
+    u32 room = 0, slice_bytes = 0;
+    for (UINT i = 0; i < count; ++i) {
+        auto& r = *static_cast<Resource*>(b[i].resource.p);
+        if (b[i].offset > r.bytes || b[i].size > r.bytes - b[i].offset) return E_INVALIDARG;
+        const u8* p = u.c.at(r.memory) + b[i].offset;
+        if (b[i].type == PictureParameters) d.params->assign(p, p + b[i].size);
+        if (b[i].type == Matrices) d.matrices->assign(p, p + b[i].size);
+        if (b[i].type == SliceControl) slices = p, slice_bytes = b[i].size;
+        if (b[i].type == Bitstream) bits = p, room = b[i].size;
+    }
+    struct Short { u32 at, bytes; u16 chopped; };  // DXVA_Slice_VPx_Short
+    constexpr u32 kShort = 10;
+    for (u32 i = 0; bits && i + kShort <= slice_bytes; i += kShort) {
+        Short s;
+        memcpy(&s, slices + i, kShort);
+        if (s.at > room) return E_INVALIDARG;
+        d.bytes->insert(d.bytes->end(), bits + s.at, bits + s.at + min_u(s.bytes, room - s.at));  // less than all of it when it goes on in the next
+    }
+    return S_OK;
+}
+void end_frame(Handle h, Handle o) {
+    Use u(h);
+    auto& d = *static_cast<Decoder*>(o.p);
+    if (!d.to || d.bytes->empty()) return;
+    const Resource& r = *d.to->of;
+    if (d.codec == Codec::H264) {
+        d.matrices->resize(kMatrices, 16);  // 16 is what changes nothing
+        d.params->insert(d.params->end(), d.matrices->begin(), d.matrices->end());
+    }
+    const u32 params = u32(d.params->size()), bytes = u32(d.bytes->size());
+    Slice s = u.c.take(params + bytes, Upload);
+    if (!s) return u.d.error(E_OUTOFMEMORY);
+    memcpy(u.c.at(s), d.params->data(), params);
+    memcpy(u.c.at(s) + params, d.bytes->data(), bytes);
+    auto& k = u.add<DecodeCmd>(Op::Decode);
+    k.decoder = d.id, k.codec = d.codec, k.image[0] = r.id, k.image[1] = r.color, k.layer = d.to->id;
+    k.width = min_u(d.width, r.width), k.height = min_u(d.height, r.height), k.params = params, k.bytes = bytes, k.at = s.place();
+    u.c.push();
+    u.c.give(s);
+    d.to = nullptr;
+}
+
+// These views have no number of their own: it is the layer they show.
+HRESULT video_view(Handle resource, UINT layer, Handle to) {
+    auto& v = *static_cast<ViewObject*>(to.p);
+    memset(static_cast<void*>(&v), 0, sizeof v);
+    v.of = static_cast<Resource*>(resource.p);
+    v.id = layer;
+    return S_OK;
+}
+HRESULT create_decoder_view(Handle, const DecoderViewArgs* a, Handle to, Handle) {
+    return static_cast<Resource*>(a->resource.p)->color ? video_view(a->resource, a->layer, to) : E_INVALIDARG;
+}
+HRESULT create_processor_input(Handle, const ProcessorInputArgs* a, Handle to, Handle) {
+    return static_cast<Resource*>(a->resource.p)->color ? video_view(a->resource, a->layer, to) : E_INVALIDARG;
+}
+HRESULT create_processor_output(Handle, const ProcessorOutputArgs* a, Handle to, Handle) { return video_view(a->resource, a->layer, to); }
+
+struct Processor {
+    BOOL has_area, has_source, has_dest;
+    RECT area, source, dest;
+    bool bt601, full_range;
+};
+SIZE_T size_processor(Handle, const void*) { return sizeof(Processor); }
+HRESULT create_processor(Handle, const void*, Handle to, Handle) {
+    memset(to.p, 0, sizeof(Processor));
+    return S_OK;
+}
+bool is_shown(u32 format) { return format == 28 || format == 87; }  // R8G8B8A8, B8G8R8A8
+void processor_format(Handle, Handle, UINT format, UINT* what) { *what = format == kNv12 ? 1 : is_shown(format) ? 2 : 0; }
+void processor_caps(Handle, Handle, UINT* caps) {
+    memset(caps, 0, 9 * sizeof *caps);
+    caps[0] = 0x18;                     // both matrices, and both ranges of brightness
+    caps[6] = caps[7] = caps[8] = 1;  // rates, and streams
+}
+void processor_rates(Handle, Handle, UINT, UINT* caps) { memset(caps, 0, 5 * sizeof *caps); }
+void set_area(Handle, Handle o, BOOL on, const RECT* r) {
+    auto& p = *static_cast<Processor*>(o.p);
+    if ((p.has_area = on)) p.area = *r;
+}
+void set_source(Handle, Handle o, UINT stream, BOOL on, const RECT* r) {
+    auto& p = *static_cast<Processor*>(o.p);
+    if (!stream && (p.has_source = on)) p.source = *r;
+}
+void set_dest(Handle, Handle o, UINT stream, BOOL on, const RECT* r) {
+    auto& p = *static_cast<Processor*>(o.p);
+    if (!stream && (p.has_dest = on)) p.dest = *r;
+}
+void set_colors(Handle, Handle o, UINT stream, const UINT* space) {
+    if (stream) return;
+    auto& p = *static_cast<Processor*>(o.p);
+    p.bt601 = !(*space & 4);
+    p.full_range = (*space >> 4 & 3) == 2;
+}
+HRESULT convert_video(Handle h, Handle o, Handle view, UINT, UINT count, const ProcessorStream* s) {
+    if (!count || !s->enable || !s->view.p) return S_OK;
+    Use u(h);
+    auto& p = *static_cast<Processor*>(o.p);
+    auto &from = *static_cast<ViewObject*>(s->view.p), &to = *static_cast<ViewObject*>(view.p);
+    if (!is_shown(to.of->format)) return E_INVALIDARG;
+    const RECT whole = {0, 0, LONG(to.of->width), LONG(to.of->height)}, all = {0, 0, LONG(from.of->width), LONG(from.of->height)};
+    auto& k = u.add<ConvertVideoCmd>(Op::ConvertVideo);
+    k.from[0] = from.of->id, k.from[1] = from.of->color, k.from_layer = from.id, k.to = to.of->id, k.to_layer = to.id;
+    k.bt601 = p.bt601, k.full_range = p.full_range;
+    static_assert(sizeof(RECT) == sizeof k.source);
+    memcpy(k.source, p.has_source ? &p.source : &all, sizeof(RECT));
+    memcpy(k.area, p.has_area ? &p.area : &whole, sizeof(RECT));
+    memcpy(k.dest, p.has_dest ? &p.dest : &whole, sizeof(RECT));
+    u.c.push();
+    return S_OK;
+}
+
 struct VideoInput { BOOL relocate; void** funcs; };
-HRESULT sub_object(Handle, UINT id, SIZE_T size, void* in, SIZE_T, void*) {
+HRESULT sub_object(Handle h, UINT id, SIZE_T size, void* in, SIZE_T, void*) {
     if (id != 2 || size < sizeof(VideoInput)) {
         say("[pntd3d] no part %u, asked with %u bytes", id, unsigned(size));
         return E_NOTIMPL;
     }
-    // Chrome and all that is made of it take any video device for one with a video processor. They hand it the first video,
-    // give up the GPU process when that fails, and count it as crashed. Without a video device, as with WARP, they draw
-    // videos themselves.
-    if (wcsstr(GetCommandLineW(), L"--type=gpu-process")) return E_NOTIMPL;
+    // Chrome and all that is made of it show the pictures through the video processor once there is a video device, also those
+    // they have decoded themselves. That is of use only with a browser that decodes: without one they get no video device, as
+    // with WARP, and draw videos like the rest of a page.
+    if (!dev(h).client->header().decodes && wcsstr(GetCommandLineW(), L"--type=gpu-process")) return E_NOTIMPL;
     void** t = static_cast<VideoInput*>(in)->funcs;
     for (int i = 0; i < kVideoFunctions; ++i) t[i] = fn(no_video);
-    for (int i : {7, 14, 22, 48, 51, 54, 60, 71}) t[i] = fn(small);  // CalcPrivate...Size
-    t[VideoDecoderProfileCount] = fn(no_profiles);
-    t[CheckVideoDecoderFormat] = fn(no_decoder_format);
-    t[VideoDecoderConfigCount] = t[VideoDecoderBufferTypeCount] = fn(no_configs);
-    t[CheckVideoProcessorFormat] = fn(no_processor_format);
-    t[VideoProcessorCaps] = fn(no_processor);
+    t[VideoDecoderProfileCount] = fn(decoder_profiles);
+    t[VideoDecoderProfile] = fn(decoder_profile);
+    t[CheckVideoDecoderFormat] = fn(decoder_format);
+    t[VideoDecoderConfigCount] = fn(decoder_configs);
+    t[VideoDecoderConfig] = fn(decoder_config);
+    t[VideoDecoderBufferTypeCount] = fn(decoder_buffers);
+    t[VideoDecoderBufferInfo] = fn(decoder_buffer);
+    t[CalcPrivateVideoDecoderSize] = fn(size_decoder);
+    t[CreateVideoDecoder] = fn(create_decoder);
+    t[DestroyVideoDecoder] = fn(destroy_decoder);
+    t[VideoDecoderBeginFrame] = fn(begin_frame);
+    t[VideoDecoderEndFrame] = fn(end_frame);
+    t[VideoDecoderSubmitBuffers] = fn(submit_buffers);
+    t[CreateVideoProcessorEnum] = fn(fine);
+    t[CheckVideoProcessorFormat] = fn(processor_format);
+    t[VideoProcessorCaps] = fn(processor_caps);
+    t[VideoProcessorRateConversionCaps] = fn(processor_rates);
+    t[CalcPrivateVideoProcessorSize] = fn(size_processor);
+    t[CreateVideoProcessor] = fn(create_processor);
+    t[VideoProcessorSetOutputTargetRect] = fn(set_area);
+    t[VideoProcessorSetStreamSourceRect] = fn(set_source);
+    t[VideoProcessorSetStreamDestRect] = fn(set_dest);
+    t[VideoProcessorSetStreamColorSpace] = fn(set_colors);
+    t[VideoProcessorBlt] = fn(convert_video);
+    t[CalcPrivateVideoDecoderOutputViewSize] = t[CalcPrivateVideoProcessorInputViewSize] = t[CalcPrivateVideoProcessorOutputViewSize] = fn(size_view);
+    t[CreateVideoDecoderOutputView] = fn(create_decoder_view);
+    t[CreateVideoProcessorInputView] = fn(create_processor_input);
+    t[CreateVideoProcessorOutputView] = fn(create_processor_output);
+    for (int i : {CalcPrivateVideoProcessorEnumSize, CalcPrivateCryptoSessionSize, CalcPrivateAuthenticatedChannelSize}) t[i] = fn(small);
     t[ContentProtectionCaps] = fn(no_protection);
     return S_OK;
 }

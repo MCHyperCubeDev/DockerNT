@@ -26,12 +26,17 @@ const article = (title, seed) => {
 };
 fs.writeFileSync(path.join(pages, 'one.html'), article('First article', 7));
 fs.writeFileSync(path.join(pages, 'two.html'), article('Second article', 11));
-fs.writeFileSync(path.join(pages, 'video.html'), '<!doctype html><title>Moving video</title><body style="margin:0;background:#000"><video src="video.mp4" autoplay muted loop style="width:100vw;height:100vh"></video>');
+fs.writeFileSync(path.join(pages, 'video.html'), '<!doctype html><title>Moving video</title><body style="margin:0;background:#000"><video src="video.mp4" autoplay muted loop style="width:100vw;height:100vh"></video>' +
+  // How it goes, into the server's log.
+  '<script>const v = document.querySelector("video"); setInterval(() => { const q = v.getVideoPlaybackQuality(); fetch(`/how?at=${v.currentTime.toFixed(1)}&frames=${q.totalVideoFrames}&dropped=${q.droppedVideoFrames}&ready=${v.readyState}&loading=${v.networkState}&paused=${v.paused}&loaded=${v.buffered.length ? v.buffered.end(0).toFixed(1) : 0}&seen=${document.visibilityState}&error=${v.error?.message ?? ""}`); }, 2000)</script>');
 const ffmpeg = (...a) => execFileSync('ffmpeg', ['-loglevel', 'error', '-y', ...a]);
 for (const seed of [7, 11]) for (let i = 0; i < 10; ++i)
   ffmpeg('-f', 'lavfi', '-i', `mandelbrot=s=800x450:start_scale=${3 / (1 + i * 3)}:start_x=${-0.74 - seed / 1000}`, '-frames:v', '1', path.join(pages, `${seed}-${i}.jpg`));
-ffmpeg('-f', 'lavfi', '-i', 'mandelbrot=s=1920x1080:r=30', '-t', '8', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-g', '30', path.join(pages, 'video.mp4'));
-const server = spawn('python3', ['-m', 'http.server', '8099', '--bind', '127.0.0.1', '--directory', pages], {stdio: 'ignore'});
+ffmpeg('-f', 'lavfi', '-i', 'mandelbrot=s=1920x1080:r=30', '-t', '8', '-c:v', 'libx264', '-preset', 'veryfast', '-bf', '3', '-b:v', '4M', '-pix_fmt', 'yuv420p', '-g', '30', path.join(pages, 'video.mp4'));
+// The same as VP9. The browser decodes both for them (web/desktop/gpu.js).
+fs.writeFileSync(path.join(pages, 'vp9.html'), fs.readFileSync(path.join(pages, 'video.html'), 'utf8').replace('Moving video', 'Moving VP9').replace('video.mp4', 'video.webm'));
+ffmpeg('-i', path.join(pages, 'video.mp4'), '-c:v', 'libvpx-vp9', '-b:v', '4M', '-deadline', 'realtime', '-cpu-used', '8', '-row-mt', '1', '-auto-alt-ref', '1', '-lag-in-frames', '16', '-pix_fmt', 'yuv420p', path.join(pages, 'video.webm'));
+const server = spawn('python3', ['-m', 'http.server', '8099', '--bind', '127.0.0.1', '--directory', pages], {stdio: ['ignore', 'ignore', fs.openSync(path.join(dir, 'out/pages.log'), 'w')]});
 
 const browser = await chromium.launch({channel: 'chromium', args: [
   '--use-gl=angle', '--use-angle=swiftshader', '--use-vulkan=swiftshader', '--use-webgpu-adapter=swiftshader', '--enable-features=Vulkan',
@@ -44,6 +49,23 @@ const programs = {
   Edge: 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
 };
 const table = [];
+// A video stands still: all that may say why.
+const stopped = async (name, gpu, begun, page) => {
+  const show = (what, lines) => console.log(`--- ${what}\n` + lines.map(l => '  ' + l.slice(0, 300)).join('\n'));
+  show('the kernel', fs.readFileSync(log, 'latin1').slice(begun).split('\n').filter(l => !/\[traffic\]|\[image\]|allocation flags|not supported/.test(l)).slice(-40));
+  show('what the page says of it', fs.readFileSync(path.join(dir, 'out/pages.log'), 'utf8').match(/how\?\S+/g)?.slice(-12) ?? []);
+  show('the GPU', fs.readFileSync(log, 'latin1').slice(begun).split('\n').filter(l => /\[gpu\]|\[traffic\]|\[dxgk\]/.test(l)).slice(-60));
+  show('exceptions', fs.readFileSync(log, 'latin1').slice(begun).split('\n').filter(l => /\[exception\]/.test(l)).slice(-40));
+  const told = path.join(dir, `rootfs/Users/Public/${name}${gpu}/chrome_debug.log`);
+  if (fs.existsSync(told)) show(name, fs.readFileSync(told, 'latin1').split('\n').slice(-150));
+  // The reports of what crashed, and where the threads of what did not are.
+  const reports = fs.readdirSync(path.join(dir, 'rootfs/Users'), {recursive: true}).filter(f => f.endsWith('.dmp')).map(f => path.join(dir, 'rootfs/Users', f));
+  if (reports.length) show('its crashes', spawnSync('python3', [path.join(root, 'scripts/minidump.py'), ...reports], {encoding: 'utf8'}).stdout.split('\n').flatMap(l => l.match(/.{1,280}/g) ?? []));
+  else show('its threads', spawnSync('sudo', ['-n', path.join(root, 'scripts/stuck_x64.sh'), path.basename(programs[name].replaceAll('\\', '/'))], {encoding: 'utf8', maxBuffer: 1 << 28}).stdout?.split('\n').slice(0, 1500) ?? []);
+  const jpeg = await page.screenshot({type: 'jpeg', quality: 50});
+  console.log(`[picture ${name}_stopped]\n${jpeg.toString('base64').replace(/.{4000}/g, '$&\n')}\n[end of ${name}_stopped]`);
+  result(false, `${name} plays a video`);
+};
 try {
   for (const gpu of ['any', '0']) for (const [name, program] of Object.entries(programs)) {
     const context = await browser.newContext({viewport: {width: 1920, height: 1080}});
@@ -60,19 +82,20 @@ try {
     await wait(2000);
     const open = (file, title) => spawnSync('python3', [path.join(root, 'scripts/desktop_picture.py'), 'test', path.join(dir, 'out/traffic.png'), '--size', '1920x1080',
       '--settle', '0', '--wait', '90', '--title', title, '--run', [program, '--no-first-run', '--no-default-browser-check', '--start-maximized',
-        '--enable-logging', `--user-data-dir=C:\\Users\\Public\\${name}${gpu}`, `http://127.0.0.1:8099/${file}`].join('\t')], {stdio: 'inherit'}).status === 0;
+        '--enable-logging', '--vmodule=*d3d*=2,*video*=1,*swap_chain*=2,*overlay*=1,*gpu_process_host*=2,*watchdog*=2', `--user-data-dir=C:\\Users\\Public\\${name}${gpu}`, `http://127.0.0.1:8099/${file}`].join('\t')], {stdio: 'inherit'}).status === 0;
     const measure = async (what, seconds, action) => {
       const from = fs.statSync(log).size, began = Date.now();
       pictures = pictureBytes = presents = 0;
       await action?.();
       await wait(Math.max(0, seconds * 1000 - (Date.now() - began)));
-      const time = (Date.now() - began) / 1000, sum = [0, 0, 0, 0, 0];
-      for (const m of fs.readFileSync(log).subarray(from).toString('latin1').matchAll(/\[traffic\] (\d+) submissions, commands (\d+), buffers (\d+), textures (\d+), sent (\d+)/g))
-        for (let i = 0; i < 5; ++i) sum[i] += Number(m[i + 1]);
+      const time = (Date.now() - began) / 1000, sum = [0, 0, 0, 0, 0, 0];
+      for (const m of fs.readFileSync(log).subarray(from).toString('latin1').matchAll(/\[traffic\] (\d+) submissions, commands (\d+), buffers (\d+), textures (\d+), video (\d+), sent (\d+)/g))
+        for (let i = 0; i < 6; ++i) sum[i] += Number(m[i + 1]);
       const mbit = b => (b * 8 / 1e6 / time).toFixed(2);
-      table.push(`${name.padEnd(7)} ${gpu === '0' ? 'pictures' : 'GPU     '} ${what.padEnd(10)} ${time.toFixed(1)} s: commands ${mbit(sum[1])}, buffers ${mbit(sum[2])}, textures ${mbit(sum[3])}, ` +
-        `packed ${mbit(sum[4])}; pictures ${mbit(pictureBytes)} Mbit/s; ${(presents / time).toFixed(1)} presents and ${(pictures / time).toFixed(1)} pictures a second`);
+      table.push(`${name.padEnd(7)} ${gpu === '0' ? 'pictures' : 'GPU     '} ${what.padEnd(10)} ${time.toFixed(1)} s: commands ${mbit(sum[1])}, buffers ${mbit(sum[2])}, textures ${mbit(sum[3])}, video ${mbit(sum[4])}, ` +
+        `packed ${mbit(sum[5])}; pictures ${mbit(pictureBytes)} Mbit/s; ${(presents / time).toFixed(1)} presents and ${(pictures / time).toFixed(1)} pictures a second`);
       console.log(table.at(-1));
+      return {video: sum[4], presents};
     };
     const begun = fs.statSync(log).size;
     let there;
@@ -85,7 +108,13 @@ try {
       await measure('scrolling', 8, async () => { for (let i = 0; i < 32; ++i) await page.mouse.wheel(0, 100), await wait(200); });
       await measure('new page', 6, async () => { open('two.html', 'Second article'); });
       await measure('to video', 6, async () => { open('video.html', 'Moving video'); });
-      await measure('video', 10);
+      const avc = await measure('H.264', 10);
+      if (gpu !== '0' && !avc.presents) await stopped(name, gpu, begun, page);
+      await measure('to VP9', 8, async () => { open('vp9.html', 'Moving VP9'); });
+      const vp9 = await measure('VP9', 10);
+      if (gpu !== '0' && !vp9.presents) await stopped(name, gpu, begun, page);
+      console.log(fs.readFileSync(path.join(dir, 'out/pages.log'), 'utf8').match(/how\?\S+/g)?.slice(-16).join('\n'));
+      if (gpu !== '0') for (const [codec, {video}] of [['H.264', avc], ['VP9', vp9]]) result(video > 0, `${name} leaves decoding ${codec} to the browser, ${(video / 1e6).toFixed(1)} MB in 10 seconds`);
       const jpeg = await page.screenshot({type: 'jpeg', quality: 50});
       console.log(`[picture ${name}_${gpu}]\n${jpeg.toString('base64').replace(/.{4000}/g, '$&\n')}\n[end of ${name}_${gpu}]`);
       result((await page.evaluate(() => document.querySelectorAll('#behind canvas').length) > 0) === (gpu !== '0'), `${name} is drawn ${gpu === '0' ? 'by the processor' : 'by the browser\'s GPU'}`);

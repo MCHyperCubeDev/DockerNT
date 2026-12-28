@@ -42,7 +42,7 @@ void draw_caret(u32* pixels, i32 width, i32 height, const Rect& part) {
     Caret& k = caret();
     if (!k.hwnd || k.hidden > 0) return;
     Window* w = window(k.hwnd);
-    if (!w) return;
+    if (!w || w->top()->hwnd == display().lifted) return;  // that window is not in the picture
     Rect at = offset(Rect{0, 0, k.width, k.height}, w->client().left + k.x, w->client().top + k.y);
     // Only where its window shows.
     Rect r = intersect(intersect(place(k), part), Rect{0, 0, width, height});

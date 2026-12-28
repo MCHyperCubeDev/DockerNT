@@ -250,6 +250,12 @@ void done(u32 serial) {
     if (g_header->waiting || g_replay) wake(&g_header->completed);
 }
 
+void behind(u32 ms) {
+    if (g_header->behind == ms) return;
+    g_header->behind = ms;
+    wake(&g_header->behind);
+}
+
 void die(const char* why) {
     log("[gpu] %s", why);
     if (g_header) {

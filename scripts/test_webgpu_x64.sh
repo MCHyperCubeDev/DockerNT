@@ -12,11 +12,12 @@ case $1 in
     mkdir -p build/guest/x64
     zig c++ -target x86_64-windows-gnu -O1 -s -w -fno-exceptions -fno-rtti -o build/guest/x64/gpu.exe tests/guest/src/gpu.cpp -ld3d11 -ld3dcompiler_47 -ldxguid
     zig c++ -target x86_64-windows-gnu -O1 -s -w -fno-exceptions -fno-rtti -o build/guest/x64/layers.exe tests/guest/src/layers.cpp -ld3d11 -ldxgi -ldcomp -luser32 -lgdi32 -ldxguid
+    zig c++ -target x86_64-windows-gnu -O1 -s -w -fno-exceptions -fno-rtti -o build/guest/x64/decode.exe tests/guest/src/decode.cpp -ld3d11 -ldxguid
     ;;
 --live | --traffic)
     dir=$(realpath "$2") tools=$(realpath "$3") work=tests/x64/webgpu
     mkdir -p "$dir/rootfs/t" "$dir/out"
-    cp build/guest/x64/{gpu,layers}.exe "$dir/rootfs/t/"
+    cp build/guest/x64/{gpu,layers,decode}.exe "$dir/rootfs/t/"
     export WEBNT_COOKIE=for-this-test WEBNT_SESSION=test WEBNT_LOG=-v WEBNT_GPU_TRAFFIC=1
     setsid scripts/run_desktop_x64.sh "$dir" --port 8123 > "$dir/out/gateway.txt" 2>&1 &
     desktop=$!

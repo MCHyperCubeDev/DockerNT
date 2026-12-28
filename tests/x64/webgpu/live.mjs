@@ -43,6 +43,12 @@ try {
   }
   result(scenes.length >= 40 && same >= scenes.length - kMissing.length, `${same} of ${scenes.length} scenes are as WARP draws them (not there yet: ${kMissing.join(', ')})`);
 
+  // Videos that the browser decodes.
+  const video = await new Promise(done => execFile('./pocketnt', ['--root', 'rootfs', '--log', 'out/decode.log', '-v', '--no-console', 'C:\\t\\decode.exe'],
+    {cwd: dir, env: {...process.env, WEBNT_GPU: 'test.gpu'}, timeout: 60000}, (e, stdout, stderr) => done(stdout + stderr + (e ? `\nit ended with ${e.code ?? e.signal}` : ''))));
+  console.log(video);
+  result(['VP9', 'H.264'].every(c => video.includes(`${c} by the browser: right`)), 'the browser decodes VP9 and H.264 for a program of Windows, and every picture is right');
+
   // Windows on the desktop.
   const start = program => new Promise(done => {
     const p = spawn('python3', [path.join(root, 'scripts/desktop_picture.py'), 'test', path.join(dir, 'out/live.png'), '--settle', '3', ...program], {stdio: 'inherit'});

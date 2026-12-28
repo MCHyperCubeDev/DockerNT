@@ -96,6 +96,13 @@ NTSTATUS add_arena(Escape& e) {
 
 bool gpu_viewer_left() { return g_header && g_header->left; }
 
+void gpu_beat() {
+    if (!g_header) return;
+    __atomic_fetch_add(&g_header->beats, 1, __ATOMIC_RELAXED);
+    const u32 ms = g_header->behind;
+    if (ms && !g_header->lost) wait_word(&g_header->behind, ms, ms);
+}
+
 NTSTATUS gpu_escape(Escape& e) {
     if (e.op == Escape::Connect) return connect(e);
     if (!g_header) return st::INVALID_PARAMETER;
