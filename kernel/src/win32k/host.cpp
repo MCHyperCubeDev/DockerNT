@@ -150,8 +150,8 @@ std::string numbers(char what, std::initializer_list<i32> v) {
 //                               frame's header says which are. D <x> <y> <w> <h>: a part of it is new.  B: as b, in it
 //   M <number> <x> <y> <1 if it follows the pointer> <x> <y> <top> <bottom>, and l t r b of each window in front: where its
 //                               picture is; where it is from the pointer, and how far up and down it goes.  M 0: it is back
-//   W <1 if a d follows that belongs to it> <how far down a window can be dragged> and for each window, from the front to the
-//                               back: <id> <l> <t> <r> <b> <its shadow's width> <1 mixed with what is behind it | 2 cannot be clicked | 4 always in front>
+//   W <1 if a d follows that belongs to it> <how far down a window can be dragged> <n>, and <id> <l> <t> <r> <b> of n buttons on
+//                               the taskbar, each for a window; then for each window that is seen, from the front to the back: <id> <l> <t> <r> <b> <its shadow's width> <1 mixed with what is behind it | 2 cannot be clicked | 4 always in front>
 //                               <how many of b's pictures are in it> <n>, and l t r b, from its corner, of n places to drag it by.
 //                               Not told while a window is apart (L)
 //   n <windows>, p <text>, a 1 (a program records), y <0|1> (the screen has to stay on), s <verb> <path>, x <1 to start again>
@@ -567,6 +567,16 @@ std::string plan() {
     std::string out;
     if (!ready()) return out;
     out = " " + std::to_string(g_h - dp(24));
+    std::string buttons;
+    int count = 0;
+    if (u16 atom; atom_find(global_atoms(), u"PntButton", atom) == 0)
+        for (Window* w = desktop()->first_child(); w; w = w->next())
+            if (auto it = w->props.find(atom); it != w->props.end() && w->visible() && !w->destroying) {
+                buttons += " " + std::to_string(static_cast<u32>(w->hwnd));
+                for (int at : {0, 16, 32, 48}) buttons += " " + std::to_string(it->second >> at & 0xFFFF);
+                ++count;
+            }
+    out += " " + std::to_string(count) + buttons;
     for (Window* w = desktop()->first_child(); w; w = w->next()) {
         if (!w->visible() || !w->surf || w->destroying || view_of(w) || see_through(w) || (w->layered && !(w->layered & 8))) continue;
         const Rect s = seen_rect(w), r = w->rect();

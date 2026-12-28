@@ -10,8 +10,10 @@ const ahead = (() => {
   const front = document.getElementById('ahead'), under = document.getElementById('under');
 
   let windows = [], lowest = 0;  // from the front to the back
+  let buttons = [];              // on the taskbar: each window's number, and where
   const pictures = new Map();    // by the window's number; 0 for what is behind all of them
   let press = null;              // where the button went down, on a window that can be dragged
+  let pressed = null;            // the same on the taskbar
   let guess = null;              // what is shown now
 
   // The parts of rectangles (left, top, right, bottom) that are not in another one.
@@ -35,10 +37,11 @@ const ahead = (() => {
     return canvas;
   }
 
-  function plan([down, ...numbers]) {
+  function plan([down, count, ...numbers]) {
     lowest = down;
     windows = [];
-    for (let i = 0; i + 9 <= numbers.length;) {
+    buttons = Array.from({length: count}, (_, i) => ({id: numbers[i * 5], rect: numbers.slice(i * 5 + 1, i * 5 + 5)}));
+    for (let i = count * 5; i + 9 <= numbers.length;) {
       const [id, l, t, r, b, shadow, kind, layers, grabs] = numbers.slice(i, i += 9);
       const window = {id, rect: [l, t, r, b], shadow, mixed: (kind & 1) !== 0, dead: (kind & 2) !== 0, top: (kind & 4) !== 0, layers, grabs: []};
       for (let n = 0; n < grabs; ++n, i += 4) {
@@ -54,7 +57,7 @@ const ahead = (() => {
   function remember() {
     if (shown || !canvas.width || !windows.length) return;
     const covered = [], all = [0, 0, canvas.width, canvas.height];
-    for (const {id, rect, shadow, mixed} of [...windows, {id: 0, rect: all, shadow: 0}]) {
+    for (const {id, rect, shadow, mixed, layers: gpu} of [...windows, {id: 0, rect: all, shadow: 0}]) {
       if (!mixed) {
         const [l, t, r, b] = rect, width = r - l, height = b - t;
         let kept = pictures.get(id);
@@ -69,12 +72,27 @@ const ahead = (() => {
           picture.drawImage(canvas, x, y, right - x, bottom - y, ...place);
           mask.fillRect(...place);
         }
+        Object.assign(kept, {rect, shadow, whole: null});
+        if (gpu) {  // with what its GPU pictures show, for when it is not on the desktop any more
+          kept.whole = sheet(width, height);
+          const whole = kept.whole.getContext('2d');
+          for (const {canvas: picture, place, clip: [x, y, right, bottom], left, top, kx, ky} of layers.values()) {
+            if (place !== behind || x < l || y < t || right > r || bottom > b) continue;
+            whole.save();
+            whole.beginPath();
+            whole.rect(x - l, y - t, right - x, bottom - y);
+            whole.clip();
+            whole.drawImage(picture, left - l, top - t, picture.width * kx, picture.height * ky);
+            whole.restore();
+          }
+          whole.drawImage(kept.picture, 0, 0);
+        }
       }
       covered.push(wider(rect, shadow));
     }
     for (const id of pictures.keys()) {
       if (pictures.size <= kKept) break;
-      if (id && !windows.some(w => w.id === id)) pictures.delete(id);
+      if (id && !windows.some(w => w.id === id)) pictures.delete(id);  // the one that was seen the longest time ago
     }
   }
 
@@ -104,20 +122,23 @@ const ahead = (() => {
     const kept = pictures.get(window.id);
     if (!kept) return;
     const box = document.createElement('div'), layers = document.createElement('div'), picture = sheet(kept.picture.width, kept.picture.height);
-    picture.getContext('2d').drawImage(kept.picture, 0, 0);
+    const there = windows.includes(window);
+    picture.getContext('2d').drawImage(there ? kept.picture : kept.whole ?? kept.picture, 0, 0);
     const [l, t] = window.rect;
     if (window.shadow) picture.style.boxShadow = `0 ${window.shadow / 4 / scale}px ${window.shadow / scale}px rgb(0 0 0 / .4)`;
     box.append(layers, put(picture, l, t));
-    guess = {window, layers, box, x: 0, y: 0, since: performance.now(), sure: false, let_go: 0, order: true};
+    guess = {window, there, layers, box, x: 0, y: 0, since: performance.now(), sure: false, let_go: 0, order: true};
     // What is always in front stays there.
     let top = [];
     for (const w of windows) if (w.top && w.id !== window.id) top = [...without(top, w.rect), w.rect];
     const path = top.map(all => all.map(n => n / scale)).map(([l, t, r, b]) => `M${l} ${t}H${r}V${b}H${l}Z`).join('');
     front.style.clipPath = path && !window.top ? `path("M-9999 -9999V99999H99999V-9999Z${path}")` : '';
     // The desktop's picture is the server's business. It only is not shown where the window was.
-    const patch = behind_it(window), hole = patch.style;
-    under.replaceChildren(patch);
-    canvas.style.mask = `linear-gradient(#000 0 0) ${hole.left} ${hole.top} / ${hole.width} ${hole.height} no-repeat exclude, linear-gradient(#000 0 0)`;
+    if (there) {
+      const patch = behind_it(window), hole = patch.style;
+      under.replaceChildren(patch);
+      canvas.style.mask = `linear-gradient(#000 0 0) ${hole.left} ${hole.top} / ${hole.width} ${hole.height} no-repeat exclude, linear-gradient(#000 0 0)`;
+    }
     front.replaceChildren(box);
     arrange();
     guess.timer = setInterval(check, 100);
@@ -136,17 +157,19 @@ const ahead = (() => {
   function check() {
     if (!guess) return;
     const {window, x, y, since, sure, let_go} = guess, now = windows.find(w => w.id === window.id);
-    if (!now) return end();
+    if (!now && guess.there) return end();
+    const late = performance.now() - Math.max(since, let_go) - (globalThis.webntLine?.away ?? 500);
+    if (late > (sure ? 4 * kPatience : kPatience) && (!sure || let_go)) return end();
+    if (!now) return;
     const moved = now.rect.some((n, i) => n !== window.rect[i]), wanted = [x, y, x, y].every((n, i) => Math.abs(now.rect[i] - window.rect[i] - n) < 3);
     const first = windows.find(w => !w.mixed && (!w.top || window.top)) === now;
-    if (guess.dragged ? moved && (wanted || !let_go) : first) return end();
-    const late = performance.now() - Math.max(since, let_go) - (globalThis.webntLine?.away ?? 500);
-    if (late > (sure ? 4 * kPatience : kPatience) && (!sure || let_go)) end();
+    if (guess.dragged ? moved && (wanted || !let_go) : first) end();
   }
 
   function pointer(event, x, y) {
     if (event.type === 'pointerdown') {
       press = null;
+      pressed = event.button ? null : buttons.find(b => has(b.rect, x, y));
       if (event.button || shown || guess) return;
       const window = windows.find(w => has(w.rect, x, y));
       if (!window || window.mixed || window.dead) return;
@@ -156,6 +179,11 @@ const ahead = (() => {
     } else if (event.type === 'pointerup') {
       if (guess) guess.let_go = performance.now();
       press = null;
+      if (pressed && has(pressed.rect, x, y) && !guess && !shown) {  // its window comes, unless it is in front: then it goes
+        const {id} = pressed, window = windows.find(w => w.id === id), kept = pictures.get(id);
+        if (window ? !window.mixed && window !== windows.find(w => !w.mixed && !w.top) : kept) begin(window ?? {id, ...kept, layers: 0});
+      }
+      pressed = null;
     } else if (press && event.buttons & 1) {
       const dx = x - press.x, dy = y - press.y, {window} = press;
       if (!guess?.dragged && Math.abs(dx) < kMoves && Math.abs(dy) < kMoves) return;
@@ -248,7 +276,7 @@ const ahead = (() => {
     return null;
   }
 
-  return {get windows() { return windows; }, plan, remember, pointer, holder, end, turn, moved, redrawn,
+  return {get windows() { return windows; }, get buttons() { return buttons; }, plan, remember, pointer, holder, end, turn, moved, redrawn,
           drawn: () => { if (pane) show_moved(); },
           confirmed: () => { if (guess) guess.sure = true; },
           arrived: () => { stop(), end(); }};

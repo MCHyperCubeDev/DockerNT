@@ -5,6 +5,9 @@
 // where they have few colors, as text and buttons do. For a slow line, photographs are first sent as JPEG, and better once
 // nothing else is going on.
 //
+// The browser also keeps tiles that go away after they have been there for a while (kKept of them, in memory). When the same comes
+// again, as with a menu, or a window that was behind another one, only where it is kept is said.
+//
 //   pntpicture DESCRIPTOR
 //
 // The descriptor is of memory that the gateway puts pixels into (BGRX, as many a row as the part is wide). On descriptor 0 it asks, with
@@ -13,9 +16,11 @@
 // after 3: how long the message is, 0 when there is nothing to send; whether there is more to send better later; the message.
 //
 // What comes out, all little-endian, for web/desktop/desktop.js:
-//   u16 65535, moves, 1, tiles in the JPEG, tiles a row in the JPEG, 0;  u32 bytes of the deflated part;  u32 bytes of the JPEG
+//   u16 65535, moves, 1 + tiles to keep, tiles in the JPEG, tiles a row in the JPEG, kept tiles to show;  u32 bytes of the deflated part;  u32 bytes of the JPEG
 //   for each move:              u16 x, y, width, height, and the y it goes to
 //   for each tile in the JPEG:  u16 column, row
+//   for each tile to keep, as it is before anything of this is done:  u16 column, row, where it is kept
+//   for each kept tile to show:  u16 column, row, where it is kept
 //   the deflated part, for each of the other tiles:  u16 column, row;  u8 x, y, width, height of what is new in it;  u16 how many colors
 //                               are added to those of the tiles before;  u16 1: these are forgotten first, 256: there is
 //                               nothing but the pixels themselves, u32.  The colors, u32; then for each pixel the number of its
@@ -31,6 +36,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <csetjmp>
 #include <cstdint>
 #include <cstdlib>
@@ -45,15 +51,23 @@ using u8 = uint8_t;
 using u16 = uint16_t;
 using u32 = uint32_t;
 using u64 = uint64_t;
+using i64 = int64_t;
 
 constexpr int kTile = 64;
 constexpr int kLevel = 3;        // of deflate
 constexpr int kRoughQuality = 75, kFineQuality = 95;
 constexpr int kSettled = 3;      // times that it is asked for better ones that a tile has to stay as it is before it is sent better
 constexpr int kAcross = 16;      // tiles a row in a JPEG
+constexpr int kKept = 2048;      // tiles that the browser keeps, 16 KB each: desktop.js has the same number
+constexpr int kStays = 700;      // ms that a tile has to have been as it is, to be kept
+constexpr int kLittle = 512;     // pixels: where less is new, it is sent
 
 struct Tile {
     int column, row;
+};
+
+struct Kept {
+    int column, row, place;
 };
 
 struct Pictures {
@@ -61,6 +75,10 @@ struct Pictures {
     std::vector<u32> shown;      // what the browser has, or would have without the loss of JPEG
     std::vector<u8> known;       // of each tile: whether it has it
     std::vector<u8> rough;       // and how long it has had it only roughly; 0: it has it well
+    std::vector<i64> since;      // and since when it has been as it is, in ms
+    std::unordered_map<u64, int> places;  // of what is kept, by its hash
+    std::vector<u64> kept = std::vector<u64>(kKept);  // the hash of what is there; 0: nothing
+    std::vector<i64> used = std::vector<i64>(kKept);  // and when it was used last
     std::vector<u8> plain, out;  // the part to be deflated; the message
     std::unique_ptr<libdeflate_compressor, decltype(&libdeflate_free_compressor)> packer{libdeflate_alloc_compressor(kLevel), libdeflate_free_compressor};
 
@@ -96,7 +114,7 @@ u64 hash(const u32* p, int n) {
 }
 
 // Only a guess, made in `shown` as the browser will make it: what is wrong with it is found when the tiles are compared.
-void find_moves(Pictures& s, const u32* now, int x, int y, int w, int h, std::vector<Move>& moves) {
+void find_moves(Pictures& s, const u32* now, int x, int y, int w, int h, i64 time, std::vector<Move>& moves) {
     const int first = (x + kTile - 1) / kTile, last = (x + w) / kTile;  // whole columns
     if (first >= last || h < 2 * kTile) return;
     for (int r = y / kTile; r * kTile < y + h; ++r)
@@ -154,7 +172,11 @@ void find_moves(Pictures& s, const u32* now, int x, int y, int w, int h, std::ve
         for (int c = m.x / kTile; c < (m.x + m.w) / kTile; ++c) {
             bool any = false;
             for (int r = m.y / kTile; r <= (m.y + m.h - 1) / kTile; ++r) any |= s.rough[size_t(r) * s.columns + c] != 0;
-            for (int r = m.to / kTile; any && r <= (m.to + m.h - 1) / kTile; ++r) s.rough[size_t(r) * s.columns + c] = 1;
+            for (int r = m.to / kTile; r <= (m.to + m.h - 1) / kTile; ++r) {
+                const size_t at = size_t(r) * s.columns + c;
+                if (any) s.rough[at] = 1;
+                s.since[at] = time;
+            }
         }
     }
 }
@@ -250,6 +272,44 @@ void add_pixels(Pictures& s, const Tile& t, const int box[4]) {
     for (int y = box[1]; y < box[3]; ++y) put(s.plain, s.row(y) + box[0], size_t(box[2] - box[0]) * 4);
 }
 
+i64 now_ms() { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+
+u64 hash_tile(Pictures& s, const Tile& t) {
+    const int x = t.column * kTile, y = t.row * kTile, w = std::min(kTile, s.width - x), h = std::min(kTile, s.height - y);
+    u64 all = u64(w) << 32 | u32(h);
+    for (int i = 0; i < h; ++i) all = (all ^ hash(s.row(y + i) + x, w)) * 0xD6E8FEB86659FD93, all ^= all >> 29;
+    return all ? all : 1;
+}
+
+// Tiles that are about to change, and are worth keeping. What is kept was all there before anything of this picture is.
+void keep(Pictures& s, const u32* now, int x, int y, int w, int h, i64 time, std::vector<Kept>& keeps) {
+    std::vector<int> oldest;
+    for (int r = y / kTile; r * kTile < y + h; ++r)
+        for (int c = x / kTile; c * kTile < x + w; ++c) {
+            const size_t at = size_t(r) * s.columns + c;
+            int box[4];
+            if (!s.known[at] || s.rough[at] || time - s.since[at] < kStays || !changed(s, {c, r}, now, x, y, w, h, box)) continue;
+            if ((box[2] - box[0]) * (box[3] - box[1]) < kLittle) continue;
+            const u64 id = hash_tile(s, {c, r});
+            if (auto it = s.places.find(id); it != s.places.end()) {
+                s.used[it->second] = time;
+                continue;
+            }
+            if (oldest.empty()) {  // the ones to go next, from the back
+                for (int i = 0; i < kKept; ++i)
+                    if (s.used[i] != time) oldest.push_back(i);
+                if (oldest.empty()) return;
+                std::sort(oldest.begin(), oldest.end(), [&](int a, int b) { return s.used[a] > s.used[b]; });
+            }
+            const int place = oldest.back();
+            oldest.pop_back();
+            if (s.used[place] == time) continue;
+            if (s.kept[place]) s.places.erase(s.kept[place]);
+            s.kept[place] = id, s.used[place] = time, s.places[id] = place;
+            keeps.push_back({c, r, place});
+        }
+}
+
 struct Failure {
     jpeg_error_mgr base;
     jmp_buf back;
@@ -302,16 +362,19 @@ bool photograph(Pictures& s, const std::vector<Tile>& tiles, bool fine, u8** dat
 }
 
 // Puts the message together out of the moves, s.plain and these.
-bool finish(Pictures& s, const std::vector<Move>& moves, const std::vector<Tile>& photos, bool fine) {
+bool finish(Pictures& s, const std::vector<Move>& moves, const std::vector<Tile>& photos, bool fine, const std::vector<Kept>& keeps = {},
+            const std::vector<Kept>& shows = {}) {
     u8* jpeg = nullptr;
     unsigned long jpeg_bytes = 0;
     if (!photos.empty() && !photograph(s, photos, fine, &jpeg, &jpeg_bytes)) return free(jpeg), false;
     s.out.clear();
-    put16(s.out, {65535, int(moves.size()), 1, int(photos.size()), std::min<int>(kAcross, int(photos.size())), 0});
+    put16(s.out, {65535, int(moves.size()), 1 + int(keeps.size()), int(photos.size()), std::min<int>(kAcross, int(photos.size())), int(shows.size())});
     const size_t lengths = s.out.size();
     s.out.resize(lengths + 8);
     for (const Move& m : moves) put16(s.out, {m.x, m.y, m.w, m.h, m.to});
     for (const Tile& t : photos) put16(s.out, {t.column, t.row});
+    for (const auto* all : {&keeps, &shows})
+        for (const Kept& k : *all) put16(s.out, {k.column, k.row, k.place});
     const size_t at = s.out.size(), most = s.plain.empty() ? 0 : libdeflate_zlib_compress_bound(s.packer.get(), s.plain.size());
     s.out.resize(at + most);
     const u32 packed = most ? u32(libdeflate_zlib_compress(s.packer.get(), s.plain.data(), s.plain.size(), s.out.data() + at, most)) : 0;
@@ -334,12 +397,16 @@ bool picture(Pictures& s, const u32* now, int x, int y, int w, int h, int width,
         s.shown.assign(size_t(width) * height, 0);
         s.known.assign(size_t(s.columns) * s.rows, 0);
         s.rough.assign(s.known.size(), 0);
+        s.since.assign(s.known.size(), 0);
     }
     std::vector<Move> moves;
     std::vector<Tile> photos;
     Palette colors;
+    std::vector<Kept> keeps, shows;
+    const i64 time = now_ms();
     s.plain.clear();
-    find_moves(s, now, x, y, w, h, moves);
+    keep(s, now, x, y, w, h, time, keeps);
+    find_moves(s, now, x, y, w, h, time, moves);
     for (int r = y / kTile; r * kTile < y + h; ++r)
         for (int c = x / kTile; c * kTile < x + w; ++c) {
             const Tile t{c, r};
@@ -358,6 +425,15 @@ bool picture(Pictures& s, const u32* now, int x, int y, int w, int h, int width,
             } else if (!news) {
                 continue;
             }
+            if (s.known[at] && (box[2] - box[0]) * (box[3] - box[1]) >= kLittle) {
+                s.since[at] = time;
+                if (auto it = s.places.find(hash_tile(s, t)); it != s.places.end()) {
+                    s.used[it->second] = time;
+                    s.rough[at] = 0;
+                    shows.push_back({c, r, it->second});
+                    continue;
+                }
+            }
             if (!add_numbers(s, colors, t, box)) {
                 if (rough && s.known[at] && !see_through(s, all)) {
                     photos.push_back(t);
@@ -368,8 +444,8 @@ bool picture(Pictures& s, const u32* now, int x, int y, int w, int h, int width,
             }
             if (box[0] == l && box[1] == top && box[2] == right && box[3] == bottom) s.rough[at] = 0;
         }
-    if (moves.empty() && photos.empty() && s.plain.empty()) return true;
-    return finish(s, moves, photos, false);
+    if (moves.empty() && photos.empty() && s.plain.empty() && shows.empty()) return true;
+    return finish(s, moves, photos, false, keeps, shows);
 }
 
 // Nothing is going on: sends some of what is only roughly there again, at most that many tiles. `left` says

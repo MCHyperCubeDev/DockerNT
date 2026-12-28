@@ -29,11 +29,15 @@ function colour(p) {
 }
 
 const kTile = 64;
+// Tiles that were on the desktop and may come again (pictures.cpp: kKept), in memory only.
+const kKeptAcross = 32, kKeptDown = 64;
+let store = null;
+function stored(place) { return [place % kKeptAcross * kTile, Math.floor(place / kKeptAcross) * kTile, kTile, kTile]; }
 
 // Only what is new, as web/native/pictures.cpp packs it. Returns what paints it, all at once.
 async function changes(data) {
-  const [, moves, , photos, across] = new Uint16Array(data, 0, 6), [plain, jpeg] = new Uint32Array(data, 12, 2);
-  const places = new Uint16Array(data, 20, moves * 5 + photos * 2), at = 20 + places.byteLength;
+  const [, moves, keeps1, photos, across, shows] = new Uint16Array(data, 0, 6), keeps = keeps1 - 1, [plain, jpeg] = new Uint32Array(data, 12, 2);
+  const places = new Uint16Array(data, 20, moves * 5 + photos * 2 + (keeps + shows) * 3), at = 20 + places.byteLength;
   const [pixels, photo] = await Promise.all([
     plain ? inflate(new Uint8Array(data, at, plain)) : null,
     jpeg ? createImageBitmap(new Blob([new Uint8Array(data, at + plain, jpeg)], {type: 'image/jpeg'})) : null]);
@@ -59,6 +63,18 @@ async function changes(data) {
     }
   }
   return () => {
+    const kept = moves * 5 + photos * 2, shown = kept + keeps * 3;
+    if (keeps && !store) {
+      const sheet = document.createElement('canvas');
+      sheet.width = kKeptAcross * kTile;
+      sheet.height = kKeptDown * kTile;
+      store = sheet.getContext('2d');
+    }
+    for (let i = kept; i < shown; i += 3) {
+      const to = stored(places[i + 2]);
+      store.clearRect(...to);
+      store.drawImage(canvas, places[i] * kTile, places[i + 1] * kTile, kTile, kTile, ...to);
+    }
     if (moves) {  // all of them go equally far
       paint.save();
       paint.beginPath();
@@ -80,7 +96,14 @@ async function changes(data) {
     }
     photo?.close();
     for (const [image, x, y] of tiles) paint.putImageData(image, x, y);
-    if (!moves) ahead.redrawn([...tiles.map(([image, x, y]) => [x, y, image.width * image.height]),
+    const again = [];
+    for (let i = shown; i < shown + shows * 3; i += 3) {
+      const x = places[i] * kTile, y = places[i + 1] * kTile;
+      paint.clearRect(x, y, kTile, kTile);
+      paint.drawImage(store.canvas, ...stored(places[i + 2]), x, y, kTile, kTile);
+      again.push([x, y, kTile * kTile]);
+    }
+    if (!moves) ahead.redrawn([...again, ...tiles.map(([image, x, y]) => [x, y, image.width * image.height]),
                                ...Array.from({length: photos}, (_, i) => [places[i * 2] * kTile, places[i * 2 + 1] * kTile, kTile * kTile])]);
   };
 }

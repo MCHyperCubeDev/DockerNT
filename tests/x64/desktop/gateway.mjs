@@ -112,6 +112,17 @@ try {
   }
   if (packed) assert.ok(sizes[1] < sizes[0] / 3 && sizes[7] < sizes[0] / 5, `scrolling costs less than the page: ${sizes}`);
   console.log(`ok      scrolling, in bytes: ${sizes}`);
+  // What was there for a while and comes again is not sent again.
+  sizes.length = 0;
+  for (const by of [999, 5000, 999, 5000]) {
+    await page.waitForTimeout(900);
+    bytes = 0;
+    await page.keyboard.insertText(`page ${by}`);
+    await until(`the page at ${by} again`, async () => await wrong(by) === 0);
+    sizes.push(bytes);
+  }
+  if (packed) assert.ok(sizes[1] > 50000 && sizes[2] < 3000 && sizes[3] < 3000, `what was there before costs nothing: ${sizes}`);
+  console.log(`ok      what was there before, in bytes: ${sizes}`);
 
   // A window that is dragged is where the pointer is at once, though the session never says where it goes; and at no moment
   // is it missing or there twice.
@@ -200,6 +211,19 @@ try {
   await page.mouse.down();
   await page.mouse.up();
   assert.equal(await green_in(page), 300 * 200, 'in front at once');
+  assert.equal(await guessed(), 1);
+  while (await guessed()) assert.equal(await green_in(page), 300 * 200);
+  assert.equal(await green_in(page), 300 * 200);
+  // One that was put away is there again as it was, when its button is pressed.
+  const button = async x => {
+    await page.mouse.move(x, 460);
+    await page.mouse.down();
+    await page.mouse.up();
+  };
+  await button(150);
+  await until('a window is put away', async () => await green_in(page) === 0);
+  await button(150);
+  assert.equal(await green_in(page), 300 * 200, 'it comes back at once');
   assert.equal(await guessed(), 1);
   while (await guessed()) assert.equal(await green_in(page), 300 * 200);
   assert.equal(await green_in(page), 300 * 200);

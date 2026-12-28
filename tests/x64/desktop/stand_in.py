@@ -141,7 +141,7 @@ class Windows:
             l, t, r, b = self.red if w == 'r' else self.green
             fill(l, t, r - l, b - t, 0xC00000 if w == 'r' else 0x00C000)
         fcntl.lockf(memory, fcntl.LOCK_UN, 1)
-        line = 'W 1 456'
+        line = f'W 1 456 2 3 0 440 100 480 2 100 440 200 480'
         for w in order:
             l, t, r, b = self.red if w == 'r' else self.green
             line += f' {3 if w == "r" else 2} {l} {t} {r} {b} 0 0 0 1 0 0 {r - l} 20'
@@ -157,6 +157,9 @@ class Windows:
             w = next((w for w in self.order if self.at(w, x, y)), None)
             if w == 'g' and self.order == 'rg':
                 self.show('gr')
+            elif w is None and y >= 440 and x < 200:  # the buttons on the taskbar
+                w = 'r' if x < 100 else 'g'
+                self.show(self.order[1:] if self.order[:1] == w else w + self.order.replace(w, ''))
             self.taken = (w, x, y)
         elif not down and self.taken:
             w, from_x, from_y = self.taken
@@ -188,13 +191,13 @@ while True:
                 threading.Timer(0.5, page, (wheel,)).start()
             if line == b't wheel':  # a window over all of it, whose page can be scrolled
                 wheel = 2000
-                c.sendall(b'W 0 456 5 0 0 640 480 0 0 0 0\n')
+                c.sendall(b'W 0 456 0 5 0 0 640 480 0 0 0 0\n')
                 page(wheel)
             if line == b't windows':
                 windows = Windows(c)
             if line == b't no windows':
                 windows = None
-                c.sendall(b'W 0 456\n')
+                c.sendall(b'W 0 456 0\n')
             if line.startswith(b'z '):
                 c.sendmsg([f'f {W} {H} {W * 4} {HEADER}\n'.encode()], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array('i', [memory]))])
                 c.sendall(f'd 0 0 {W} {H}\nq 32513\n'.encode())

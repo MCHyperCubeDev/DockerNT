@@ -134,6 +134,30 @@ try {
     const there = await chromes();
     result(there?.rect[0] === window.rect[0] + 60 && there.rect[1] === window.rect[1] + 40 && await page.evaluate(() => !document.querySelector('#ahead canvas')), `and is there for the server too: ${there?.rect}`);
     await picture('dragged');
+
+    // Put away with its button on the taskbar, and back.
+    const button = (await page.evaluate(() => ahead.buttons)).find(b => b.id === window.id);
+    console.log('button', JSON.stringify(button));
+    if (button) {
+      const press = async () => {
+        await page.mouse.move((button.rect[0] + button.rect[2]) / 2, (button.rect[1] + button.rect[3]) / 2);
+        await page.mouse.down();
+        await page.mouse.up();
+      };
+      const open = await look(), [l, t] = there.rect;
+      await press();
+      await page.waitForTimeout(5000);
+      result(!await chromes(), 'Chrome is put away');
+      await press();
+      await page.waitForTimeout(300);
+      const back = await alike(open, await look(), l + 20, t + 20, 400, 300);
+      await picture('back');
+      result(back > 95, `it is back before the server knows: ${back.toFixed(1)} % as it was`);
+      await page.waitForTimeout(5000);
+      result(await chromes() && await page.evaluate(() => !document.querySelector('#ahead canvas')), 'and for the server too');
+    } else {
+      result(false, 'the taskbar says where its buttons are');
+    }
   } else {
     result(false, 'where Chrome can be dragged is known');
   }
