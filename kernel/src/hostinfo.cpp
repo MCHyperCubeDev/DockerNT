@@ -3,6 +3,7 @@
 
 #include <dirent.h>
 #include <fcntl.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -291,5 +292,21 @@ HostMemory host_memory() {
 }
 
 u64 available_memory() { return host_memory().available; }
+
+bool same_user(int socket) {
+    static const uid_t ours = [] {
+        int pair[2];
+        ucred who{};
+        socklen_t n = sizeof who;
+        if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) != 0) return ::getuid();
+        const bool told = ::getsockopt(pair[0], SOL_SOCKET, SO_PEERCRED, &who, &n) == 0;
+        ::close(pair[0]);
+        ::close(pair[1]);
+        return told ? who.uid : ::getuid();
+    }();
+    ucred who{};
+    socklen_t n = sizeof who;
+    return ::getsockopt(socket, SOL_SOCKET, SO_PEERCRED, &who, &n) == 0 && who.uid == ours;
+}
 
 }  // namespace pn

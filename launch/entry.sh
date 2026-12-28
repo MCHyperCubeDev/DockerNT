@@ -75,7 +75,14 @@ from_image() {  # FILE
 command=${1:-serve}
 case $command in
 serve)
-    if [[ $(id -u) == 0 ]]; then
+    # Some platforms only have this log to look at: it always says that we were started, and why we end.
+    echo "WebNT $(sed -n 's|.*/tree/\(.\{7\}\).*|\1|p' "$here/SOURCE.txt" 2>/dev/null || true) starts as user $(id -u), port ${PORT:-8080}, data in $data"
+    set -E
+    trap 'echo "failed: line $LINENO of entry.sh ended with $?: $BASH_COMMAND" >&2' ERR
+    # Who Linux says we are: a platform that is not root itself may only tell the image that it is.
+    user=$(id -u)
+    while read -r name value _; do [[ $name != Uid: ]] || user=$value; done < /proc/self/status || true
+    if [[ $user == 0 ]]; then
         mkdir -p "$data"
         [[ $(stat -c %u "$data") == 1000 ]] || chown 1000:1000 "$data" || true
         # Where that is not allowed we stay who we are: this is the platform's sandbox then.
@@ -171,7 +178,9 @@ run)
     "$here/scripts/run_desktop_x64.sh" "$data" "${port[@]}" &
     desktop=$!
     trap 'kill -TERM -- -$desktop 2>/dev/null || true' TERM INT
-    wait $desktop || true
+    ended=0
+    wait $desktop || ended=$?
+    echo "The desktop has ended ($ended)."
     ;;
 *)
     echo "usage: serve | run | setup | local LANGUAGE | download LANGUAGE | image | edge | installed" >&2

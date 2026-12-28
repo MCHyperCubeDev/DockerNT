@@ -2,6 +2,7 @@
 # the running Windows, in WSL 2. The package has our own programs only; nothing of Windows is cached or uploaded.
 name: WebNT package
 # It takes about 80 minutes of runners, so it runs when asked: by hand, or for a push whose last commit has [package] in its message.
+# [trial] only builds the image, starts it and pushes it with the tag trial: to look at a platform that we cannot get at.
 on:
   push:
     branches: [main, 'claude/**']
@@ -10,10 +11,10 @@ permissions:
   contents: read
 concurrency:
   group: webnt-package-${{ github.ref }}
-  cancel-in-progress: ${{ contains(github.event.head_commit.message, '[package]') }}
+  cancel-in-progress: ${{ contains(github.event.head_commit.message, '[package]') || contains(github.event.head_commit.message, '[trial]') }}
 jobs:
   package:
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[package]')
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[package]') || contains(github.event.head_commit.message, '[trial]')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -56,6 +57,7 @@ jobs:
 
   linux:
     needs: package
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[package]')
     strategy:
       fail-fast: false
       matrix:
@@ -116,6 +118,7 @@ jobs:
 
   cloud:
     needs: package
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[package]')
     runs-on: ubuntu-24.04
     timeout-minutes: 70
     steps:
@@ -130,6 +133,9 @@ jobs:
           docker load -i webnt/webnt-image.tar.gz
           npm --prefix build/browser-tool install --no-save --ignore-scripts --no-audit --no-fund playwright@1.66.1
           build/browser-tool/node_modules/.bin/playwright install --with-deps chromium >/dev/null
+      - run: |
+          sudo apt-get install -y -q proot
+          tests/x64/unpacked/test.sh
       - run: tests/x64/cloud.sh out
       - uses: actions/upload-artifact@v4
         if: always()
@@ -182,8 +188,35 @@ jobs:
           for tag in "$GITHUB_SHA" test; do docker tag webnt "$image:$tag"; docker push -q "$image:$tag"; done
           docker logout ghcr.io
 
+  trial:
+    needs: package
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[trial]') && github.ref == 'refs/heads/claude/project-thread-7p2jv0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: webnt-x64, path: webnt}
+      - run: |
+          docker load -i webnt/webnt-image.tar.gz
+          sudo apt-get update -q && sudo apt-get install -y -q proot
+          tests/x64/unpacked/test.sh
+      - env:
+          TOKEN: ${{ github.token }}
+          IMAGE: ghcr.io/${{ github.repository }}
+        run: |
+          image=${IMAGE,,}
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag webnt "$image:trial"
+          docker push -q "$image:trial"
+          docker logout ghcr.io
+
   windows:
     needs: package
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[package]')
     runs-on: windows-2025
     timeout-minutes: 60
     defaults:

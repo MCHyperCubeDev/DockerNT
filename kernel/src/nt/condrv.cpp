@@ -13,6 +13,7 @@
 // process that has the object is gone, however it ended, conhost's end sees the socket close, which is how
 // it hears of a disconnected process or a closed handle.
 #include "condrv.hpp"
+#include "../hostinfo.hpp"
 
 #include <fcntl.h>
 #include <poll.h>
@@ -550,9 +551,7 @@ static NTSTATUS next_request(Server& s, int listener, u64 out, u32 out_len, u64&
         std::lock_guard lk(s.mu);
         if (polls[0].revents) {
             int fd = ::accept4(listener, nullptr, nullptr, SOCK_CLOEXEC);
-            ucred peer{};
-            socklen_t n = sizeof peer;
-            if (fd >= 0 && (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &n) != 0 || peer.uid != getuid())) ::close(fd), fd = -1;
+            if (fd >= 0 && !same_user(fd)) ::close(fd), fd = -1;
             if (fd >= 0) {
                 Client c;
                 c.fd = fd;

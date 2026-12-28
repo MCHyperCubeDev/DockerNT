@@ -48,4 +48,8 @@ struct HostMemory {
 };
 HostMemory host_memory();
 
+// Whether the other end of a local socket belongs to who runs this. Some platforms run images without being root and only say
+// that they are: getuid() is 0 there, and what Linux says of a socket is another user. Both ends are asked in the same way.
+bool same_user(int socket);
+
 }  // namespace pn

@@ -52,6 +52,19 @@ PUBLIC = {'/text.js': ('text.js', SCRIPT)} | {
 STAY = 30 * 24 * 3600     # seconds until the password is asked for again
 MOST = 1 << 20          # bytes in one message from the browser: the clipboard's text is the longest
 STRIPS = max(1, min(4, os.cpu_count() or 1))  # of a large picture, packed at the same time
+
+
+def user_of(sock):
+    return struct.unpack('3i', sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1]
+
+
+def _ours():  # not os.getuid(): kernel/src/hostinfo.hpp, same_user
+    a, b = socket.socketpair()
+    with a, b:
+        return user_of(a)
+
+
+OURS = _ours()
 PIECE = 1 << 18         # bytes that go on at a time between pntgpu and the browser
 # What a browser may say to the session. Starting programs (r) is not among it: that is what the desktop is for.
 ALLOWED = re.compile(r'(?:k \d{1,3} [01]|c \d{1,7}|m -?\d{1,5} -?\d{1,5} [0-7]|[wh] -?\d{1,5}|z \d{1,4} \d{1,4}|f|[tp] [^\r\n\0]*)')
@@ -295,13 +308,13 @@ class Gpus:
             self.server = await asyncio.start_unix_server(self.program, '\0' + name + ('.gpu' if able else '.gpu-none'), limit=PIECE)
 
     async def program(self, reader, writer):
-        uid = struct.unpack('3i', writer.get_extra_info('socket').getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1]
+        uid = user_of(writer.get_extra_info('socket'))
         self.open.add(writer)
         taken = asyncio.get_running_loop().create_future()
         number = None
         try:
             # The kernel connects too, and leaves at once: it only looks whether anybody is here.
-            if uid != os.getuid():
+            if uid != OURS:
                 return
             hello = await asyncio.wait_for(reader.readline(), 5)
             if hello == b'lost\n':

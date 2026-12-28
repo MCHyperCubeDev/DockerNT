@@ -2,6 +2,7 @@
 // emulate what the kernel is built on, and Windows would then end without a word, after gigabytes were downloaded.
 // Each line it writes is "ok NAME", "missing NAME WHY" or "limited NAME WHY". web/ui/Setup.vue explains the names.
 #include "selfcheck.hpp"
+#include "hostinfo.hpp"
 
 #include <cstdio>
 
@@ -186,9 +187,7 @@ void sockets() {
     need(bind(server, reinterpret_cast<sockaddr*>(&name), length) == 0 && listen(server, 1) == 0 &&
              connect(client, reinterpret_cast<sockaddr*>(&name), length) == 0, "local sockets");
     const int peer = accept(server, nullptr, nullptr);
-    ucred who{};
-    socklen_t n = sizeof who;
-    need(peer >= 0 && getsockopt(peer, SOL_SOCKET, SO_PEERCRED, &who, &n) == 0 && who.uid == getuid(), "a socket does not say who is there");
+    need(peer >= 0 && same_user(peer), "a socket does not say who is there");
     char byte = 1, room[CMSG_SPACE(sizeof(int))] = {};
     iovec data{&byte, 1};
     msghdr message{};

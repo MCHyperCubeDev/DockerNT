@@ -52,6 +52,7 @@
 #include "../../../driver/common/sound.hpp"
 #include "../boot.hpp"
 #include "../fs.hpp"
+#include "../hostinfo.hpp"
 #include "../ke.hpp"
 #include "../log.hpp"
 #include "../oldlinux.hpp"
@@ -1121,9 +1122,7 @@ void accept_all(int listener) {
             ::usleep(100000);
             continue;
         }
-        ucred who{};
-        socklen_t n = sizeof who;
-        if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &who, &n) != 0 || who.uid != getuid()) {
+        if (!same_user(fd)) {
             ::close(fd);
             continue;
         }
