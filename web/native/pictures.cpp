@@ -12,7 +12,7 @@
 //
 // The descriptor is of memory that the gateway puts pixels into (BGRX, as many a row as the part is wide). On descriptor 0 it asks, with
 // eight numbers of 32 bits: 1, x, y, width, height, the screen's width and height, whether photographs may lose a little.
-// Or 2 and how many tiles may be sent better now. Or 3: the browser has nothing of what was sent before. On descriptor 1 comes, except
+// Or 2 and how many tiles may be sent better now. Or 3: the browser has nothing of what was sent before, nor of what it was to keep. On descriptor 1 comes, except
 // after 3: how long the message is, 0 when there is nothing to send; whether there is more to send better later; the message.
 //
 // What comes out, all little-endian, for web/desktop/desktop.js:
@@ -488,7 +488,11 @@ int main(int argc, char** argv) {
     size_t size = 0;
     for (int ask[8]; all(read, 0, ask, sizeof ask);) {
         if (ask[0] == 3) {
+            // Nor what it was to keep: the last message may not have been sent, or came when the canvas was empty already.
             std::fill(s.known.begin(), s.known.end(), u8(0));
+            std::fill(s.kept.begin(), s.kept.end(), u64(0));
+            std::fill(s.used.begin(), s.used.end(), i64(0));
+            s.places.clear();
             continue;
         }
         bool left = false;
