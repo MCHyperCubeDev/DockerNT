@@ -97,6 +97,9 @@ jobs:
           npm --prefix build/browser-tool install --no-save --ignore-scripts --no-audit --no-fund playwright@1.66.1
           build/browser-tool/node_modules/.bin/playwright install --with-deps chromium >/dev/null
           node tests/x64/desktop/windows.mjs http://127.0.0.1:8080/ pnt/out build/browser-tool test
+      - name: Each program in a tab of the browser
+        if: success() || failure()
+        run: node tests/x64/desktop/apps_windows.mjs http://127.0.0.1:8080/ pnt/out build/browser-tool
       - name: The About dialog, shown with WebGPU and closed with a click in the browser
         if: (success() || failure()) && matrix.language == 'en-us'
         run: |

@@ -23,6 +23,9 @@ const drawn = computed(() => {
   }
   return '';
 });
+// A tab that shows one program (web/desktop/app.js) has another way out than the desktop.
+const tab = location.pathname.startsWith('/app/');
+const programs = () => { location.href = '/apps'; };
 const line = ref(window.webntLine);
 addEventListener('webnt-line', () => { line.value = window.webntLine; });
 const away = computed(() => {
@@ -49,6 +52,7 @@ async function toggle() {
     <form ref="leave" class="bar" method="post" action="/logout" @submit.prevent>
       <span v-if="drawn" id="card">{{ drawn }}</span>
       <span v-if="away" id="line">{{ away }}</span>
+      <Button id="apps" @Click="programs">{{ tab ? text('All programs', '程序列表') : text('A tab for each program', '每个程序一个标签页') }}</Button>
       <Button v-if="can" id="full" @Click="toggle">{{ full ? text('Leave full screen', '退出全屏') : text('Full screen', '全屏') }}</Button>
       <Button id="logout" @Click="leave.submit()">{{ text('Log out', '退出登录') }}</Button>
     </form>

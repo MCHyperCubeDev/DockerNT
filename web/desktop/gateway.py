@@ -24,6 +24,8 @@ announces its picture, which comes like the others but with the highest bit of t
 session's own lines with a 1 or a 0 in front: with a 1 they count from the next picture of the desktop on. So does "W", which says
 where the windows are, for what the page shows before the server has done it (ahead.js).
 
+Each program can have a tab of the browser to itself instead: apps.py. "/app/..." shows one window, over a WebSocket like the desktop's.
+
 Programs that use Direct3D are drawn by the browser's GPU, while it has one. pntgpu (driver/webgpu), a process for each such
 program, connects to the abstract socket "NAME.gpu"; the browser is told "g <number>" and opens the WebSocket /gpu/<number>
 for it, whose bytes go to pntgpu and back as they are. Without that socket programs draw with the processor.
@@ -51,6 +53,8 @@ import urllib.parse
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+from apps import Apps
 
 HERE = Path(__file__).resolve().parent
 SCRIPT = 'text/javascript; charset=utf-8'
@@ -494,12 +498,13 @@ class Gpus:
 
 class Gateway:
     PAGES = {'/': ('index.html', 'text/html; charset=utf-8'), '/desktop.js': ('desktop.js', SCRIPT), '/gpu.js': ('gpu.js', SCRIPT),
-             '/sound.js': ('sound.js', SCRIPT), '/ahead.js': ('ahead.js', SCRIPT), '/scroll.js': ('scroll.js', SCRIPT)}
+             '/apps': ('apps.html', 'text/html; charset=utf-8'), '/app.js': ('app.js', SCRIPT), '/sound.js': ('sound.js', SCRIPT), '/ahead.js': ('ahead.js', SCRIPT), '/scroll.js': ('scroll.js', SCRIPT)}
 
     def __init__(self, name, password, secure, cookie=None):
         self.name, self.password, self.secure = name, password, secure
         self.cookie = cookie or secrets.token_urlsafe(32)
         self.viewer = None     # the task that serves who looks at the moment
+        self.apps = Apps(self, Session, Gpus)  # or the tabs that show one program each
         self.gpus = None       # and what can be drawn with there
         self.wrong = 0.0       # until when no password is tried
 
@@ -560,6 +565,12 @@ class Gateway:
             return await self.session(reader, writer, headers)
         if path.startswith('/gpu/'):
             return await self.gpu(reader, writer, headers, path[5:])
+        if self.name and (path == '/apps/session' or path.startswith('/app/') and path.endswith('/session')):
+            if await self.upgrade(writer, headers):
+                await self.apps.serve(WebSocket(reader, writer), path)
+            return
+        if self.name and re.fullmatch(r'/app/(start/)?\w+', path):  # the desktop's page, which looks at its address: app.js
+            path = '/'
         if path not in self.PAGES:
             return await self.answer(writer, 404)
         name, kind = self.PAGES[path]
@@ -622,6 +633,7 @@ class Gateway:
             self.viewer.cancel()
         self.viewer = mine = asyncio.current_task()
         try:
+            await self.apps.leave()  # the windows are on the desktop again
             await self.show(web)
         except asyncio.CancelledError:
             await web.send('taken')
@@ -629,7 +641,8 @@ class Gateway:
             if self.viewer is mine:
                 self.viewer = None
 
-    async def show(self, web):
+    async def show(self, web, tab=None):
+        """The desktop, or the window of a tab (apps.py). Returns when the window has gone."""
         try:
             session = Session(self.name)
         except OSError:
@@ -652,8 +665,9 @@ class Gateway:
         listens = False
         wake = asyncio.Event()
 
-        await session.send('L')
-        await session.send('W')
+        if not tab:
+            await session.send('L')
+            await session.send('W')
 
         async def from_session():
             nonlocal dirty, layout, plan, lift_dirty, place, holes
@@ -690,9 +704,14 @@ class Gateway:
                             layout = line
                         else:
                             await web.send(line)
+                    elif tab and line == 'e':
+                        return True
+                    elif tab and line == 'm':
+                        await web.send('m')
                     elif line[:2] in ('k ', 'q ', 'p ', 'w ', 'n ', 'x '):
                         await web.send(line)
                 wake.set()
+            return False
 
         async def from_browser():
             nonlocal listens
@@ -702,15 +721,27 @@ class Gateway:
                     wake.set()
                 elif re.fullmatch(r'e \d{1,15}', text):
                     await web.send(f'{text} {processor.busy()}')
+                elif tab and text in ('H 0', 'H 1'):
+                    tab.hidden = text == 'H 0'
+                    wake.set()
+                elif tab and text[:2] in ('g', 'g '):
+                    pass  # windows in tabs are drawn by the server's processor
                 elif text in ('g', 'g 0') and not gpus.server:
                     self.gpus = gpus
                     await gpus.start(self.name, text == 'g' and os.environ.get('WEBNT_GPU') != '0')
                     await session.send('G')  # should a program not have noticed yet that the last one has gone
                 elif text in ('s 0', 's 1'):
                     listens = text == 's 1'
+                    if tab:
+                        tab.listens = listens
                     if listens and not session.sound:
                         await session.send('S')
                 elif ALLOWED.fullmatch(text):
+                    if tab:
+                        if text[0] in 'fktp' or text[0] == 'm' and not text.endswith(' 0'):
+                            tab.used = time.monotonic()
+                        if text[0] == 'z':
+                            text = f'v {tab.window}{text[1:]}'
                     await session.send(text)
 
         async def pictures():
@@ -722,6 +753,8 @@ class Gateway:
                 except asyncio.TimeoutError:
                     pass
                 wake.clear()
+                if tab and tab.hidden:  # nobody sees it: what is new then comes all at once later
+                    continue
                 if better and not (dirty or lift_dirty) and len(way.sent) < 4 and time.monotonic() >= quiet:  # nothing else is going on
                     data, better = await packer.better(16)
                     if data:
@@ -802,7 +835,7 @@ class Gateway:
             silent = 0
             while True:
                 await asyncio.sleep(0.02)
-                if not listens or not session.sound_memory:
+                if not listens or not session.sound_memory or tab and not self.apps.loud(tab):
                     at = None
                     continue
                 rate, now = session.sound[0], session.played()
@@ -819,10 +852,11 @@ class Gateway:
         tasks = [asyncio.ensure_future(f()) for f in (from_session, from_browser, pictures, sounds)]
         try:
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-            if tasks[0] in done:
+            if tasks[0] in done and not tasks[0].result():
                 await web.send('x 0')
             for t in done:
                 t.result()
+            return tasks[0] in done and tasks[0].result()
         finally:
             for t in tasks:
                 t.cancel()

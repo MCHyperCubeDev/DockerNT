@@ -89,20 +89,21 @@ struct Target {
 // Pixel x of the screen in this row is row(y)[x].
 u32* row(i32 y) { return g_to.pixels + (ptrdiff_t{y} - g_to.y) * g_to.w - g_to.x; }
 
-// While this exists the screen's frame is being drawn. A display that locks the frame's first byte too, shared, to copy the
+// While this exists the screen's frame, or that of a view, is being drawn. A display that locks the frame's first byte too, shared, to copy the
 // picture never has half of one. One that does not let go of it is not waited for: the desktop goes on.
 struct Drawing {
-    Drawing() {
+    explicit Drawing(int frame = kFrameFd) : frame(frame) {
         for (int tries = 0; !lock(F_WRLCK) && tries < 100; ++tries) ::usleep(500);
     }
     ~Drawing() { lock(F_UNLCK); }
     Drawing(const Drawing&) = delete;
-    static bool lock(short type) {
+    const int frame;
+    bool lock(short type) const {
         flock l{};
         l.l_type = type;
         l.l_whence = SEEK_SET;
         l.l_len = 1;
-        return ::fcntl(kFrameFd, F_SETLK, &l) == 0;
+        return ::fcntl(frame, F_SETLK, &l) == 0;
     }
 };
 
@@ -154,7 +155,7 @@ std::string numbers(char what, std::initializer_list<i32> v) {
 //                               the taskbar, each for a window; then for each window that is seen, from the front to the back: <id> <l> <t> <r> <b> <its shadow's width> <1 mixed with what is behind it | 2 cannot be clicked | 4 always in front>
 //                               <how many of b's pictures are in it> <n>, and l t r b, from its corner, of n places to drag it by.
 //                               Not told while a window is apart (L)
-//   n <windows>, p <text>, a 1 (a program records), y <0|1> (the screen has to stay on), s <verb> <path>, x <1 to start again>
+//   n <windows>, p <text>, a 1 (a program records), y <0|1> (the screen has to stay on), s <verb> <path> (`programs`: the list that pntshell.exe programs has written), x <1 to start again>
 
 struct Client {
     int fd = -1;
@@ -792,6 +793,11 @@ void arrange(std::vector<std::shared_ptr<Client>>& all) {
                 void* p = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, c->memory, 0);
                 if (p == MAP_FAILED) continue;
                 c->frame = static_cast<u8*>(p);
+                auto* h = reinterpret_cast<FrameHeader*>(p);
+                h->magic = 0x46544E50;  // 'PNTF'
+                h->width = static_cast<u32>(vw);
+                h->height = static_cast<u32>(vh);
+                h->stride = static_cast<u32>(vw * 4);
                 c->fresh = true;
                 set_view(w, vw, vh);
             } else if (!w->view_w) {
@@ -937,6 +943,7 @@ i64 now_us() {
         int lifted = -1;              // the memory of a lift that has begun
         {
             UserGuard g;
+            if (std::none_of(all.begin(), all.end(), [&](auto& c) { return c.get() == desk; })) desk = nullptr;  // it has gone; views may be left
             arrange(all);
             std::swap(dirty, display().dirty);
             dirty = intersect(dirty, Rect{0, 0, g_w, g_h});
@@ -945,6 +952,7 @@ i64 now_us() {
                 if (!c->known) continue;
                 Rect part = c->view ? intersect(dirty, Rect{0, 0, c->frame_w, c->frame_h}) : dirty;
                 if (c->view && c->frame && !part.empty()) {
+                    Drawing now(c->memory);
                     g_to = {reinterpret_cast<u32*>(c->frame + kFrameHeader), c->frame_w, c->frame_h, c->view};
                     c->drawn.before(g_to.pixels, g_to.w, g_to.h, c->view, part);
                     compose(part);

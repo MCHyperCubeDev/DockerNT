@@ -12,12 +12,19 @@ struct Program {
     HICON icon;
     std::wstring place;  // a shortcut to a place of the shell, not to a file: its class id
     std::wstring also;  // what else a search finds it by: the names of its shortcut and its program
+    std::wstring target;  // the program that it opens, if that is known
 };
 
 // Everyone's shortcuts, the user's own, and a few programs of Windows that have none. Needs COM, and
 // takes a while.
 std::vector<Program> *find();
 void start(const Program &p);
+
+// For a display that has no Start menu of ours (web/desktop/apps.py). Writes all of them to a file in UTF-8, a line for each: its path,
+// its name, the program that it opens (empty where that is not known), then the size of its icon and the icon, BGRA in hexadecimal.
+bool write(const std::wstring &file);
+// Starts the one with this path, and returns when that is done.
+int start(const wchar_t *path);
 
 // The paths of the pinned ones, in order; kept in the registry.
 std::vector<std::wstring> pins();
