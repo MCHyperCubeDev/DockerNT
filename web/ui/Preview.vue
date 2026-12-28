@@ -1,5 +1,8 @@
 <script>
 const text = window.webntText, shell = window.webntShell;
+const kWidth = 208, kHeight = 124;
+// Asks Windows for a picture. One that is minimized has none any more: so it is asked for before, too.
+export const ask = id => shell.send(`O ${id} ${Math.min(999, Math.round(kWidth * devicePixelRatio))} ${Math.min(999, Math.round(kHeight * devicePixelRatio))}`);
 const known = new Map();  // by window: the last picture that Windows sent, for when it is minimized
 addEventListener('webnt-shell', ({detail: {picture, windows}}) => {
   if (picture?.[1]) known.set(...picture);
@@ -15,7 +18,6 @@ import {Button, FontIcon} from 'winuionweb';
 
 const {window: mine} = defineProps({window: {type: Object, required: true}});
 defineEmits(['choose', 'shut']);
-const kWidth = 208, kHeight = 124;
 const sheet = ref(), empty = ref(true);
 
 function draw(picture, width, height) {
@@ -41,7 +43,7 @@ function look() {
   const seen = shell.picture(mine.id);
   if (seen) draw(seen, seen.width, seen.height);
   else if (known.has(mine.id)) sent(known.get(mine.id));
-  if (!mine.minimized && !shell.drawn_here(mine.id)) shell.send(`O ${mine.id} ${Math.min(999, Math.round(kWidth * devicePixelRatio))} ${Math.min(999, Math.round(kHeight * devicePixelRatio))}`);
+  if (!mine.minimized && !shell.drawn_here(mine.id)) ask(mine.id);
 }
 let timer = 0;
 onMounted(() => {

@@ -125,6 +125,9 @@ for ($up = $w.GetParent($power); $up -and $up -ne $A::RootElement; $up = $w.GetP
 $power = $power.FindFirst([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition($A::AutomationIdProperty, 'PowerButton')))
 if ($power) { To $power; Click $false; Start-Sleep 2; Shot 'power'; Key 0x1B; Start-Sleep 1 }
 Key 0x1B; Start-Sleep 1
+$b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+[void][Win]::SetCursorPos(400, $b.Height - 20); [Win]::mouse_event(1, 1, 0, 0, [IntPtr]::Zero); Start-Sleep 1
+Click $true; Start-Sleep 3; Shot 'menu-bar'; Key 0x1B; Start-Sleep 1
 $e = Find '^StartButton'
 if ($e) { To $e; Start-Sleep 2; Shot 'hover-start' }
 $e = Find '(?i)^SystemTrayIcon Clock'

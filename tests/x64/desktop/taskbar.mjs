@@ -83,6 +83,14 @@ try {
   await shot('menu');
   await page.keyboard.press('Escape');
 
+  await page.mouse.click(200, 780, {button: 'right'});
+  const manager = page.getByRole('menuitem', {name: '任务管理器'});
+  await manager.waitFor({timeout: 5000});
+  await shot('menu-bar');
+  from = told.length;
+  await manager.click();
+  await until('Task Manager, from the menu of the empty part', said(from, 'U 6 0\n'));
+
   // ---- what is pinned to the taskbar ----
   from = told.length;
   await program(1).locator('button').click();
@@ -180,6 +188,23 @@ try {
   await page.locator('.program').first().tap();
   await until('a tap shows the windows of a program', async () => await page.locator('.preview').count() === 2);
   await shot('phone-previews');
+  await page.touchscreen.tap(206, 200);
+  // A finger that stays, as Safari tells it: without a word about a menu.
+  const hold = async selector => {
+    const {x, y, width, height} = await page.locator(selector).first().boundingBox(), line = await page.context().newCDPSession(page);
+    await page.evaluate(() => addEventListener('contextmenu', e => { if (e.isTrusted) e.preventDefault(), e.stopImmediatePropagation(); }, {capture: true, once: true}));
+    await line.send('Input.dispatchTouchEvent', {type: 'touchStart', touchPoints: [{x: x + width / 2, y: y + height / 2}]});
+    await page.waitForTimeout(800);
+    await line.send('Input.dispatchTouchEvent', {type: 'touchEnd', touchPoints: []});
+  };
+  await hold('#clock');
+  await until('a finger that stays opens the menu', () => page.getByRole('menuitem', {name: '任务管理器'}).isVisible());
+  await shot('phone-menu');
+  assert.ok(!told.slice(-30).includes('U 15'), 'it is no click');
+  await page.touchscreen.tap(206, 200);
+  await hold('.program');
+  await until('also that of a program', () => page.getByText('关闭所有窗口').isVisible());
+  await page.touchscreen.tap(206, 200);
   await page.locator('#start').tap();
   await until('Start on a phone', async () => await page.locator('#start-menu #pinned button').count() === 12);
   const all = await page.locator('#start-menu').boundingBox();

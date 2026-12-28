@@ -59,12 +59,21 @@ const ahead = (() => {
     Object.assign(kept, {whole, composed: performance.now()});
   }
 
-  // What a window looks like, for the taskbar; nothing when it has never been seen.
+  // Whether all of a window has been seen: looked at in few points, which is enough for what was behind another window.
+  const glance = new OffscreenCanvas(24, 24).getContext('2d', {willReadFrequently: true});
+  function whole({mask}) {
+    glance.clearRect(0, 0, 24, 24);
+    glance.drawImage(mask, 0, 0, 24, 24);
+    const {data} = glance.getImageData(0, 0, 24, 24);
+    for (let i = 3; i < data.length; i += 4) if (data[i] < 250) return false;
+    return true;
+  }
+  // What a window looks like, for the taskbar; nothing when not all of it has been seen.
   function picture(id) {
     remember();
     const window = windows.find(w => w.id === id), kept = pictures.get(id);
     if (window?.layers && kept) compose(window);
-    return kept && (kept.whole ?? kept.picture);
+    return kept && (kept.whole ?? (whole(kept) ? kept.picture : undefined));
   }
 
   function plan([down, count, ...numbers]) {

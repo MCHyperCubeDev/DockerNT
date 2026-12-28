@@ -10,7 +10,7 @@ export const act = (what, number = 0) => shell.send(`U ${kDo[what]} ${number}`);
 // tells what there is to show: web/desktop/bar.py.
 import {computed, h, nextTick, reactive, ref, shallowReactive} from 'vue';
 import {Border, Button, Flyout, FontIcon, MenuFlyout, ToolTipService} from 'winuionweb';
-import Preview from './Preview.vue';
+import Preview, {ask} from './Preview.vue';
 import Start from './Start.vue';
 
 const now = shallowReactive({windows: shell.windows, programs: shell.programs, pins: shell.pins, tray: shell.tray, unread: shell.unread, front: shell.front, icons: new Map(shell.icons)});
@@ -63,6 +63,10 @@ function hide() {
 }
 const enter = (event, group) => { if (event.pointerType === 'mouse') later(() => preview(group), previews.value.IsOpen ? 80 : 400); };
 const leave = event => { if (event.pointerType === 'mouse') later(hide, 250); };
+function desktop() {
+  for (const [id, , , minimized] of now.windows) if (!minimized) ask(id);
+  act('desktop');
+}
 function bring(w) {
   shell.bring(w.id);
   act('bring', w.id);
@@ -72,7 +76,7 @@ function press(group) {
   if (group.windows.length > 1) return previews.value.IsOpen && shown.value === group.program ? hide() : preview(group);
   hide();
   const [w] = group.windows;
-  if (w.id === now.front && !w.minimized) act('minimize', w.id);
+  if (w.id === now.front && !w.minimized) ask(w.id), act('minimize', w.id);
   else bring(w);
 }
 function choose(w) {
@@ -83,9 +87,14 @@ const shut = w => shell.send(`x ${w.id}`);
 
 // ---- menus ----
 const menu = ref(), items = ref([]);
+const spot = ref();
+function point(event) {  // over the empty part there is no button that the menu could go with
+  spot.value.style.left = `${event.clientX}px`;
+  return spot.value;
+}
 async function open_menu(event, what) {
   hide();
-  const place = event.currentTarget.querySelector('.over');
+  const place = event.currentTarget.querySelector(':scope > .over') ?? point(event);
   items.value = what;
   await nextTick();
   menu.value.ShowAt(place, {Placement: 'Top'});
@@ -95,6 +104,7 @@ const of_group = (event, group) => open_menu(event, [
   ...!start_of(group.program) ? [] : pinned.value.includes(group.program) ? [[text('Unpin from taskbar', '从任务栏取消固定'), {Glyph: '\uE77A'}, () => pin(group.program, false)]]
     : [[text('Pin to taskbar', '固定到任务栏'), {Glyph: '\uE718'}, () => pin(group.program, true)]],
   ...group.windows.length ? [[group.windows.length > 1 ? text('Close all windows', '关闭所有窗口') : text('Close window', '关闭窗口'), {Glyph: '\uE8BB'}, () => group.windows.forEach(shut)]] : []]);
+const of_bar = event => open_menu(event, [[text('Task Manager', '任务管理器'), {Glyph: '\uE9D9'}, () => act('tasks')]]);
 const of_start = event => open_menu(event, [
   [text('Task Manager', '任务管理器'), undefined, () => act('tasks')],
   [text('File Explorer', '文件资源管理器'), undefined, () => act('explorer')],
@@ -103,7 +113,33 @@ const of_start = event => open_menu(event, [
   [text('Shut down', '关机'), undefined, () => act('off')],
   [text('Restart', '重启'), undefined, () => act('restart')],
   null,
-  [text('Desktop', '桌面'), undefined, () => act('desktop')]]);
+  [text('Desktop', '桌面'), undefined, desktop]]);
+
+// A finger that stays is the right button. Some browsers say so themselves, Safari does not.
+let held = null, came = false;  // came: the menu has, since something was pressed last
+const let_go = () => { clearTimeout(held?.timer); held = null; };
+addEventListener('pointerdown', event => {
+  let_go();
+  came = false;
+  const at = event.target;
+  if (event.pointerType !== 'touch' || !at.closest?.('#taskbar, #start-menu')) return;
+  const {clientX, clientY} = event;
+  held = {x: clientX, y: clientY, timer: setTimeout(() => {
+    let_go();
+    at.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true, clientX, clientY, button: 2}));
+  }, 500)};
+}, true);
+addEventListener('pointermove', event => { if (held && Math.hypot(event.clientX - held.x, event.clientY - held.y) > 10) let_go(); }, true);
+for (const type of ['pointerup', 'pointercancel', 'scroll']) addEventListener(type, let_go, true);
+addEventListener('contextmenu', event => {
+  if (!event.target.closest?.('#taskbar, #start-menu')) return;
+  let_go();
+  if (came) event.preventDefault(), event.stopPropagation();  // the browser's own after ours
+  came = true;
+}, true);
+addEventListener('click', event => {  // the finger goes up: that is no click on what is under it
+  if (came && event.pointerType === 'touch') event.preventDefault(), event.stopPropagation();
+}, true);
 
 // ---- the notification area ----
 // The program's own menu comes where the icon is.
@@ -126,12 +162,13 @@ tick();
 
 <template>
   <!-- It never takes the focus from what the keyboard types into. -->
-  <div v-show="!covered" id="taskbar" role="toolbar" :aria-label="text('Taskbar', '任务栏')" @mousedown.prevent @contextmenu.prevent>
+  <div v-show="!covered" id="taskbar" role="toolbar" :aria-label="text('Taskbar', '任务栏')" @mousedown.prevent @contextmenu.prevent="of_bar">
+    <s ref="spot" class="spot" />
     <div ref="above" class="above" />
     <Border Background="{ThemeResource AcrylicBackgroundFillColorBaseBrush}" Height="48">
       <div class="row">
         <div class="programs">
-          <div class="item" :class="{started}" @contextmenu.prevent="of_start">
+          <div class="item" :class="{started}" @contextmenu.prevent.stop="of_start">
             <s class="over" />
             <Button id="start" Style="SubtleButtonStyle" Width="40" Height="40" Padding="0" :ToolTipService.ToolTip="text('Start', '开始')" :aria-label="text('Start', '开始')" @Click="hide(), start.toggle()">
               <svg class="logo" viewBox="0 0 24 24" aria-hidden="true">
@@ -147,7 +184,7 @@ tick();
             </Button>
           </div>
           <div v-for="g in groups" :key="g.program" :ref="el => { places[g.program] = el; }" class="item program" :class="{front: front(g), many: g.windows.length > 1}"
-               @pointerenter="enter($event, g)" @pointerleave="leave" @contextmenu.prevent="of_group($event, g)">
+               @pointerenter="enter($event, g)" @pointerleave="leave" @contextmenu.prevent.stop="of_group($event, g)">
             <s class="over" /><u /><u v-if="g.windows.length > 1" />
             <Button Style="SubtleButtonStyle" Width="40" Height="40" Padding="0" :aria-label="g.windows.map(w => w.title).join(', ') || name_of(g)" v-bind="g.windows.length ? {} : {'ToolTipService.ToolTip': name_of(g)}" @Click="press(g)">
               <img v-if="icon_of(g)" :src="icon_of(g)" alt=""><FontIcon v-else :Glyph="'\uECAA'" FontSize="20" />
@@ -161,7 +198,7 @@ tick();
           </button>
           <button id="clock" type="button" :ToolTipService.ToolTip="full" @click="act('notes')">{{ time }}<br>{{ date }}</button>
           <button id="notes" type="button" :class="{unread: now.unread}" :ToolTipService.ToolTip="told_of" :aria-label="told_of" @click="act('notes')"><FontIcon :Glyph="'\uEA8F'" FontSize="16" Foreground="inherit" /></button>
-          <button id="show-desktop" type="button" :ToolTipService.ToolTip="text('Show desktop', '显示桌面')" :aria-label="text('Show desktop', '显示桌面')" @click="act('desktop')" />
+          <button id="show-desktop" type="button" :ToolTipService.ToolTip="text('Show desktop', '显示桌面')" :aria-label="text('Show desktop', '显示桌面')" @click="desktop" />
         </div>
       </div>
     </Border>
@@ -182,7 +219,8 @@ tick();
 </template>
 
 <style scoped>
-#taskbar { position: fixed; left: 0; right: 0; bottom: 0; height: 48px; color: var(--TextFillColorPrimaryBrush); user-select: none; -webkit-user-select: none; touch-action: manipulation }
+#taskbar { position: fixed; left: 0; right: 0; bottom: 0; height: 48px; color: var(--TextFillColorPrimaryBrush); user-select: none; -webkit-user-select: none; touch-action: manipulation; -webkit-touch-callout: none }
+.spot { position: absolute; top: -8px; bottom: 0; width: 1px; pointer-events: none }  /* where a menu for the empty part goes */
 .above { position: absolute; inset: -8px 0 0; pointer-events: none }  /* Start keeps away from the taskbar */
 .row { box-sizing: border-box; display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(max-content, 1fr); width: 100%; height: 48px; border-top: 1px solid var(--SurfaceStrokeColorDefaultBrush) }
 .programs { grid-column: 2; display: flex; gap: 4px; padding-top: 3px; min-width: 0; overflow: auto hidden; scrollbar-width: none }

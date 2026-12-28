@@ -124,30 +124,35 @@ try {
   await picture(page, 'notepad');
   if (window.length < 20) throw new Error('Notepad has not come');
   const usual = astray(window);
-  // Its button, and what is over it: its picture, as Windows has it.
+  // Its button, and what is over it: a picture of each of its windows, all of which is there though one has been behind another.
   const button = page.locator('#taskbar .program.front');
   if (!await button.locator('img').count()) throw new Error('Notepad has no button with an icon on the taskbar');
   await button.hover();
-  const white = () => page.evaluate(() => {
-    const c = document.querySelector('.preview canvas');
-    if (!c || c.width < 50) return 0;
+  const white = () => page.evaluate(() => [...document.querySelectorAll('.preview canvas')].map(c => {
+    if (c.width < 50) return 0;
     const d = new Uint32Array(c.getContext('2d').getImageData(0, 0, c.width, c.height).data.buffer);
-    return d.filter(p => p === 0xffffffff).length / d.length;
-  });
-  for (let i = 0; i < 30 && await white() < 0.4; ++i) await page.waitForTimeout(200);
+    return Math.round(d.filter(p => p === 0xffffffff).length / d.length * 100);
+  }));
+  const whole = shares => shares.length && shares.every(share => share > 40);
+  for (let i = 0; i < 30 && !whole(await white()); ++i) await page.waitForTimeout(200);
   await page.waitForTimeout(500);
   await picture(page, 'preview');
-  if (await white() < 0.4) throw new Error('the taskbar does not show what Notepad looks like');
-  console.log('ok      a button for Notepad, with its icon and its picture');
-  await button.locator('button').click();
-  await page.waitForTimeout(1500);
-  if ((await edges()).length >= 20) throw new Error('its button does not put Notepad away');
-  await page.locator('#taskbar .program button[aria-label*="Notepad"], #taskbar .program button[aria-label*="记事本"]').first().click();
-  await page.waitForTimeout(1500);
+  console.log(`${await white()} % of the pictures are white`);
+  if (!whole(await white())) throw new Error('the taskbar does not show what Notepad looks like');
+  console.log('ok      a button for Notepad, with its icon and its pictures');
   await page.mouse.move(900, 20);
   await page.waitForTimeout(500);
-  if ((await edges()).length < 20) throw new Error('its button does not bring Notepad back');
-  console.log('ok      which puts it away and brings it back');
+  // Task Manager has one window: its button brings that and puts it away.
+  const manager = page.locator('#taskbar .program', {has: page.locator('button[aria-label*="Task Manager"], button[aria-label*="任务管理器"]')}).first();
+  const state = () => page.evaluate(() => webntShell.windows.filter(w => /taskmgr/.test(w[2])).map(w => [w[3], w[0] === webntShell.front]).join());
+  for (const wanted of ['0,true', '1,false']) {
+    await manager.locator('button').click();
+    for (let i = 0; i < 25 && await state() !== wanted; ++i) await page.waitForTimeout(200);
+    if (await state() !== wanted) throw new Error(`the button of Task Manager: ${await state()}, not ${wanted}`);
+  }
+  await page.mouse.move(900, 20);
+  await page.waitForTimeout(1500);
+  console.log('ok      a button brings its window and puts it away');
   let x = window[Math.floor(window.length / 2)][0] + 250;
   let y = window[0][1] + 10;  // its caption, which is white too
   await page.mouse.move(x, y);
