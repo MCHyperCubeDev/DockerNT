@@ -281,6 +281,12 @@ program → d3d11.dll → pntd3d.dll ──ring and arenas──► pntgpu ─�
 It turns the driver's commands into lists of WebGPU's, and DXBC into WGSL (`wgsl.cpp`); the worker only carries them out. Of the
 shared memory it sends what changed. The gateway has the socket only while there is a browser with a real GPU; without it there is
 no GPU adapter, and programs get WARP. When the browser goes, programs lose their device, as after a GPU reset, and make a new one.
+A present stays in the browser as it was until the page has heard of it from the kernel, which takes another way and longer.
+
+**The desktop's own picture** is packed by `pntpicture` (`web/native/pictures.cpp`), of which `gateway.py` starts one for each
+viewer. It remembers what the browser shows. What has only moved up or down is moved by the browser; of the rest the tiles of 64 x 64
+pixels that differ are sent, with a palette where they have few colors. When answers take longer than 30 ms, photographs come as JPEG
+first, and better when nothing else has changed for a while. Without that program the gateway sends what has changed as it is.
 
 **Direct3D 12** runs on WARP with display driver model 2: programs submit command lists to queues, wait
 for fences in shared memory, and use the GPU's addresses, which for WARP are those of the process

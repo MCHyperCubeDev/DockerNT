@@ -54,7 +54,7 @@ try {
     kept(1, []);
     worker.postMessage({show: 'a', canvas, surface: 1, x: 0, y: 0, width: 320, height: 200, opaque: false}, [canvas]);
     for (let n = 2; n < 11; ++n) kept(n, [[0, 0, 1, 1]]);
-    kept(3, [[0, 0, 320, 200]]);  // said again
+    kept(10, [[0, 0, 320, 200]]);  // said again
     kept(11, [[100, 50, 200, 150]]);
     await new Promise(done => setTimeout(done, 1000));
     return said;

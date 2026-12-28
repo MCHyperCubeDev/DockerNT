@@ -766,9 +766,9 @@ class Gpu {
   }
   put({surface, picture, serial, width, height, parts}) {
     const all = this.kept.get(picture) ?? [];
-    let one = all.find(p => p.serial === serial);
-    if (!one && serial <= all.heard && this.surfaces.has(surface)) return;  // said again, and its place has been taken: nothing new
-    one ??= all.find(p => p.serial > serial) ?? all.at(-1);
+    // Said again: nothing is new, whatever it says. Outside of what was new in it then, it may be empty.
+    if (serial <= all.heard && this.surfaces.has(surface)) return;
+    const one = all.find(p => p.serial >= serial) ?? all.at(-1);
     if (!one) return;
     all.heard = Math.max(all.heard ?? 0, one.serial);
     for (const q of all) if (q.serial <= one.serial) q.seen = true;
