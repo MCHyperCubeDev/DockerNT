@@ -109,7 +109,7 @@ try {
   await wait(2000);
   after = await part(400, 250, 500, 400);
   await picture('touch_explorer_scrolled');
-  check('Explorer scrolls', others(before, after) > 0.02, `${others(before, after).toFixed(3)} is new`);
+  check('Explorer scrolls', others(before, after) > 0.08, `${others(before, after).toFixed(3)} is new`);
   await tap(420, 400, 900);
   await wait(2500);
   await picture('touch_explorer_menu');

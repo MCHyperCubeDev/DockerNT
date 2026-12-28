@@ -62,4 +62,4 @@ jobs:
           node tests/x64/desktop/touch_windows.mjs http://127.0.0.1:8080/ pnt test build/browser-tool
       - if: always()
         run: |
-          tail -5 pnt/out/desktop.txt pnt/out/desktop.log | cut -c1-300; grep -aE 'not implemented|crash|died' pnt/out/desktop.log | sort | uniq -c | sort -nr | head -30 | cut -c1-250
+          tail -n 5 pnt/out/desktop.log | cut -c1-300; grep -aE 'not implemented|crash|died' pnt/out/desktop.log | sort | uniq -c | sort -nr | head -30 | cut -c1-250
