@@ -1,0 +1,185 @@
+// What the page shows before the server has done it: a window goes with the pointer, or comes to the front, when the mouse says so
+// and not a round trip later. For that the page keeps the pictures of the windows as it has seen them, in memory only, and is told
+// where they are (gateway.py: "W"). It is a guess. The server's picture takes its place as soon as that is there, whatever it is.
+'use strict';
+
+const ahead = (() => {
+  const kMoves = 4;         // pixels until a press is a drag, as for the kernel (sizing.cpp)
+  const kPatience = 1200;   // ms longer than a round trip: then the server does something else
+  const kKept = 16;         // windows whose pictures are kept
+  const front = document.getElementById('ahead'), under = document.getElementById('under');
+
+  let windows = [], lowest = 0;  // from the front to the back
+  const pictures = new Map();    // by the window's number; 0 for what is behind all of them
+  let press = null;              // where the button went down, on a window that can be dragged
+  let guess = null;              // what is shown now
+
+  // The parts of rectangles (left, top, right, bottom) that are not in another one.
+  const without = (all, [l, t, r, b]) => all.flatMap(one => {
+    const [x, y, right, bottom] = one, x1 = Math.max(x, l), y1 = Math.max(y, t), x2 = Math.min(right, r), y2 = Math.min(bottom, b);
+    if (x1 >= x2 || y1 >= y2) return [one];
+    return [[x, y, right, y1], [x, y1, x1, y2], [x2, y1, right, y2], [x, y2, right, bottom]].filter(([l, t, r, b]) => l < r && t < b);
+  });
+  const wider = ([l, t, r, b], n) => [l - n, t - n, r + n, b + n];
+  const has = ([l, t, r, b], x, y) => x >= l && x < r && y >= t && y < b;
+
+  function sheet(width, height) {
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    return canvas;
+  }
+  // On the page, in the desktop's coordinates.
+  function put(canvas, x, y) {
+    Object.assign(canvas.style, {left: x / scale + 'px', top: y / scale + 'px', width: canvas.width / scale + 'px', height: canvas.height / scale + 'px'});
+    return canvas;
+  }
+
+  function plan([down, ...numbers]) {
+    lowest = down;
+    windows = [];
+    for (let i = 0; i + 9 <= numbers.length;) {
+      const [id, l, t, r, b, shadow, kind, layers, grabs] = numbers.slice(i, i += 9);
+      const window = {id, rect: [l, t, r, b], shadow, mixed: (kind & 1) !== 0, dead: (kind & 2) !== 0, top: (kind & 4) !== 0, layers, grabs: []};
+      for (let n = 0; n < grabs; ++n, i += 4) {
+        const [x, y, right, bottom] = numbers.slice(i, i + 4);
+        window.grabs.push([l + x, t + y, l + right, t + bottom]);
+      }
+      windows.push(window);
+    }
+    check();
+  }
+
+  // Keeps what is seen of each window, before that changes. mask: which parts have ever been seen.
+  function remember() {
+    if (shown || !canvas.width || !windows.length) return;
+    const covered = [], all = [0, 0, canvas.width, canvas.height];
+    for (const {id, rect, shadow, mixed} of [...windows, {id: 0, rect: all, shadow: 0}]) {
+      if (!mixed) {
+        const [l, t, r, b] = rect, width = r - l, height = b - t;
+        let kept = pictures.get(id);
+        if (!kept || kept.picture.width !== width || kept.picture.height !== height) kept = {picture: sheet(width, height), mask: sheet(width, height)};
+        pictures.delete(id);
+        pictures.set(id, kept);  // the last one used is the last one in the map
+        const seen = covered.reduce(without, [[Math.max(l, 0), Math.max(t, 0), Math.min(r, all[2]), Math.min(b, all[3])]].filter(([l, t, r, b]) => l < r && t < b));
+        const picture = kept.picture.getContext('2d'), mask = kept.mask.getContext('2d');
+        for (const [x, y, right, bottom] of seen) {
+          const place = [x - l, y - t, right - x, bottom - y];
+          picture.clearRect(...place);
+          picture.drawImage(canvas, x, y, right - x, bottom - y, ...place);
+          mask.fillRect(...place);
+        }
+      }
+      covered.push(wider(rect, shadow));
+    }
+    for (const id of pictures.keys()) {
+      if (pictures.size <= kKept) break;
+      if (id && !windows.some(w => w.id === id)) pictures.delete(id);
+    }
+  }
+
+  // What is behind a window, as far as it has ever been seen; where a program draws with the GPU it is left open for that.
+  function behind_it(window) {
+    const [l, t, r, b] = wider(window.rect, window.shadow), patch = sheet(r - l, b - t), paint = patch.getContext('2d');
+    paint.imageSmoothingQuality = 'low';
+    paint.drawImage(canvas, 0, 0, 1, 1);  // one colour for what nobody knows
+    paint.drawImage(pictures.get(0)?.picture ?? canvas, 0, 0, 1, 1);
+    const [red, green, blue] = paint.getImageData(0, 0, 1, 1).data;
+    paint.fillStyle = `rgb(${red} ${green} ${blue})`;
+    paint.fillRect(0, 0, patch.width, patch.height);
+    for (const {id, rect: [x, y]} of [{id: 0, rect: [0, 0]}, ...windows.toReversed()]) {
+      const kept = id !== window.id && pictures.get(id);
+      if (!kept) continue;
+      paint.globalCompositeOperation = 'destination-out';
+      paint.drawImage(kept.mask, x - l, y - t);
+      paint.globalCompositeOperation = 'source-over';
+      paint.drawImage(kept.picture, x - l, y - t);
+    }
+    return put(patch, l, t);
+  }
+
+  function begin(window) {
+    remember();
+    const kept = pictures.get(window.id);
+    if (!kept) return;
+    const box = document.createElement('div'), layers = document.createElement('div'), picture = sheet(kept.picture.width, kept.picture.height);
+    picture.getContext('2d').drawImage(kept.picture, 0, 0);
+    const [l, t] = window.rect;
+    if (window.shadow) picture.style.boxShadow = `0 ${window.shadow / 4 / scale}px ${window.shadow / scale}px rgb(0 0 0 / .4)`;
+    box.append(layers, put(picture, l, t));
+    guess = {window, layers, box, x: 0, y: 0, since: performance.now(), sure: false, let_go: 0, order: true};
+    // What is always in front stays there.
+    let top = [];
+    for (const w of windows) if (w.top && w.id !== window.id) top = [...without(top, w.rect), w.rect];
+    const path = top.map(all => all.map(n => n / scale)).map(([l, t, r, b]) => `M${l} ${t}H${r}V${b}H${l}Z`).join('');
+    front.style.clipPath = path && !window.top ? `path("M-9999 -9999V99999H99999V-9999Z${path}")` : '';
+    // The desktop's picture is the server's business. It only is not shown where the window was.
+    const patch = behind_it(window), hole = patch.style;
+    under.replaceChildren(patch);
+    canvas.style.mask = `linear-gradient(#000 0 0) ${hole.left} ${hole.top} / ${hole.width} ${hole.height} no-repeat exclude, linear-gradient(#000 0 0)`;
+    front.replaceChildren(box);
+    arrange();
+    guess.timer = setInterval(check, 100);
+  }
+  function end() {
+    if (!guess) return;
+    clearInterval(guess.timer);
+    guess = null;
+    canvas.style.mask = '';
+    arrange();  // takes the layers back
+    front.replaceChildren();
+    under.replaceChildren();
+  }
+
+  // Whether the server has done what is shown, or something else.
+  function check() {
+    if (!guess) return;
+    const {window, x, y, since, sure, let_go} = guess, now = windows.find(w => w.id === window.id);
+    if (!now) return end();
+    const moved = now.rect.some((n, i) => n !== window.rect[i]), wanted = [x, y, x, y].every((n, i) => Math.abs(now.rect[i] - window.rect[i] - n) < 3);
+    const first = windows.find(w => !w.mixed && (!w.top || window.top)) === now;
+    if (guess.dragged ? moved && (wanted || !let_go) : first) return end();
+    const late = performance.now() - Math.max(since, let_go) - (globalThis.webntLine?.away ?? 500);
+    if (late > (sure ? 4 * kPatience : kPatience) && (!sure || let_go)) end();
+  }
+
+  function pointer(event, x, y) {
+    if (event.type === 'pointerdown') {
+      press = null;
+      if (event.button || shown || guess) return;
+      const window = windows.find(w => has(w.rect, x, y));
+      if (!window || window.mixed || window.dead) return;
+      const above = windows.slice(0, windows.indexOf(window)).some(w => !w.top && !w.mixed && without([window.rect], w.rect)[0] !== window.rect);
+      if (above) begin(window);
+      if (window.grabs.some(g => has(g, x, y))) press = {window, x, y};
+    } else if (event.type === 'pointerup') {
+      if (guess) guess.let_go = performance.now();
+      press = null;
+    } else if (press && event.buttons & 1) {
+      const dx = x - press.x, dy = y - press.y, {window} = press;
+      if (!guess?.dragged && Math.abs(dx) < kMoves && Math.abs(dy) < kMoves) return;
+      if (shown) return;  // the server has it now
+      if (!guess && !press.over) begin(window);
+      if (!guess) return;
+      press.over = guess.dragged = true;
+      guess.x = dx;
+      guess.y = Math.min(lowest, Math.max(0, window.rect[1] + dy)) - window.rect[1];
+      guess.box.style.transform = `translate(${guess.x / scale}px, ${guess.y / scale}px)`;
+    }
+  }
+
+  // Where the picture with this number in "b" goes, if it is in the window that is shown: the windows' are there from the back to the front.
+  function holder(number) {
+    if (!guess) return null;
+    let first = 0;
+    for (const w of windows.toReversed()) {
+      if (w.id === guess.window.id) return number >= first && number < first + w.layers ? guess.layers : null;
+      first += w.layers;
+    }
+    return null;
+  }
+
+  return {plan, remember, pointer, holder, end,
+          confirmed: () => { if (guess) guess.sure = true; },
+          arrived: end};
+})();

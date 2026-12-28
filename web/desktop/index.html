@@ -15,18 +15,25 @@
   #lift { position: fixed; inset: 0; overflow: hidden; pointer-events: none }
   #lift > div { position: absolute; left: 0; top: 0; will-change: transform }
   #lift canvas { position: absolute; transform-origin: 0 0 }
+  /* What the page shows before the server has done it (ahead.js): over all of it, and behind the desktop, which has a hole there then. */
+  #under, #ahead { position: fixed; inset: 0; overflow: hidden; pointer-events: none }
+  #under canvas, #ahead canvas { position: absolute; transform-origin: 0 0 }
+  #ahead > div { position: absolute; inset: 0; will-change: transform }
   /* Takes what the keyboard types, for the sake of input methods. It is where the pointer was last pressed. */
   textarea { position: fixed; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; resize: none; pointer-events: none }
   #say { position: fixed; inset: 0; display: grid; place-items: center; pointer-events: none }
   #say:empty { display: none }
 </style>
 <div id="behind"></div>
+<div id="under"></div>
 <canvas id="screen" width="0" height="0"></canvas>
 <div id="lift"></div>
+<div id="ahead"></div>
 <textarea id="keys" autocapitalize="off" autocomplete="off" spellcheck="false" aria-label="Keyboard"></textarea>
 <div id="app"></div>
 <div id="say" role="status">…</div>
 <script src="/text.js"></script>
+<script src="/ahead.js"></script>
 <script src="/desktop.js"></script>
 <script type="module" src="/ui/desktop.js"></script>
 </html>

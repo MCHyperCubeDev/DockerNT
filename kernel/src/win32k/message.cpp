@@ -566,6 +566,38 @@ void touch_does(Window* w, u64 hit, i32 x, i32 y) {
     display().ev.notify_all();
 }
 
+// Finds out where a window can be dragged by, before anybody does. Only the program knows where that is in a caption of its own.
+void feel_for_caption(Call& c, Window* t, i32 y) {
+    if (!t || !display().plans || t->server_proc) return;
+    const Rect r = t->rect();
+    const bool same = t->grabs_w == r.width() && t->grabs_h == r.height();
+    if (same && (y >= r.top + dp(48) || now_ms() - t->grabs_at < 2000)) return;
+    t->grabs_w = r.width(), t->grabs_h = r.height(), t->grabs_at = now_ms();
+    Rect found[Window::kGrabs];
+    u32 n = 0;
+    if (!(t->style() & (WS_MINIMIZE | WS_MAXIMIZE)) && enabled(t)) {
+        const i32 frame = std::max(frame_width(t), 1), step = dp(12), at = r.top + dp(16);
+        const bool ours = t->client().top >= r.top + frame + dp(23);
+        const i32 from = ours ? r.top + frame : r.top + dp(10), to = ours ? from + dp(23) : r.top + dp(24);
+        for (i32 x = r.left + step / 2; x < r.right && n < Window::kGrabs; x += step) {
+            bool caption = (ours ? hit_test(t, x, at) : send_message(c, t, 0x84 /*WM_NCHITTEST*/, 0, u64(u32(x) & 0xFFFF) | (u64(u32(at) & 0xFFFF) << 16))) == 2;
+            if (t->dead) return;
+            for (u32 b : {20u, 9u, 8u})
+                if (const Rect k = button_rect(t, b); x >= k.left && x < k.right && at >= k.top && at < k.bottom) caption = false;
+            if (!caption) continue;
+            const Rect part{x - step / 2 - r.left, from - r.top, x + step / 2 - r.left, to - r.top};
+            if (n && found[n - 1].right == part.left) found[n - 1].right = part.right;
+            else found[n++] = part;
+        }
+    }
+    const bool news = n != t->grab_count || !std::equal(found, found + n, t->grabs, [](const Rect& a, const Rect& b) {
+        return a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom;
+    });
+    std::copy_n(found, n, t->grabs);
+    t->grab_count = n;
+    if (news) display().ev.notify_all();
+}
+
 // The window of a mouse event, and what part of it: asks the windows (WM_NCHITTEST), has a
 // click activate the window, sets the cursor. False when the event goes nowhere.
 bool resolve_mouse(Call& c, Queue& q, Msg& m) {
@@ -647,6 +679,10 @@ bool resolve_mouse(Call& c, Queue& q, Msg& m) {
         send_message(c, w, 0x20 /*WM_SETCURSOR*/, w->hwnd, (hit & 0xFFFF) | (u64(m.message) << 16));
         if (w->dead) return false;
         if (!down) touch_does(w, hit, m.x, m.y);
+        if (Window* t = w->top(); m.message == 0x200 && t && t->tid == q.tid) {
+            feel_for_caption(c, t, m.y);
+            if (w->dead) return false;
+        }
         // A program that extends the frame and does not know the button is there would drop the press.
         if (ours && (m.message == 0x201 || m.message == 0x203)) {
             track_button(c, w, static_cast<u32>(hit));

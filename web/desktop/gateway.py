@@ -21,7 +21,8 @@ percent, or -1.
 
 A window that is dragged is held apart by the browser, which then only needs to be told where it is. "L <number> <width> <height>"
 announces its picture, which comes like the others but with the highest bit of the number of strips set. "M", "B" and "b" are the
-session's own lines with a 1 or a 0 in front: with a 1 they count from the next picture of the desktop on.
+session's own lines with a 1 or a 0 in front: with a 1 they count from the next picture of the desktop on. So does "W", which says
+where the windows are, for what the page shows before the server has done it (ahead.js).
 
 Programs that use Direct3D are drawn by the browser's GPU, while it has one. pntgpu (driver/webgpu), a process for each such
 program, connects to the abstract socket "NAME.gpu"; the browser is told "g <number>" and opens the WebSocket /gpu/<number>
@@ -493,7 +494,7 @@ class Gpus:
 
 class Gateway:
     PAGES = {'/': ('index.html', 'text/html; charset=utf-8'), '/desktop.js': ('desktop.js', SCRIPT), '/gpu.js': ('gpu.js', SCRIPT),
-             '/sound.js': ('sound.js', SCRIPT)}
+             '/sound.js': ('sound.js', SCRIPT), '/ahead.js': ('ahead.js', SCRIPT)}
 
     def __init__(self, name, password, secure, cookie=None):
         self.name, self.password, self.secure = name, password, secure
@@ -642,6 +643,7 @@ class Gateway:
         lift_there = 0          # the number of the one whose picture the browser has
         lift_shown = 0          # and of the one that it shows, because the desktop's picture is without it; 0 for none
         place = holes = ''      # what M and B said last
+        plan = None             # where the windows are: with the picture that shows them there
         layout = None           # where the browser's own pictures go: with the holes for them, or right before them
         packing = False
         way = Line()
@@ -651,9 +653,10 @@ class Gateway:
         wake = asyncio.Event()
 
         await session.send('L')
+        await session.send('W')
 
         async def from_session():
-            nonlocal dirty, layout, lift_dirty, place, holes
+            nonlocal dirty, layout, plan, lift_dirty, place, holes
             while (lines := await session.lines()) is not None:
                 for line in lines:
                     if line.startswith('f '):
@@ -677,6 +680,11 @@ class Gateway:
                         place = line[2:]
                         if lift_shown == session.lift[0]:  # a line overtakes the pictures that are waiting: that is the point
                             await web.send('M 0 ' + place)
+                    elif line.startswith('W '):
+                        if line.startswith('W 1') or dirty or packing or plan:
+                            plan = line
+                        else:
+                            await web.send(line)
                     elif line.startswith('b '):
                         if line.startswith('b 1') or dirty or packing or layout:
                             layout = line
@@ -706,7 +714,7 @@ class Gateway:
                     await session.send(text)
 
         async def pictures():
-            nonlocal dirty, layout, packing, lift_dirty, lift_there, lift_shown
+            nonlocal dirty, layout, plan, packing, lift_dirty, lift_there, lift_shown
             better, quiet = False, 0.0  # something was sent only roughly; from when on it may be sent better
             while True:
                 try:
@@ -738,14 +746,14 @@ class Gateway:
                         continue
                 l, t, r, b = dirty
                 l, t, r, b = max(l, 0), max(t, 0), min(r, session.width), min(b, session.height)
-                dirty, mine, layout = None, layout, None
+                dirty, mine, layout, where, plan = None, layout, None, plan, None
                 if l < r and t < b:
                     size = session.width, session.height
                     packing = True
                     pixels, number = await session.pixels(l, t, r - l, b - t)
                     if pixels and number and not number == lift_there == session.lift[0]:  # the picture of the window comes first
                         packing = False
-                        dirty, layout = around(dirty, (l, t, r - l, b - t)), layout or mine
+                        dirty, layout, plan = around(dirty, (l, t, r - l, b - t)), layout or mine, plan or where
                         if lift_dirty:
                             wake.set()
                         continue
@@ -754,7 +762,7 @@ class Gateway:
                         if packer:
                             data = await packer.picture(pixels, l, t, r - l, b - t, *size, way.far())
                             better, quiet = better or way.far(), time.monotonic() + QUIET
-                            if mine or number != lift_shown:
+                            if mine or where or number != lift_shown:
                                 data = data or NOTHING
                         else:
                             data = await session.packed(pixels, l, t, r - l, b - t)
@@ -762,6 +770,8 @@ class Gateway:
                     if data == b'':
                         pass  # the browser has all of it already
                     elif data and size == (session.width, session.height):
+                        if where:
+                            await web.send('W 1' + where[3:])
                         if mine:
                             await web.send(mine)
                         if number != lift_shown:
@@ -775,11 +785,14 @@ class Gateway:
                         if packer:
                             packer.forget()
                         dirty = (0, 0, session.width, session.height)
-                        layout = layout or mine
+                        layout, plan = layout or mine, plan or where
                         wake.set()
                         continue
                 else:
-                    layout = layout or mine
+                    layout, plan = layout or mine, plan or where
+                if plan and not dirty:
+                    line, plan = plan, None
+                    await web.send('W 0' + line[3:])
                 if layout and not dirty:
                     line, layout = layout, None
                     await web.send('b 0' + line[3:])

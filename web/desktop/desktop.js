@@ -99,6 +99,7 @@ async function draw(data) {
     send('a');
     return;
   }
+  if (next.length) ahead.remember();
   if (screen) {
     canvas.width = screen[0];
     canvas.height = screen[1];
@@ -133,7 +134,7 @@ let onDesktop = [], onLift = [];
 function arrange() {
   const there = new Set(), count = {};
   const all = [[onDesktop, behind], [shown ? onLift : [], shown?.behind]].flatMap(([numbers, place]) =>
-    Array.from({length: Math.floor(numbers.length / 16)}, (_, i) => [place, ...numbers.slice(i * 16, i * 16 + 16)]));
+    Array.from({length: Math.floor(numbers.length / 16)}, (_, i) => [place === behind && ahead.holder(i) || place, ...numbers.slice(i * 16, i * 16 + 16)]));
   for (const [place, gpu, surface, opaque, opacity, sx, sy, sw, sh, dx, dy, dw, dh, l, t, r, b] of all) {
     const worker = gpus.get(gpu);
     if (!worker || !(sw > 0 && sh > 0 && dw > 0 && dh > 0)) continue;
@@ -184,6 +185,7 @@ function announced([number, width, height]) {
   canvas.style.height = height / scale + 'px';
   box.append(under, canvas);
   lift = {number, box, behind: under, paint: canvas.getContext('2d')};
+  ahead.confirmed();
 }
 
 function lifted([number, ...place]) {
@@ -192,6 +194,7 @@ function lifted([number, ...place]) {
     if (lift === shown) lift = null;
     shown = number && lift?.number === number ? lift : null;
     if (shown) over.append(shown.box);
+    ahead.arrived();
   }
   if (!shown) return;
   shown.place = place;
@@ -286,6 +289,16 @@ function told(line) {
     }
     break;
   }
+  case 'W': {
+    const [later, ...numbers] = rest.split(' ').map(Number);
+    if (later) {
+      next.push(() => ahead.plan(numbers));
+    } else {
+      ahead.remember();
+      ahead.plan(numbers);
+    }
+    break;
+  }
   case 'L':
     announced(rest.split(' ').map(Number));
     break;
@@ -360,6 +373,7 @@ function pointer(event) {
     follow();
   }
   if (line !== at) send(at = line);
+  ahead.pointer(event, x, y);
 }
 for (const type of ['pointermove', 'pointerdown', 'pointerup']) canvas.addEventListener(type, event => {
   if (type === 'pointerdown') {

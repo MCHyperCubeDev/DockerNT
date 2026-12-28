@@ -115,6 +115,18 @@ try {
 
   // A window that is dragged is where the pointer is at once, though the session never says where it goes; and at no moment
   // is it missing or there twice.
+  const green_in = async page => {  // how much is green
+    const shot = await page.screenshot({type: 'png'});
+    return await page.evaluate(async data => {
+      const image = await createImageBitmap(new Blob([Uint8Array.from(atob(data), c => c.charCodeAt(0))]));
+      const paint = new OffscreenCanvas(image.width, image.height).getContext('2d');
+      paint.drawImage(image, 0, 0);
+      const d = paint.getImageData(0, 0, image.width, image.height).data;
+      let n = 0;
+      for (let i = 0; i < d.length; i += 4) if (d[i] < 9 && d[i + 1] > 180 && d[i + 2] < 9) ++n;
+      return n;
+    }, shot.toString('base64'));
+  };
   await page.keyboard.press('F7');
   const seen = async () => {  // what is red in the page as it is shown: left, top, right, bottom and how much of that is red
     const shot = await page.screenshot({type: 'png'});
@@ -150,6 +162,49 @@ try {
   while (await apart()) assert.equal(await seen(), '350 281 450 360 7900');
   assert.equal(await seen(), '350 281 450 360 7900');
   console.log('ok      a window that is dragged follows the pointer without the session, behind what is in front of it');
+
+  // The same where the session says nothing for half a second: the page does not wait for it, and knows what was behind.
+  await page.keyboard.insertText('windows');
+  await until('two windows', async () => await seen() === '150 180 250 260 8000');
+  const guessed = () => page.evaluate(() => document.querySelectorAll('#ahead canvas').length);
+  const before = await green_in(page);
+  await page.mouse.move(200, 190);
+  await page.mouse.down();
+  assert.equal(await guessed(), 0, 'a press alone moves nothing');
+  for (const [x, y] of [[230, 210], [450, 330]]) {
+    await page.mouse.move(x, y);
+    assert.equal(await seen(), `${x - 50} ${y - 10} ${x + 50} ${y + 70} 8000`, 'at once');
+  }
+  assert.equal(await green_in(page), before + 100 * 80, 'what was behind it');
+  await page.mouse.up();
+  assert.equal(await guessed(), 1);
+  while (await guessed()) assert.equal(await seen(), '400 320 500 400 8000');
+  assert.equal(await seen(), '400 320 500 400 8000');
+  assert.equal(await page.evaluate(() => document.getElementById('screen').style.mask), '');
+  // One that the server does not move goes back.
+  await page.evaluate(() => { const now = socket.send.bind(socket); socket.send = line => { if (!line.startsWith('m ')) now(line); }; });
+  await page.mouse.move(450, 330);
+  await page.mouse.down();
+  await page.mouse.move(460, 230);
+  assert.equal(await seen(), '410 220 510 300 8000');
+  await until('a guess that was wrong is taken back', async () => await seen() === '400 320 500 400 8000');
+  await page.mouse.up();
+  await page.evaluate(() => { delete socket.send; });
+  // A window that is behind another one comes to the front.
+  await page.mouse.move(450, 330);
+  await page.mouse.down();
+  await page.mouse.move(250, 150);
+  await page.mouse.up();
+  await until('the session has done it', async () => !await guessed() && await seen() === '200 140 300 220 8000');
+  await page.mouse.move(120, 280);
+  await page.mouse.down();
+  await page.mouse.up();
+  assert.equal(await green_in(page), 300 * 200, 'in front at once');
+  assert.equal(await guessed(), 1);
+  while (await guessed()) assert.equal(await green_in(page), 300 * 200);
+  assert.equal(await green_in(page), 300 * 200);
+  await page.keyboard.insertText('no windows');
+  console.log('ok      windows move and come to the front before the session does it');
 
   const cookie = (await context.cookies())[0];
   assert.ok(cookie.httpOnly && cookie.sameSite === 'Strict');
