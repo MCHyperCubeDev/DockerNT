@@ -81,7 +81,14 @@ $k = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
 New-Item -Force -ErrorAction SilentlyContinue $k | Out-Null
 foreach ($n in 'AppsUseLightTheme', 'SystemUsesLightTheme') { Set-ItemProperty $k $n 0 -Type DWord }
 Set-ItemProperty $k EnableTransparency 1 -Type DWord
-Stop-Process -Name explorer -Force; Start-Sleep 6
+# Nobody has signed in here before: Windows would ask about privacy first, and has no taskbar until that is answered.
+$k = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\OOBE'
+New-Item -Force $k | Out-Null
+Set-ItemProperty $k DisablePrivacyExperience 1 -Type DWord
+Get-Process | Select-Object -ExpandProperty ProcessName | Sort-Object -Unique | Set-Content "$Out\processes.txt"
+Stop-Process -Name WWAHost, UserOOBEBroker, CloudExperienceHostBroker, ShellHost, StartMenuExperienceHost -Force -ErrorAction SilentlyContinue
+Start-Sleep 2
+Stop-Process -Name explorer -Force; Start-Sleep 10
 if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer; Start-Sleep 6 }
 (New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep 1
 foreach ($f in 'C:\Windows', 'C:\Users') { Start-Process explorer $f; Start-Sleep 3 }
