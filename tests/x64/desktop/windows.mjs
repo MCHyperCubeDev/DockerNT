@@ -68,21 +68,25 @@ try {
   await page.evaluate(() => document.exitFullscreen());
   await page.keyboard.press('Meta');
   await page.waitForTimeout(4000);
-  // Icons of what is pinned: without them the row is of one colour. The first time they take a while.
-  const pinned = () => page.evaluate(() => {
-    const c = document.getElementById('screen'), scale = c.width / c.getBoundingClientRect().width;
-    const [x, y, w, h] = [30, innerHeight - 570, 560, 40].map(n => Math.round(n * scale));
-    return new Set(new Uint32Array(c.getContext('2d').getImageData(x, y, w, h).data.buffer)).size;
-  });
+  // The page's own Start, with what Windows has. The first time the icons take a while.
   const began = Date.now();
-  while (await pinned() < 100 && Date.now() - began < 60000) await page.waitForTimeout(1000);
+  await page.waitForFunction(() => document.querySelectorAll('#pinned img').length > 4 && document.querySelectorAll('#everything button').length > 10, null, {timeout: 60000});
   await picture(page, 'start');
-  if (await pinned() < 100) throw new Error('the Start menu has no programs');
-  console.log(`ok      programs in the Start menu, after ${Math.round((Date.now() - began) / 1000)} s`);
+  console.log(`ok      programs in the Start menu, after ${Math.round((Date.now() - began) / 1000)} s: ${await page.locator('#everything button').allTextContents()}`);
 
   // A window that is dragged stays in one piece: Notepad's white is as far left in every row, whenever one looks.
+  // As large as the pictures that tests/win11/measure.ps1 takes of the real one, to be put beside them.
   await page.keyboard.press('Escape');
-  await page.mouse.click(1919, 1070);  // shows the desktop
+  await page.setViewportSize({width: 1024, height: 768});
+  await page.waitForTimeout(4000);
+  await picture(page, 'taskbar_1024x768');
+  await page.click('#start');
+  await page.waitForTimeout(1500);
+  await picture(page, 'start_1024x768');
+  await page.keyboard.press('Escape');
+  await page.setViewportSize({width: 1920, height: 1080});
+  await page.waitForTimeout(4000);
+  await page.click('#show-desktop');
   await page.waitForTimeout(2000);
   await page.keyboard.press('Meta');
   await page.waitForTimeout(1500);
@@ -120,6 +124,35 @@ try {
   await picture(page, 'notepad');
   if (window.length < 20) throw new Error('Notepad has not come');
   const usual = astray(window);
+  // Its button, and what is over it: a picture of each of its windows, all of which is there though one has been behind another.
+  const button = page.locator('#taskbar .program.front');
+  if (!await button.locator('img').count()) throw new Error('Notepad has no button with an icon on the taskbar');
+  await button.hover();
+  const white = () => page.evaluate(() => [...document.querySelectorAll('.preview canvas')].map(c => {
+    if (c.width < 50) return 0;
+    const d = new Uint32Array(c.getContext('2d').getImageData(0, 0, c.width, c.height).data.buffer);
+    return Math.round(d.filter(p => p === 0xffffffff).length / d.length * 100);
+  }));
+  const whole = shares => shares.length && shares.every(share => share > 40);
+  for (let i = 0; i < 30 && !whole(await white()); ++i) await page.waitForTimeout(200);
+  await page.waitForTimeout(500);
+  await picture(page, 'preview');
+  console.log(`${await white()} % of the pictures are white`);
+  if (!whole(await white())) throw new Error('the taskbar does not show what Notepad looks like');
+  console.log('ok      a button for Notepad, with its icon and its pictures');
+  await page.mouse.move(900, 20);
+  await page.waitForTimeout(500);
+  // Task Manager has one window: its button brings that and puts it away.
+  const manager = page.locator('#taskbar .program', {has: page.locator('button[aria-label*="Task Manager"], button[aria-label*="任务管理器"]')}).first();
+  const state = () => page.evaluate(() => webntShell.windows.filter(w => /taskmgr/.test(w[2])).map(w => [w[3], w[0] === webntShell.front]).join());
+  for (const wanted of ['0,true', '1,false']) {
+    await manager.locator('button').click();
+    for (let i = 0; i < 25 && await state() !== wanted; ++i) await page.waitForTimeout(200);
+    if (await state() !== wanted) throw new Error(`the button of Task Manager: ${await state()}, not ${wanted}`);
+  }
+  await page.mouse.move(900, 20);
+  await page.waitForTimeout(1500);
+  console.log('ok      a button brings its window and puts it away');
   let x = window[Math.floor(window.length / 2)][0] + 250;
   let y = window[0][1] + 10;  // its caption, which is white too
   await page.mouse.move(x, y);
@@ -165,33 +198,41 @@ try {
   const pocket = await browser.newContext({viewport: {width: 412, height: 750}, deviceScaleFactor: 2.75, hasTouch: true, isMobile: true,
                                            ignoreHTTPSErrors: true, storageState: await context.storageState()});
   const phone = await pocket.newPage();
-  // How high the taskbar is, in the page's pixels: from the bottom, how far the colour at the left edge stays.
-  const bar = where => where.evaluate(() => {
+  const now_there = where => where.evaluate(() => {
     const c = document.getElementById('screen');
-    if (!c?.width) return [0, 0];
-    const d = new Uint32Array(c.getContext('2d').getImageData(1, 0, 1, c.height).data.buffer);
-    let n = 1;
-    while (n < c.height && d[c.height - 1 - n] === d[c.height - 1]) ++n;
-    return [Math.round(n / (c.width / innerWidth)), c.width / innerWidth];
+    return [c?.width / innerWidth, document.querySelectorAll('#taskbar .program img').length, document.getElementById('taskbar')?.offsetHeight];
   });
-  const usual_bar = (await bar(page))[0];
   await phone.goto(url);
   const looks_right = async (where, name, scale) => {
     let now;
-    const began = Date.now();
+    const began = Date.now(), right = () => Math.abs(now[0] - scale) < 0.01 && now[1] > 0 && now[2] === 48;
     do {
       await where.waitForTimeout(1000);
-      now = await bar(where);
-    } while ((Math.abs(now[1] - scale) > 0.01 || Math.abs(now[0] - usual_bar) > 2) && Date.now() - began < 40000);
-    console.log(`${name}: ${now[1]} pixels of Windows in one of the page's, a taskbar ${now[0]} high (${usual_bar} before), after ${Date.now() - began} ms`);
+      now = await now_there(where);
+    } while (!right() && Date.now() - began < 40000);
+    console.log(`${name}: ${now[0]} pixels of Windows in one of the page's, ${now[1]} programs on the taskbar, after ${Date.now() - began} ms`);
     await where.waitForTimeout(4000);
     await picture(where, name);
-    if (Math.abs(now[1] - scale) > 0.01 || Math.abs(now[0] - usual_bar) > 2) throw new Error(`Windows has not taken the scale of ${name}`);
+    if (!right()) throw new Error(`Windows has not taken the scale of ${name}`);
   };
   await looks_right(phone, 'phone', 2.75);
   await pocket.close();
   await page.reload();
   await looks_right(page, 'computer', 1);
+  // And a taller, sharper one with no computer looking: the screen is all the phone's, and fills it.
+  await page.goto('about:blank');
+  const taller = await browser.newContext({viewport: {width: 412, height: 762}, deviceScaleFactor: 3.5, hasTouch: true, isMobile: true,
+                                           ignoreHTTPSErrors: true, storageState: await context.storageState()});
+  const tall = await taller.newPage();
+  await tall.goto(url);
+  await looks_right(tall, 'tall phone', 3.5);
+  const size = await tall.evaluate(() => [document.getElementById('screen').width, document.getElementById('screen').height]);
+  console.log(`tall phone: a screen of ${size[0]} x ${size[1]}`);
+  if (Math.abs(size[0] - 1442) > 2 || Math.abs(size[1] - 2667) > 2) throw new Error('the screen is not that of the tall phone');
+  await taller.close();
+  await page.goto(url);
+  await looks_right(page, 'computer again', 1);
+  await page.mouse.click(1, 1);  // the page was loaded anew: a browser plays only after a click
   if (session) {
     const until = async (what, test) => {
       let heard;
