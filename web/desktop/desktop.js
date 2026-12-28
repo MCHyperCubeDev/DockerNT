@@ -339,8 +339,17 @@ function sharpest() {
 function adopt() {
   window.webntScreen = `${canvas.width} × ${canvas.height}, ${Math.round(sharp * 100)}%`;
   dispatchEvent(new Event('webnt-screen'));
-  if (scale === sharp) return;
-  scale = sharp;
+  // Where a sharper screen was asked for and one with no more pixels than the page's own came, it is shown as large as
+  // the page: at the scale that was asked for, it would be a small picture in a corner.
+  const small = sharp > 1.2 && canvas.width <= innerWidth * 1.02 && canvas.height <= innerHeight * 1.02;
+  const next = small ? Math.max(canvas.width / innerWidth, canvas.height / innerHeight) : sharp;
+  if (small && again < 5) {  // and asked for again, should the line that did have been lost
+    again++;
+    setTimeout(size, 2000);
+  }
+  if (!small) again = 0;
+  if (scale === next) return;
+  scale = next;
   canvas.style.width = canvas.width / scale + 'px';
   canvas.style.height = canvas.height / scale + 'px';
   arrange();
@@ -446,7 +455,7 @@ socket.addEventListener('open', async () => {
   say_who_draws(able ? 'ready' : app ? 'tab' : wanted === '0' ? 'off' : !isSecureContext ? 'insecure' : !navigator.gpu ? 'unsupported' : 'none');
 });
 
-let resizing = 0;
+let resizing = 0, again = 0;
 function size() {
   sharp = sharpest();
   const [width, height] = [innerWidth, innerHeight].map(n => Math.max(200, Math.round(n * sharp)));
