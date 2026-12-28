@@ -471,7 +471,7 @@ class Sounds:
 
     async def listen(self, web):
         # What waits should wait here, where it can be left out, and not in the system's buffers.
-        web.writer.transport.set_write_buffer_limits(0)
+        web.writer.transport.set_write_buffer_limits(1024)  # with 0, TLS stops for good
         with contextlib.suppress(OSError, AttributeError):
             web.writer.get_extra_info('socket').setsockopt(socket.IPPROTO_TCP, 25, 2048)  # TCP_NOTSENT_LOWAT
         line = self.Line(web)
