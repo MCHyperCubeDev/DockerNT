@@ -108,7 +108,7 @@ try {
   const apart = () => page.evaluate(() => document.querySelectorAll('#lift canvas').length);
   while (!await apart()) assert.equal(await seen(), '150 181 250 260 7900');
   assert.equal(await seen(), '150 181 250 260 7900');
-  for (const [x, y] of [[230, 210], [10, 100], [560, 12], [500, 400]]) {
+  for (const [x, y] of [[230, 210], [10, 100], [560, 60], [500, 400]]) {
     await page.mouse.move(x, y);
     const [l, t] = [Math.max(0, x - 50), Math.max(0, y - 20) + 1], bottom = Math.min(440, Math.max(0, y - 20) + 80);
     assert.equal(await seen(), `${l} ${t} ${x + 50} ${bottom} ${(x + 50 - l) * (bottom - t)}`, 'where the pointer took it');

@@ -31,6 +31,9 @@ const ffmpeg = (...a) => execFileSync('ffmpeg', ['-loglevel', 'error', '-y', ...
 for (const seed of [7, 11]) for (let i = 0; i < 10; ++i)
   ffmpeg('-f', 'lavfi', '-i', `mandelbrot=s=800x450:start_scale=${3 / (1 + i * 3)}:start_x=${-0.74 - seed / 1000}`, '-frames:v', '1', path.join(pages, `${seed}-${i}.jpg`));
 ffmpeg('-f', 'lavfi', '-i', 'mandelbrot=s=1920x1080:r=30', '-t', '8', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-g', '30', path.join(pages, 'video.mp4'));
+// The same as VP9, which the browser decodes for them (web/desktop/gpu.js).
+fs.writeFileSync(path.join(pages, 'vp9.html'), fs.readFileSync(path.join(pages, 'video.html'), 'utf8').replace('Moving video', 'Moving VP9').replace('video.mp4', 'video.webm'));
+ffmpeg('-i', path.join(pages, 'video.mp4'), '-c:v', 'libvpx-vp9', '-b:v', '4M', '-deadline', 'realtime', '-cpu-used', '8', '-row-mt', '1', '-auto-alt-ref', '1', '-lag-in-frames', '16', '-pix_fmt', 'yuv420p', path.join(pages, 'video.webm'));
 const server = spawn('python3', ['-m', 'http.server', '8099', '--bind', '127.0.0.1', '--directory', pages], {stdio: 'ignore'});
 
 const browser = await chromium.launch({channel: 'chromium', args: [
@@ -66,13 +69,14 @@ try {
       pictures = pictureBytes = presents = 0;
       await action?.();
       await wait(Math.max(0, seconds * 1000 - (Date.now() - began)));
-      const time = (Date.now() - began) / 1000, sum = [0, 0, 0, 0, 0];
-      for (const m of fs.readFileSync(log).subarray(from).toString('latin1').matchAll(/\[traffic\] (\d+) submissions, commands (\d+), buffers (\d+), textures (\d+), sent (\d+)/g))
-        for (let i = 0; i < 5; ++i) sum[i] += Number(m[i + 1]);
+      const time = (Date.now() - began) / 1000, sum = [0, 0, 0, 0, 0, 0];
+      for (const m of fs.readFileSync(log).subarray(from).toString('latin1').matchAll(/\[traffic\] (\d+) submissions, commands (\d+), buffers (\d+), textures (\d+), video (\d+), sent (\d+)/g))
+        for (let i = 0; i < 6; ++i) sum[i] += Number(m[i + 1]);
       const mbit = b => (b * 8 / 1e6 / time).toFixed(2);
-      table.push(`${name.padEnd(7)} ${gpu === '0' ? 'pictures' : 'GPU     '} ${what.padEnd(10)} ${time.toFixed(1)} s: commands ${mbit(sum[1])}, buffers ${mbit(sum[2])}, textures ${mbit(sum[3])}, ` +
-        `packed ${mbit(sum[4])}; pictures ${mbit(pictureBytes)} Mbit/s; ${(presents / time).toFixed(1)} presents and ${(pictures / time).toFixed(1)} pictures a second`);
+      table.push(`${name.padEnd(7)} ${gpu === '0' ? 'pictures' : 'GPU     '} ${what.padEnd(10)} ${time.toFixed(1)} s: commands ${mbit(sum[1])}, buffers ${mbit(sum[2])}, textures ${mbit(sum[3])}, video ${mbit(sum[4])}, ` +
+        `packed ${mbit(sum[5])}; pictures ${mbit(pictureBytes)} Mbit/s; ${(presents / time).toFixed(1)} presents and ${(pictures / time).toFixed(1)} pictures a second`);
       console.log(table.at(-1));
+      return {video: sum[4], presents};
     };
     const begun = fs.statSync(log).size;
     let there;
@@ -86,6 +90,9 @@ try {
       await measure('new page', 6, async () => { open('two.html', 'Second article'); });
       await measure('to video', 6, async () => { open('video.html', 'Moving video'); });
       await measure('video', 10);
+      await measure('to VP9', 8, async () => { open('vp9.html', 'Moving VP9'); });
+      const {video} = await measure('VP9', 10);
+      if (gpu !== '0') result(video > 0, `${name} leaves decoding VP9 to the browser, ${(video / 1e6).toFixed(1)} MB in 10 seconds`);
       const jpeg = await page.screenshot({type: 'jpeg', quality: 50});
       console.log(`[picture ${name}_${gpu}]\n${jpeg.toString('base64').replace(/.{4000}/g, '$&\n')}\n[end of ${name}_${gpu}]`);
       result((await page.evaluate(() => document.querySelectorAll('#behind canvas').length) > 0) === (gpu !== '0'), `${name} is drawn ${gpu === '0' ? 'by the processor' : 'by the browser\'s GPU'}`);

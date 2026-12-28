@@ -16,6 +16,7 @@ on:
       - 'web/desktop/**'
       - 'tests/guest/src/gpu.cpp'
       - 'tests/guest/src/layers.cpp'
+      - 'tests/guest/src/decode*'
       - 'tests/x64/webgpu/**'
       - 'scripts/*webgpu*'
       - '.github/workflows/webnt-webgpu.yml'
@@ -28,7 +29,7 @@ concurrency:
 jobs:
   scenes:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
       - name: Tools
@@ -84,4 +85,4 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           WEBNT_GPU_PACK: 1  # as when the browser is somewhere else
-        run: timeout 600 ./scripts/test_webgpu_x64.sh --traffic pnt build/browser-tool
+        run: timeout 900 ./scripts/test_webgpu_x64.sh --traffic pnt build/browser-tool

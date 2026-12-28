@@ -78,14 +78,14 @@ bool storable(const Format& f) { return f.storage && (f.shape != Shape::Bgra || 
 enum class To : u32 {
     Json = 1, Write, Group, Data, Begin, End, Pipeline, SetGroup, Vertex, Index, Viewport, Scissor, BlendConstant, StencilReference, Draw, DrawIndexed,
     DrawIndirect, BeginCompute, Dispatch, DispatchIndirect, CopyBuffer, CopyTexture, Upload, ReadTexture, ReadBuffer, Submit, BeginOcclusion, EndOcclusion, Drop,
-    Keep,
+    Keep, Decode, DropDecoder,
 };
 struct Out {
     std::string s;
     static inline std::atomic<u32> submissions{0};
-    static inline std::atomic<u64> traffic[4] = {};  // commands, buffers, textures, and all of it as it was sent
+    static inline std::atomic<u64> traffic[5] = {};  // commands, buffers, textures, all of it as it was sent, and compressed video
     void put(To op, const void* a, size_t n, const void* b = nullptr, size_t m = 0) {
-        traffic[op == To::Upload ? 2 : op == To::Write || op == To::Data ? 1 : 0] += 8 + n + m;
+        traffic[op == To::Decode ? 4 : op == To::Upload ? 2 : op == To::Write || op == To::Data ? 1 : 0] += 8 + n + m;
         u32 pad = u32(-(n + m) & 3), head[2] = {u32(op), u32(8 + n + m + pad)};
         s.append(reinterpret_cast<char*>(head), 8);
         s.append(static_cast<const char*>(a), n);
@@ -1337,8 +1337,8 @@ void submit(u32 serial) {
         std::thread([] {
             for (;; std::this_thread::sleep_for(std::chrono::seconds(1))) {
                 const u32 count = Out::submissions.exchange(0);
-                const u64 a = Out::traffic[0].exchange(0), b = Out::traffic[1].exchange(0), c = Out::traffic[2].exchange(0), all = Out::traffic[3].exchange(0);
-                if (count) log("[traffic] %u submissions, commands %llu, buffers %llu, textures %llu, sent %llu bytes", count, (unsigned long long)a, (unsigned long long)b, (unsigned long long)c, (unsigned long long)all);
+                const u64 a = Out::traffic[0].exchange(0), b = Out::traffic[1].exchange(0), c = Out::traffic[2].exchange(0), all = Out::traffic[3].exchange(0), video = Out::traffic[4].exchange(0);
+                if (count) log("[traffic] %u submissions, commands %llu, buffers %llu, textures %llu, video %llu, sent %llu bytes", count, (unsigned long long)a, (unsigned long long)b, (unsigned long long)c, (unsigned long long)video, (unsigned long long)all);
             }
         }).detach();
         return true;
@@ -1367,6 +1367,60 @@ void upload(const TransferCmd& k, Image& im) {
     for (u32 z = 0; z < k.d; ++z)
         for (u32 y = 0; y < rows; ++y) memcpy(&data[(size_t(z) * rows + y) * pitch], at(k.at) + size_t(z) * k.slice_pitch + size_t(y) * k.row_pitch, row);
     g_out.put(To::Upload, head, sizeof head, data.data(), data.size());
+}
+
+// ---- video ----
+
+// VP9. The browser gives out no picture for a frame that is not to be shown yet. When it is, the video only says so, and of that
+// Direct3D's driver hears nothing: it is just the texture that is used. So all are shown at once, by saying that of the place
+// where the frame is kept. Returns {it can be the first, that place and one, or nought}.
+struct Vp9Frame { bool key; u32 again; };
+Vp9Frame look_at_vp9(const u8* p, u32 size) {
+    u32 at = 0;
+    auto bits = [&](u32 count) {
+        u32 v = 0;
+        for (; count--; ++at) v = v << 1 | (at / 8 < size ? p[at / 8] >> (7 - at % 8) & 1 : 0);
+        return v;
+    };
+    bits(2);  // always 2
+    const u32 low = bits(1), profile = low | bits(1) << 1;
+    if (profile == 3) bits(1);
+    if (bits(1)) return {false, 0};  // only says that another one is to be shown
+    const bool key = !bits(1), shown = bits(1), resilient = bits(1);
+    if (shown) return {key, 0};
+    if (key) return {true, 1};
+    const bool intra = bits(1);
+    if (!resilient) bits(2);
+    if (intra) {
+        bits(24);  // always the same
+        if (profile > 0) return {false, 0};  // its colors come here: not in what is taken
+    }
+    const u32 kept = bits(8);  // in which of eight places
+    return {false, kept ? u32(__builtin_ctz(kept)) + 1 : 0};
+}
+
+void decode(const DecodeCmd& k) {
+    Image *y = g_images.get(k.image[0]), *color = g_images.get(k.image[1]);
+    if (!y || !color || !y->id || !color->id) return;
+    outside();
+    const u8* data = at(k.at) + k.params;
+    static u32 stamp = 0;
+    const Vp9Frame f = look_at_vp9(data, k.bytes);
+    const u32 head[10] = {k.decoder, u32(k.codec), y->id, color->id, k.layer, k.width, k.height, ++stamp, f.again << 1 | u32(f.key), k.bytes};
+    g_out.put(To::Decode, head, sizeof head, data, k.bytes);
+}
+
+void convert_video(const ConvertVideoCmd& k) {
+    Image *y = g_images.get(k.from[0]), *color = g_images.get(k.from[1]), *to = g_images.get(k.to);
+    if (!y || !color || !to || !y->id || !color->id || !to->can_draw) return;
+    outside();
+    auto list = [](const int32_t* r) {
+        std::string s = "[";
+        for (int i = 0; i < 4; ++i) s += (i ? "," : "") + std::to_string(r[i]);
+        return s + "]";
+    };
+    g_out.json("{\"k\":\"video\",\"y\":" + n(y->id) + ",\"color\":" + n(color->id) + ",\"layer\":" + n(k.from_layer) + ",\"to\":" + n(to->id) + ",\"to_layer\":" + n(k.to_layer) +
+               ",\"format\":" + q(to->t.name) + ",\"bt601\":" + n(k.bt601) + ",\"full\":" + n(k.full_range) + ",\"source\":" + list(k.source) + ",\"dest\":" + list(k.dest) + ",\"area\":" + list(k.area) + "}");
 }
 
 void read_texture(Image& im, u32 mip, u32 layer, u32 x, u32 y, u32 z, u32 w, u32 h, u32 d, const Place& to, u32 row_pitch, u32 slice_pitch) {
@@ -1630,6 +1684,9 @@ void run(const Command* c) {
         if (Image* im = g_images.get(k.image); im && im->id) upload(k, *im);
         break;
     }
+    case Op::Decode: decode(as<DecodeCmd>(c)); break;
+    case Op::DestroyDecoder: outside(), g_out.put(To::DropDecoder, {as<ObjectCmd>(c).id}); break;
+    case Op::ConvertVideo: flush_clears(), convert_video(as<ConvertVideoCmd>(c)); break;
     case Op::ImageReadback: {
         auto& k = as<TransferCmd>(c);
         if (Image* im = g_images.get(k.image); im && im->id) read_texture(*im, k.mip, k.layer, k.x, k.y, k.z, k.w, k.h, k.d, k.at, k.row_pitch, k.slice_pitch);
@@ -1954,6 +2011,7 @@ void describe() {
         g_header->formats[i] = r;
     }
     g_header->max_samples = 4;
+    g_header->decodes = can("decodes-vp9") ? 1u << u32(Codec::Vp9) : 0;
     g_header->timestamp_frequency = 1000000000;
 }
 

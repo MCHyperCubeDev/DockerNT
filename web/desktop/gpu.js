@@ -11,6 +11,7 @@ const LIMITS = ['maxTextureDimension1D', 'maxTextureDimension2D', 'maxTextureDim
   'maxColorAttachmentBytesPerSample', 'maxStorageBuffersPerShaderStage', 'maxStorageTexturesPerShaderStage', 'maxSampledTexturesPerShaderStage',
   'maxSamplersPerShaderStage', 'maxUniformBuffersPerShaderStage', 'maxDynamicUniformBuffersPerPipelineLayout', 'maxBindingsPerBindGroup',
   'maxComputeWorkgroupStorageSize', 'maxComputeInvocationsPerWorkgroup', 'maxComputeWorkgroupSizeX', 'maxComputeWorkgroupSizeY', 'maxComputeWorkgroupSizeZ'];
+const VIDEO = ['vp09.00.51.08'];  // of each Codec (driver/common/protocol.hpp)
 
 class Gpu {
   constructor(device, send) {
@@ -29,6 +30,11 @@ class Gpu {
     this.surfaces = new Map();    // what the kernel puts together from them
     this.shown = new Map();       // the page's canvases with a part of a surface
     this.asked = [];              // of the page, until the pictures have come that it speaks of
+    this.messages = [];           // {message, at}: from where on they are still to be carried out
+    this.decoders = new Map();
+    this.pictures = new Map();    // decoded, by their stamps: {planes}, or null while they are awaited
+    this.late = new Map();        // textures whose picture is still awaited: {stamp, color, width, height}, by the first plane's number and the layer
+    this.parts = new Map();       // of views and bind groups: which textures, and layers from where to where
     device.addEventListener('uncapturederror', e => { if (this.failures++ < 50) this.tell(e.error.message); });
   }
 
@@ -40,9 +46,18 @@ class Gpu {
     const device = await adapter.requestDevice({requiredFeatures: WANTED.filter(f => adapter.features.has(f)), requiredLimits});
     const gpu = new Gpu(device, send);
     const features = [...device.features];
+    if (await Gpu.decodes(VIDEO[0])) features.push('decodes-vp9');
     if (device.features.has('texture-formats-tier1') && await gpu.filters('r16unorm')) features.push('norm16-filterable');
     send('webgpu\n' + features.join('\n') + (packed ? '\npacked' : '') + `\nnumber ${number}\n` + LIMITS.map(l => `${l} ${device.limits[l]}`).join('\n') + '\n');
     return gpu;
+  }
+
+  static async decodes(codec) {  // only on a secure page
+    try {
+      return (await VideoDecoder.isConfigSupported({codec})).supported;
+    } catch {
+      return false;
+    }
   }
 
   async filters(format) {
@@ -75,7 +90,10 @@ class Gpu {
     switch (j.k) {
       case 'buffer': this.made.set(j.id, d.createBuffer({size: Math.max(4, j.size), usage: j.usage})); break;
       case 'texture': this.made.set(j.id, d.createTexture(j.d)); break;
-      case 'view': this.made.set(j.id, get(j.of).createView(j.d)); break;
+      case 'view':
+        this.made.set(j.id, get(j.of).createView(j.d));
+        if (/^rg?8unorm$/.test(get(j.of).format)) this.parts.set(j.id, [[j.of, j.d.baseArrayLayer ?? 0, (j.d.baseArrayLayer ?? 0) + (j.d.arrayLayerCount ?? 1)]]);
+        break;
       case 'sampler': this.made.set(j.id, d.createSampler(j.d)); break;
       case 'shader': this.made.set(j.id, d.createShaderModule({code: j.code})); break;
       case 'layout': this.made.set(j.id, d.createBindGroupLayout(j.d)); break;
@@ -91,6 +109,7 @@ class Gpu {
       case 'mips': this.mips(j); break;
       case 'clear': this.clear(j); break;
       case 'rects': this.rects(j); break;
+      case 'video': this.convert(j); break;
     }
   }
   helper(key, f) {
@@ -171,6 +190,132 @@ class Gpu {
     pass.setPipeline(pipeline);
     pass.setBindGroup(0, d.createBindGroup({layout: pipeline.getBindGroupLayout(0), entries: [{binding: 0, resource: {buffer: color}}]}));
     for (const r of j.rects) pass.setScissorRect(...r), pass.draw(3);
+    pass.end();
+  }
+
+  // ---- video ----
+  // What is to be decoded goes to the decoder as soon as it arrives, and the lists go on without waiting for it. Only what uses
+  // such a texture waits, and then what comes after it.
+
+  feed(message) {
+    const w = new Uint32Array(message);
+    for (let at = 0; at < w.length; at += w[at + 1] >> 2) {
+      if (w[at] === 32) this.end(w[at + 2]);
+      if (w[at] !== 31) continue;
+      const i = at + 2, [id, codec] = w.subarray(i, i + 2), stamp = w[i + 7], key = w[i + 8] & 1, again = w[i + 8] >> 1;
+      this.pictures.set(stamp, null);
+      try {
+        let d = this.decoders.get(id);
+        if (!d || d.state === 'closed') {
+          if (!key) throw new Error('it begins in the middle');
+          d = new VideoDecoder({output: f => this.decoded(f), error: e => this.undecoded(e.message)});
+          d.configure({codec: VIDEO[codec], optimizeForLatency: true});
+          this.decoders.set(id, d);
+        }
+        d.decode(new EncodedVideoChunk({type: key ? 'key' : 'delta', timestamp: stamp, data: new Uint8Array(message, i * 4 + 40, w[i + 9])}));
+        // "Show what is kept in this place."
+        if (again) d.decode(new EncodedVideoChunk({type: 'delta', timestamp: stamp, data: new Uint8Array([0x88 | again - 1])}));
+      } catch (e) {
+        this.undecoded(e.message);
+      }
+    }
+  }
+  end(id) {
+    const d = this.decoders.get(id);
+    this.decoders.delete(id);
+    // What is under way may still be shown.
+    if (d && d.state !== 'closed') d.flush().catch(() => {}).then(() => { if (d.state !== 'closed') d.close(); });
+  }
+  undecoded(why) {
+    if (this.failures++ < 50) this.tell(`video: ${why}`);
+    for (const [stamp, p] of this.pictures) if (!p) this.pictures.delete(stamp);
+    for (const [key, l] of this.late) if (!this.pictures.has(l.stamp)) this.late.delete(key);
+    this.go();
+  }
+  async decoded(frame) {
+    const stamp = frame.timestamp;
+    try {
+      // As it was decoded, so that nothing is lost on the way through RGB.
+      const {width, height} = frame.visibleRect, both = frame.format === 'NV12';
+      if (!both && frame.format !== 'I420') throw new Error(`pictures come as ${frame.format}`);
+      const w = width + 1 >> 1, h = height + 1 >> 1, layout = [{offset: 0, stride: width}, {offset: width * height, stride: both ? w * 2 : w}];
+      if (!both) layout.push({offset: width * height + w * h, stride: w});
+      const data = new Uint8Array(width * height + w * h * 2);
+      await frame.copyTo(data, {layout});
+      const color = both ? data.subarray(width * height) : new Uint8Array(w * h * 2);
+      if (!both) for (let i = 0, u = width * height, v = u + w * h; i < w * h; ++i) color[i * 2] = data[u + i], color[i * 2 + 1] = data[v + i];
+      if (this.pictures.has(stamp)) this.pictures.set(stamp, {width, height, data, color});
+    } catch (e) {
+      return this.undecoded(e.message);
+    } finally {
+      frame.close();
+    }
+    for (const [key, l] of this.late) if (l.stamp === stamp) this.fill(key, l);
+    this.go();
+  }
+  // From here on the texture is to have this picture.
+  expect([, , y, color, layer, width, height, stamp]) {
+    if (this.encoder) this.device.queue.submit([this.encoder.finish()]), this.encoder = null;  // that still means what was there before
+    const key = y * 4096 + layer, before = this.late.get(key);
+    if (before) this.pictures.delete(before.stamp);  // nobody wanted to see it
+    this.late.delete(key);
+    if (!this.pictures.has(stamp)) return;
+    const l = {stamp, y, color, layer, width, height};
+    if (this.pictures.get(stamp)) this.fill(key, l);
+    else this.late.set(key, l);
+  }
+  fill(key, {stamp, y, color, layer, width, height}) {
+    const p = this.pictures.get(stamp), to = [this.made.get(y), this.made.get(color)];
+    this.pictures.delete(stamp);
+    this.late.delete(key);
+    if (!to[0] || !to[1]) return;
+    width = Math.min(width, p.width), height = Math.min(height, p.height);
+    this.device.queue.writeTexture({texture: to[0], origin: [0, 0, layer]}, p.data, {bytesPerRow: p.width}, [width, height]);
+    this.device.queue.writeTexture({texture: to[1], origin: [0, 0, layer]}, p.color, {bytesPerRow: (p.width + 1 >> 1) * 2}, [Math.min(width + 1 >> 1, to[1].width), Math.min(height + 1 >> 1, to[1].height)]);
+  }
+  awaited(parts) {
+    for (const [of, from, to] of parts ?? [])
+      for (const l of this.late.values()) if ((l.y === of || l.color === of) && l.layer >= from && l.layer < to) return true;
+    return false;
+  }
+
+  convert(j) {
+    const d = this.device, [y, color, to] = [j.y, j.color, j.to].map(id => this.made.get(id));
+    const pipeline = this.helper(`video ${j.format}`, () => {
+      const module = this.shader(Gpu.whole + `struct At { source: vec4<f32>, dest: vec4<f32>, size: vec2<f32>, bt601: f32, full: f32 }
+@group(0) @binding(0) var y: texture_2d<f32>;
+@group(0) @binding(1) var c: texture_2d<f32>;
+@group(0) @binding(2) var s: sampler;
+@group(0) @binding(3) var<uniform> at: At;
+@fragment fn fragment(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    let t = (p.xy - at.dest.xy) / (at.dest.zw - at.dest.xy);
+    let place = mix(at.source.xy, at.source.zw, t);
+    // Not from beyond the part that is meant: what is there is no picture.
+    var v = vec3<f32>(textureSampleLevel(y, s, clamp(place, at.source.xy + 0.5, at.source.zw - 0.5) / at.size, 0.0).r,
+                      textureSampleLevel(c, s, clamp(place, at.source.xy + 1.0, at.source.zw - 1.0) / at.size, 0.0).rg) - vec3<f32>(0.0, 128.0, 128.0) / 255.0;
+    if (at.full == 0.0) { v = vec3<f32>((v.x - 16.0 / 255.0) * 255.0 / 219.0, v.yz * 255.0 / 224.0); }
+    let k = select(vec2<f32>(0.2126, 0.0722), vec2<f32>(0.299, 0.114), at.bt601 != 0.0);
+    let r = v.x + 2.0 * (1.0 - k.x) * v.z;
+    let b = v.x + 2.0 * (1.0 - k.y) * v.y;
+    let g = (v.x - k.x * r - k.y * b) / (1.0 - k.x - k.y);
+    let inside = all(t >= vec2<f32>(0.0)) && all(t < vec2<f32>(1.0));
+    return vec4<f32>(select(vec3<f32>(0.0), saturate(vec3<f32>(r, g, b)), inside), 1.0);
+}
+`);
+      return d.createRenderPipeline({layout: 'auto', vertex: {module}, fragment: {module, targets: [{format: j.format}]}});
+    });
+    const l = Math.max(0, j.area[0]), t = Math.max(0, j.area[1]), r = Math.min(to.width, j.area[2]), b = Math.min(to.height, j.area[3]);
+    if (l >= r || t >= b) return;
+    const at = this.temporary(48, GPUBufferUsage.UNIFORM, true);
+    new Float32Array(at.getMappedRange()).set([...j.source, ...j.dest, y.width, y.height, j.bt601, j.full]);
+    at.unmap();
+    const one = x => x.createView({dimension: '2d', baseArrayLayer: j.layer, arrayLayerCount: 1});
+    const sampler = this.helper('linear', () => d.createSampler({minFilter: 'linear', magFilter: 'linear'}));
+    const pass = this.commands.beginRenderPass({colorAttachments: [{...this.target(to, 0, j.to_layer, false, j.format), loadOp: 'load', storeOp: 'store'}]});
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, d.createBindGroup({layout: pipeline.getBindGroupLayout(0), entries: [one(y), one(color), sampler, {buffer: at}].map((resource, binding) => ({binding, resource}))}));
+    pass.setScissorRect(l, t, r - l, b - t);
+    pass.draw(3);
     pass.end();
   }
 
@@ -281,19 +426,47 @@ class Gpu {
 
   // ---- a submission ----
 
-  run(message) {
+  take(message) {
+    this.feed(message);
+    this.messages.push({message, at: 0});
+    this.go();
+  }
+  go() {
+    clearTimeout(this.patience);
+    while (this.messages.length) {
+      const m = this.messages[0];
+      m.at = this.run(m.message, m.at);
+      if (m.at < m.message.byteLength >> 2) {  // it needs a picture that is still being decoded
+        this.patience = setTimeout(() => {  // which may never come
+          this.late.clear();
+          if (this.failures++ < 50) this.tell('video: a picture did not come');
+          this.go();
+        }, 2000);
+        return;
+      }
+      this.messages.shift();
+    }
+  }
+
+  run(message, at) {
     const w = new Uint32Array(message), f = new Float32Array(message), s = new Int32Array(message), bytes = new Uint8Array(message);
     const get = id => this.made.get(id), text = new TextDecoder();
-    for (let at = 0; at < w.length; at += w[at + 1] >> 2) try {
+    for (; at < w.length; at += w[at + 1] >> 2) try {
       const i = at + 2, end = at + (w[at + 1] >> 2), p = this.pass;
       switch (w[at]) {
-        case 1: this.make(JSON.parse(text.decode(bytes.subarray(i * 4 + 4, i * 4 + 4 + w[i])))); break;
+        case 1: {
+          const j = JSON.parse(text.decode(bytes.subarray(i * 4 + 4, i * 4 + 4 + w[i])));
+          if (j.k === 'video' && this.awaited([[j.y, j.layer, j.layer + 1]])) return at;
+          this.make(j);
+          break;
+        }
         case 2: this.device.queue.writeBuffer(get(w[i]), w[i + 1], message, i * 4 + 8, (end - i) * 4 - 8); break;
         case 3: {
-          const entries = [];
+          const entries = [], parts = [];
           for (let k = 0, e = i + 3; k < w[i + 2]; ++k, e += 5)
-            entries.push({binding: w[e], resource: w[e + 1] ? get(w[e + 2]) : {buffer: get(w[e + 2]), offset: w[e + 3], size: w[e + 4]}});
+            parts.push(...this.parts.get(w[e + 2]) ?? []), entries.push({binding: w[e], resource: w[e + 1] ? get(w[e + 2]) : {buffer: get(w[e + 2]), offset: w[e + 3], size: w[e + 4]}});
           this.made.set(w[i], this.device.createBindGroup({layout: get(w[i + 1]), entries}));
+          if (parts.length) this.parts.set(w[i], parts);
           break;
         }
         case 4: {
@@ -307,7 +480,10 @@ class Gpu {
         case 5: this.begin(w, f, i); break;
         case 6: p.end(); this.pass = null; break;
         case 7: p.setPipeline(get(w[i])); break;
-        case 8: p.setBindGroup(w[i], get(w[i + 1]), w, i + 3, w[i + 2]); break;
+        case 8:
+          if (this.late.size && this.awaited(this.parts.get(w[i + 1]))) return at;
+          p.setBindGroup(w[i], get(w[i + 1]), w, i + 3, w[i + 2]);
+          break;
         case 9: p.setVertexBuffer(w[i], get(w[i + 1]), w[i + 2]); break;
         case 10: p.setIndexBuffer(get(w[i]), w[i + 1] ? 'uint32' : 'uint16', w[i + 2]); break;
         case 11: p.setViewport(f[i], f[i + 1], f[i + 2], f[i + 3], f[i + 4], f[i + 5]); break;
@@ -322,6 +498,7 @@ class Gpu {
         case 20: p.dispatchWorkgroupsIndirect(get(w[i]), w[i + 1]); break;
         case 21: this.copy(get(w[i]), w[i + 1], get(w[i + 2]), w[i + 3], w[i + 4]); break;
         case 22: {
+          if (this.late.size && this.awaited([[w[i], w[i + 4], w[i + 4] + w[i + 12]]])) return at;
           const from = {texture: get(w[i]), mipLevel: w[i + 1], origin: [w[i + 2], w[i + 3], w[i + 4]]};
           const to = {texture: get(w[i + 5]), mipLevel: w[i + 6], origin: [w[i + 7], w[i + 8], w[i + 9]]}, size = [w[i + 10], w[i + 11], w[i + 12]];
           if (!w[i + 13]) {
@@ -341,6 +518,7 @@ class Gpu {
           break;
         }
         case 24: {
+          if (this.late.size && this.awaited([[w[i + 1], w[i + 5], w[i + 5] + w[i + 8]]])) return at;
           const size = w[i + 9] * w[i + 10] * w[i + 8], buffer = this.place(size);
           this.commands.copyTextureToBuffer({texture: get(w[i + 1]), mipLevel: w[i + 2], origin: [w[i + 3], w[i + 4], w[i + 5]], aspect: w[i + 11] ? 'depth-only' : 'all'},
             {buffer, bytesPerRow: w[i + 9], rowsPerImage: w[i + 10]}, [w[i + 6], w[i + 7], w[i + 8]]);
@@ -365,6 +543,7 @@ class Gpu {
             const o = get(w[k]);
             if (o instanceof GPUTexture || o instanceof GPUBuffer) o.destroy();
             this.made.delete(w[k]);
+            this.parts.delete(w[k]);
             for (const [picture, p] of this.kept) if (p.of === w[k]) setTimeout(() => {  // the page may still ask for it
               p.texture.destroy();
               if (this.kept.get(picture) === p) this.kept.delete(picture);
@@ -372,10 +551,12 @@ class Gpu {
           }
           break;
         case 30: this.keep(w.subarray(i, end)); break;
+        case 31: this.expect(w.subarray(i, i + 8)); break;
       }
     } catch (e) {  // the rest may still be good, and the program waits for the end
       if (this.failures++ < 50) this.tell(`command ${w[at]}: ${e.message}`);
     }
+    return at;
   }
 
   // ---- what is seen ----
@@ -472,7 +653,7 @@ self.onmessage = async ({data: {address}}) => {
   socket.binaryType = 'arraybuffer';
   const opened = new Promise((good, bad) => { socket.onopen = good; socket.onerror = socket.onclose = () => bad(new Error('no connection')); });
   const waiting = [];
-  socket.onmessage = e => gpu ? gpu.run(e.data) : waiting.push(e.data);
+  socket.onmessage = e => gpu ? gpu.take(e.data) : waiting.push(e.data);
   try {
     await opened;
     socket.onclose = () => {
@@ -481,7 +662,7 @@ self.onmessage = async ({data: {address}}) => {
     };
     gpu = await Gpu.open(m => { if (socket.readyState === WebSocket.OPEN) socket.send(m); }, Number(address.match(/\d+$/)[0]), socket.extensions.includes('permessage-deflate'));
     gpu.device.lost.then(() => socket.close());
-    for (const m of waiting) gpu.run(m);
+    for (const m of waiting) gpu.take(m);
     for (const m of early) gpu.page(m);
   } catch (e) {
     console.error('gpu.js', e);
