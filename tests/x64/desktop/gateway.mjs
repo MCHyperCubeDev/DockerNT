@@ -352,6 +352,7 @@ try {
   await until("the computer's again", () => told.trimEnd().split('\n').findLast(l => l.startsWith('z ')) === 'z 640 480 96');
 
   // A second connection for what is small: when the first one stops, the desktop goes on.
+  await until('an answer', () => second.evaluate(() => !!window.webntLine));
   await second.evaluate(() => { webntLine.away = 50; open_twin(); });
   await until('a second connection', () => second.evaluate(() => twin?.readyState === WebSocket.OPEN));
   await second.evaluate(() => { socket.send = () => {}, socket.onmessage = () => {}; });

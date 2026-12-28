@@ -36,6 +36,7 @@ function open_twin() {
   const mine = twin = new WebSocket(socket.url.replace(/session$/, `twin/${name}`));
   mine.binaryType = 'arraybuffer';
   mine.onmessage = ({data}) => {  // its number, and whether it is text
+    here += data.byteLength;
     const head = new DataView(data), body = data.slice(5);
     arrived_as(head.getUint32(0, true), head.getUint8(4) ? new TextDecoder().decode(body) : body);
   };
@@ -332,8 +333,11 @@ const kPointers = {0: 'none', 32513: 'text', 32514: 'wait', 32515: 'crosshair', 
 // How far away the server is, and how busy: for the ball, too. The quickest answer lately, as others wait behind pictures.
 const answers = [];
 setInterval(() => { if (!document.hidden) send(`e ${Math.round(performance.now())}`); }, 2000);
+// What has come is counted here, over all the connections; only what goes to the GPU (/gpu, packed on the way) is counted by the server.
+let here = 0;
 let arrived = null, rate = 0;  // how many bytes there had been at the last answer, and when it came; bytes a second since
-function answered(then, busy, bytes) {
+function answered(then, busy, gpu) {
+  const bytes = here + gpu;
   const now = performance.now();
   if (arrived && now > arrived.at) rate = Math.max(0, bytes - arrived.bytes) * 1000 / (now - arrived.at);
   arrived = {bytes, at: now};
@@ -461,7 +465,7 @@ audio.audioWorklet?.addModule(`/sound.js${version}`).then(() => {
   player.connect(audio.destination);
   player.port.postMessage({port: port1}, [port1]);
   voice = new Worker(`/voice.js${version}`);
-  voice.onmessage = ({data}) => heard = data;
+  voice.onmessage = ({data}) => data.bytes ? here += data.bytes : heard = data;
   voice.postMessage({player: port2, address: socket.url.replace(/session$/, 'sound')}, [port2]);
   listen();
 }).catch(error => console.error(error));
@@ -473,7 +477,10 @@ for (const type of ['pointerdown', 'pointerup', 'keydown']) addEventListener(typ
 
 // One after the other: a picture that is unpacked later must not go over a newer one.
 let last = Promise.resolve();
-socket.onmessage = ({data}) => arrived_as(came++, data);
+socket.onmessage = ({data}) => {
+  here += data.byteLength ?? data.length;
+  arrived_as(came++, data);
+};
 function received(data) {
   last = last.then(() => typeof data === 'string' ? told(data) : draw(data)).catch(error => console.error(error));
 }

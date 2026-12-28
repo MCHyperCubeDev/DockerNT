@@ -48,10 +48,16 @@ function take({data}) {
 const say = (line, text) => { if (line?.readyState === WebSocket.OPEN) line.send(text); };
 const both = () => performance.now() - uneven < kLasts;
 
+let bytes = 0;  // that came, for the page to count
+setInterval(() => { if (bytes) postMessage({bytes}), bytes = 0; }, 500);
+
 function open(which) {
   const line = lines[which] = new WebSocket(address);
   line.binaryType = 'arraybuffer';
-  line.onmessage = take;
+  line.onmessage = e => {
+    bytes += e.data.byteLength ?? e.data.length;
+    take(e);
+  };
   line.onopen = () => {
     say(line, packed ? 'opus' : 'plain');
     say(line, `rate ${rate}`);
