@@ -247,7 +247,8 @@ struct Ahead {
     // There pictures are left out instead (convert_video).
     Clock::time_point video;
     bool plays() const { return Clock::now() - video < std::chrono::seconds(1); }
-    void tell() const { behind(!too_far(1) ? 0 : plays() ? 40 : 200); }
+    // The program goes on with the display's next picture after that: 10 makes 30 pictures a second, and 40 makes 20.
+    void tell() const { behind(!too_far(1) ? 0 : !plays() ? 200 : too_far(2) ? 40 : 10); }
     bool hold() {
         tell();
         if (g_header->beats != beats) beats = g_header->beats, beat = Clock::now();
