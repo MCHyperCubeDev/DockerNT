@@ -6,7 +6,8 @@
 const ahead = (() => {
   const kMoves = 4;         // pixels until a press is a drag, as for the kernel (sizing.cpp)
   const kPatience = 1200;   // ms longer than a round trip: then the server does something else
-  const kKept = 16;         // windows whose pictures are kept
+  const kKept = 16;         // windows whose pictures are kept, and how many pixels these may have together
+  const kKeptPixels = 25e6;
   const front = document.getElementById('ahead'), under = document.getElementById('under');
 
   let windows = [], lowest = 0;  // from the front to the back
@@ -101,9 +102,11 @@ const ahead = (() => {
       }
       covered.push(wider(rect, shadow));
     }
-    for (const id of pictures.keys()) {
-      if (pictures.size <= kKept) break;
-      if (id && !windows.some(w => w.id === id)) pictures.delete(id);  // the one that was seen the longest time ago
+    let all_pixels = 0;
+    for (const {picture} of pictures.values()) all_pixels += picture.width * picture.height;
+    for (const [id, {picture}] of pictures) {
+      if (pictures.size <= kKept && all_pixels <= kKeptPixels) break;
+      if (id && !windows.some(w => w.id === id)) pictures.delete(id), all_pixels -= picture.width * picture.height;  // the one that was seen the longest time ago
     }
   }
 
@@ -291,5 +294,6 @@ const ahead = (() => {
   return {get windows() { return windows; }, get buttons() { return buttons; }, plan, remember, pointer, holder, end, turn, moved, redrawn,
           drawn: () => { if (pane) show_moved(); },
           confirmed: () => { if (guess) guess.sure = true; },
-          arrived: () => { stop(), end(); }};
+          arrived: () => { stop(), end(); },
+          forget: () => { stop(), end(), pictures.clear(), panes.clear(); }};  // the desktop has another scale
 })();

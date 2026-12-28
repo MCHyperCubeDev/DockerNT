@@ -1060,16 +1060,17 @@ class Gpu {
   refresh() {
     this.soon = 0;
     const e = this.device.createCommandEncoder(), now = performance.now(), looks = [];
-    let rolls = false;
+    let rolls = false, painted = false;
     for (const s of this.shown.values()) {
       const pane = s.panes?.current, busy = this.surfaces.has(s.surface) && pane?.busy(now);
       if (busy) rolls = true;
       else if (s.still) this.forget(s), s.old = true;
       if (busy && !s.looking && (s.old || !s.rows)) looks.push([s, this.look_at_rows(e, s)]), s.old = false;
-      else if (busy && s.still && !s.looking) this.paint(e, s, pane.step(now));
-      else if (s.old && !busy) s.old = false, this.paint(e, s);
+      else if (busy && s.still && !s.looking) painted = true, this.paint(e, s, pane.step(now));
+      else if (s.old && !busy) s.old = false, painted = true, this.paint(e, s);
     }
     this.device.queue.submit([e.finish()]);
+    if (painted) self.postMessage('shown');
     for (const [s, buffer] of looks) this.compare(s, buffer);
     if (rolls && !this.soon) this.soon = frame(() => this.refresh());
   }

@@ -12,7 +12,9 @@ static int g_dpi = 96;
 static LOGFONTW g_base;
 
 void init() {
-    g_dpi = static_cast<int>(GetDpiForSystem());
+    HDC screen = GetDC(nullptr);
+    g_dpi = GetDeviceCaps(screen, LOGPIXELSX);
+    ReleaseDC(nullptr, screen);
     NONCLIENTMETRICSW metrics{};
     metrics.cbSize = sizeof metrics;
     SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof metrics, &metrics, 0);

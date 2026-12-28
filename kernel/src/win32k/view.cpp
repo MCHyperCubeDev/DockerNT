@@ -12,6 +12,10 @@
 #include "host.hpp"
 #include "window.hpp"
 
+namespace pn {
+u32 session_dpi() { return win32k::session_has(win32k::SLOT_DISPLAY) ? win32k::system_dpi() : g_config.dpi; }
+}  // namespace pn
+
 namespace pn::win32k {
 
 i32 screen_w() { return display().w; }
@@ -50,9 +54,12 @@ void display_init(int w, int h) {
     display().dirty = Rect{0, 0, w, h};
 }
 
-void resize_screen(i32 w, i32 h) {
+void resize_screen(i32 w, i32 h, u32 dpi) {
     Display& d = display();
-    if (w == d.w && h == d.h) return;
+    const u32 was = d.dpi;
+    if (!dpi) dpi = was;
+    if (w == d.w && h == d.h && dpi == was) return;
+    d.dpi = dpi;
     const Rect old{0, 0, d.w, d.h};
     d.w = w;
     d.h = h;
@@ -61,9 +68,11 @@ void resize_screen(i32 w, i32 h) {
     if (!session_has(SLOT_SHARED) || !session_has(SLOT_WINDOWS) || !session_has(SLOT_QUEUES)) return;
     // What the taskbar takes stays as wide.
     Rect& work = work_area();
-    const Rect took{work.left, work.top, old.right - work.right, old.bottom - work.bottom};
+    const auto as_wide = [&](i32 v) { return static_cast<i32>(i64{v} * dpi / was); };
+    const Rect took{as_wide(work.left), as_wide(work.top), as_wide(old.right - work.right), as_wide(old.bottom - work.bottom)};
     screen_in_monitor();
     work_area() = Rect{took.left, took.top, w - took.right, h - took.bottom};
+    if (dpi != was) fill_dpi_metrics(server_info());
     fill_screen_metrics(server_info());
     desktop()->rect() = desktop()->client() = Rect{0, 0, w, h};
     set_cursor_pos(input_state().x, input_state().y);
@@ -126,6 +135,8 @@ Rect screen_for(Window* w) {
 
 // Puts a window where it belongs after its view or the screen has another size. On its own thread.
 void fit_window(Call& c, Window* w) {
+    tell_dpi(c, w);
+    if (w->dead) return;
     const bool sizes = (w->style() & WS_THICKFRAME) != 0;
     if (w->view_w) {
         if (w->style() & WS_MINIMIZE) show_window(c, w, 9);

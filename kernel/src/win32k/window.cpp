@@ -133,7 +133,8 @@ Window* new_window(WndClass* k, u32 tid) {
     w->pid = tid ? current_pid() : 0;
     w->thin = tid && program_version() < 0x600;
     w->pwnd = heap_alloc(wnd::Size);
-    w->f<u16>(wnd::dpi) = w->f<u16>(wnd::dpi + 2) = static_cast<u16>(system_dpi());
+    w->f<u16>(wnd::dpi) = w->f<u16>(wnd::dpi + 2) = static_cast<u16>(process_dpi());
+    w->dpi_told = system_dpi();
     w->f<u32>(wnd::dpiContext) = process_dpi_context();
     *gp<Window*>(w->pwnd + kBackPointer) = w;
     w->hwnd = handle_alloc(TYPE_WINDOW, w->pwnd, tid ? tid : kCsrssThread);
@@ -434,6 +435,47 @@ MinMaxInfo min_max_info(Call& c, Window* w) {
     mm.max_track[1] = screen_h() + dp(16);
     send_struct(c, w, 0x24 /*WM_GETMINMAXINFO*/, 0, mm);
     return mm;
+}
+
+void tell_dpi(Call& c, Window* w) {
+    const u32 old = w->dpi_told, now = system_dpi(), awareness = w->f<u32>(wnd::dpiContext) & 0xF;
+    if (old == now) return;
+    w->dpi_told = now;
+    if (awareness >= 2 && old) {
+        std::vector<u64> inside;
+        const auto at_new = [&](Window* k) { k->f<u16>(wnd::dpi) = k->f<u16>(wnd::dpi + 2) = static_cast<u16>(now); };
+        at_new(w);
+        each_descendant(w, [&](Window* k) {
+            if (k->tid != w->tid) return;
+            at_new(k);
+            inside.push_back(k->hwnd);
+        });
+        // Version 2: the windows inside hear of it too, from the innermost out, and after that the other way.
+        if (awareness == 3)
+            for (size_t i = inside.size(); i--;)
+                if (Window* k = window(inside[i])) send_message(c, k, 0x2E2 /*WM_DPICHANGED_BEFOREPARENT*/, 0, 0);
+        if (w->dead) return;
+        // As large as before to the eye, as far as the screen allows.
+        const Rect r = w->rect(), work = work_area();
+        const auto scaled = [&](i32 v) { return static_cast<i32>(i64{v} * now / old); };
+        const bool free = !(w->style() & (WS_MINIMIZE | WS_MAXIMIZE)) && !w->view_w;
+        const i32 cx = free ? std::min(scaled(r.width()), std::max(work.width(), 1)) : r.width();
+        const i32 cy = free ? std::min(scaled(r.height()), std::max(work.height(), 1)) : r.height();
+        const i32 x = free ? std::max(work.left, std::min(scaled(r.left), work.right - cx)) : r.left;
+        const i32 y = free ? std::max(work.top, std::min(scaled(r.top), work.bottom - cy)) : r.top;
+        if (w->have_normal) {  // where it goes back to
+            Rect& n = w->normal;
+            const i32 nx = std::min(scaled(n.width()), work.width()), ny = std::min(scaled(n.height()), work.height());
+            const i32 left = std::max(work.left, std::min(scaled(n.left), work.right - nx)), top = std::max(work.top, std::min(scaled(n.top), work.bottom - ny));
+            n = Rect{left, top, left + nx, top + ny};
+        }
+        Rect wanted{x, y, x + cx, y + cy};
+        send_struct(c, w, 0x2E0 /*WM_DPICHANGED*/, now | now << 16, wanted);
+        if (awareness == 3)
+            for (u64 h : inside)
+                if (Window* k = window(h)) send_message(c, k, 0x2E3 /*WM_DPICHANGED_AFTERPARENT*/, 0, 0);
+    }
+    if (!w->dead) set_window_pos(c, w, 0, 0, 0, 0, 0, 0x37 /*SWP_FRAMECHANGED, and nothing else*/);  // the caption has another height
 }
 
 // ---- surfaces and z-order -----------------------------------------------------------------

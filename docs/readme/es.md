@@ -66,7 +66,7 @@ Abre la dirección de la aplicación, inicia sesión y elige la descarga. Si el 
 
 - Los otros comandos son `stop` (detener), `reinstall` (reinstalar) y `uninstall` (eliminar), por ejemplo `dockernt.cmd stop`.
 - **Actualizar:** cierra la ventana de inicio, descomprime la nueva versión sobre la carpeta anterior e iníciala de nuevo. En una plataforma, cambia la etiqueta de la imagen. Tu Windows se conserva.
-- **¿Se usa la GPU?** Lleva el puntero al centro del borde superior: la barra lo indica. O abre `edge://gpu` en el Edge del escritorio: `PocketNT Graphics` es tu tarjeta; `Microsoft Basic Render Driver` o “Software only”, el procesador. Reinicia Edge tras cada cambio; `?gpu=0` al final de la dirección la desactiva.
+- **¿Se usa la GPU?** Haz clic en la bola del lateral de la página: el panel que se abre lo indica. O abre `edge://gpu` en el Edge del escritorio: `PocketNT Graphics` es tu tarjeta; `Microsoft Basic Render Driver` o “Software only”, el procesador. Reinicia Edge tras cada cambio; `?gpu=0` al final de la dirección la desactiva.
 
 [Todos los detalles (en inglés)](../run-x64.md)
 
