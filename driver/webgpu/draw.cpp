@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <array>
 #include <atomic>
 #include <thread>
 #include <cmath>
@@ -240,11 +241,16 @@ struct Ahead {
         const u32 more = quickest[0] > 1e8 ? 0 : u32(way * 60);
         return drawn > (6 + more * 6) * times || presents > (2 + more) * times || (bytes > (4u << 20) * times && sent.size() > 1);
     }
-    // Who waits for the display draws less often when told so, and is stopped only when that does not help.
+    // Who waits for the display draws less often when told so, and is stopped only when that does not help. A video wants to be asked
+    // for its next picture before the four are old that Chrome has ready, or it counts as late; and it must not be stopped at all.
+    // There pictures are left out instead (convert_video).
+    Clock::time_point video;
+    bool plays() const { return Clock::now() - video < std::chrono::seconds(1); }
+    void tell() const { behind(!too_far(1) ? 0 : plays() ? 40 : 200); }
     bool hold() {
-        behind(too_far(1));
+        tell();
         if (g_header->beats != beats) beats = g_header->beats, beat = Clock::now();
-        return too_far(Clock::now() - beat < std::chrono::milliseconds(500) ? 4 : 1);
+        return too_far(Clock::now() - beat < std::chrono::milliseconds(500) ? plays() ? 8 : 4 : 1);
     }
 } g_ahead;
 bool g_present = false;  // this submission shows something
@@ -320,6 +326,8 @@ struct Image {
     ImageCmd is{};
     Texel t;
     bool can_draw = false, can_store = false;
+    bool left_out = false;  // a picture of a video should be here, and is not
+    u32 video = 0;          // the decoder's image that this came from
     u32 width(u32 mip) const { return std::max(1u, is.width >> mip); }
     u32 height(u32 mip) const { return std::max(1u, is.height >> mip); }
     u32 depth(u32 mip) const { return std::max(1u, is.depth >> mip); }
@@ -327,6 +335,9 @@ struct Image {
         if (id) g_drop.push_back(id);
     }
 };
+// What was presented last of each video, by its decoder's image and the size.
+struct Seen { u32 picture, serial; };
+std::map<std::array<u32, 3>, Seen> g_seen;
 struct Buffer {
     Place at;
     u32 size = 0, bind = 0, stride = 0;
@@ -1450,6 +1461,10 @@ bool h264_headers(const u8* p, u32 size, std::string& to) {
 void decode(const DecodeCmd& k) {
     Image *y = g_images.get(k.image[0]), *color = g_images.get(k.image[1]);
     if (!y || !color || !y->id || !color->id) return;
+    {
+        std::lock_guard lk(g_mu);
+        g_ahead.video = Ahead::Clock::now();
+    }
     outside();
     const u8* data = at(k.at) + k.params;
     std::string all;
@@ -1465,6 +1480,14 @@ void decode(const DecodeCmd& k) {
 void convert_video(const ConvertVideoCmd& k) {
     Image *y = g_images.get(k.from[0]), *color = g_images.get(k.from[1]), *to = g_images.get(k.to);
     if (!y || !color || !to || !y->id || !color->id || !to->can_draw) return;
+    // Far more is on its way than can be shown: then this stays as it was seen last.
+    const bool whole = k.area[0] <= 0 && k.area[1] <= 0 && k.area[2] >= int(to->is.width) && k.area[3] >= int(to->is.height);
+    {
+        std::lock_guard lk(g_mu);
+        to->left_out = whole && g_ahead.plays() && g_ahead.too_far(3) && g_seen.contains({k.from[0], to->is.width, to->is.height});
+        to->video = k.from[0];
+    }
+    if (to->left_out) return;
     outside();
     auto list = [](const int32_t* r) {
         std::string s = "[";
@@ -1654,11 +1677,19 @@ void run(const Command* c) {
         Image* im = g_images.get(k.image);
         if (!im || !im->id) break;
         flush_clears();
+        if (im->left_out) {
+            const Seen& s = g_seen[{im->video, im->is.width, im->is.height}];
+            const KeptPicture kept{{KeptPicture::kMagic[0], KeptPicture::kMagic[1]}, g_number, s.picture, s.serial, 0};
+            memcpy(at(k.to), &kept, sizeof kept);
+            im->left_out = false;  // what is drawn there next may be no video
+            break;
+        }
         g_present = true;
         if (g_number && keepable(im->is.format) && im->is.samples <= 1 && k.pitch >= sizeof(KeptPicture)) {
             static u32 serial = 0;
             outside();
             const KeptPicture kept{{KeptPicture::kMagic[0], KeptPicture::kMagic[1]}, g_number, k.image, ++serial, 0};
+            if (im->video) g_seen[{im->video, im->is.width, im->is.height}] = {k.image, serial};
             g_out.put(To::Keep, {im->id, k.layer, k.width, k.height, k.image, serial});
             memcpy(at(k.to), &kept, sizeof kept);
         } else {
@@ -1668,7 +1699,12 @@ void run(const Command* c) {
     }
 
     case Op::CreateImage: create_image(as<ImageCmd>(c)); break;
-    case Op::DestroyImage: flush_clears(), g_images[as<ObjectCmd>(c).id] = nullptr; break;
+    case Op::DestroyImage: {
+        const u32 id = as<ObjectCmd>(c).id;
+        flush_clears(), g_images[id] = nullptr;
+        std::erase_if(g_seen, [&](auto& s) { return s.first[0] == id || s.second.picture == id; });
+        break;
+    }
     case Op::CreateBuffer: {
         auto& k = as<BufferCmd>(c);
         auto b = std::make_shared<Buffer>();
@@ -1984,7 +2020,7 @@ void take_done(u32 submission) {  // with g_mu
     std::erase_if(g_reads, [&](auto& r) { return r.second.submission <= submission; });
     g_acked = submission;
     g_ahead.came(submission);
-    behind(g_ahead.too_far(1));
+    g_ahead.tell();
     advance();
     g_cv.notify_all();
 }
