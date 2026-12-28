@@ -112,9 +112,32 @@ try {
   }
   if (packed) assert.ok(sizes[1] < sizes[0] / 3 && sizes[7] < sizes[0] / 5, `scrolling costs less than the page: ${sizes}`);
   console.log(`ok      scrolling, in bytes: ${sizes}`);
+  // What was there for a while and comes again is not sent again.
+  sizes.length = 0;
+  for (const by of [999, 5000, 999, 5000]) {
+    await page.waitForTimeout(900);
+    bytes = 0;
+    await page.keyboard.insertText(`page ${by}`);
+    await until(`the page at ${by} again`, async () => await wrong(by) === 0);
+    sizes.push(bytes);
+  }
+  if (packed) assert.ok(sizes[1] > 50000 && sizes[2] < 3000 && sizes[3] < 3000, `what was there before costs nothing: ${sizes}`);
+  console.log(`ok      what was there before, in bytes: ${sizes}`);
 
   // A window that is dragged is where the pointer is at once, though the session never says where it goes; and at no moment
   // is it missing or there twice.
+  const green_in = async page => {  // how much is green
+    const shot = await page.screenshot({type: 'png'});
+    return await page.evaluate(async data => {
+      const image = await createImageBitmap(new Blob([Uint8Array.from(atob(data), c => c.charCodeAt(0))]));
+      const paint = new OffscreenCanvas(image.width, image.height).getContext('2d');
+      paint.drawImage(image, 0, 0);
+      const d = paint.getImageData(0, 0, image.width, image.height).data;
+      let n = 0;
+      for (let i = 0; i < d.length; i += 4) if (d[i] < 9 && d[i + 1] > 180 && d[i + 2] < 9) ++n;
+      return n;
+    }, shot.toString('base64'));
+  };
   await page.keyboard.press('F7');
   const seen = async () => {  // what is red in the page as it is shown: left, top, right, bottom and how much of that is red
     const shot = await page.screenshot({type: 'png'});
@@ -150,6 +173,106 @@ try {
   while (await apart()) assert.equal(await seen(), '350 281 450 360 7900');
   assert.equal(await seen(), '350 281 450 360 7900');
   console.log('ok      a window that is dragged follows the pointer without the session, behind what is in front of it');
+
+  // The same where the session says nothing for half a second: the page does not wait for it, and knows what was behind.
+  await page.keyboard.insertText('windows');
+  await until('two windows', async () => await seen() === '150 180 250 260 8000');
+  // A program puts another surface where one was: the same canvas shows it, so that nothing is empty until the worker has it.
+  const said = await page.evaluate(() => {
+    const said = [], before = onDesktop, at = (surface, l, t, r, b) => [99, surface, 0, 256, 0, 0, r - l, b - t, l, t, r - l, b - t, l, t, r, b];
+    gpus.set(99, {postMessage: ({show, surface, hide, canvas}) => said.push(hide ? `hide ${hide}` : `${show}: ${surface}${canvas ? ' new' : ''}`)});
+    const steps = [[at(1, 10, 10, 50, 40), at(2, 0, 0, 100, 90)], [at(1, 10, 10, 50, 40), at(3, 0, 0, 100, 90)], [at(3, 0, 0, 100, 90), at(4, 0, 0, 100, 90)], []];
+    for (const step of steps) onDesktop = step.flat(), arrange(), said.push('|');
+    onDesktop = before, gpus.delete(99), arrange();
+    return said.join(', ').replace(/99 (\d+)/g, (_, n) => 'abcd'[n - 1]);
+  });
+  assert.equal(said, 'a: 1 new, b: 2 new, |, b: 3, |, c: 4 new, hide a, |, hide b, hide c, |');
+  console.log('ok      a canvas for each place, whatever surface is there');
+
+  const guessed = () => page.evaluate(() => document.querySelectorAll('#ahead canvas').length);
+  const before = await green_in(page);
+  await page.mouse.move(200, 190);
+  await page.mouse.down();
+  assert.equal(await guessed(), 0, 'a press alone moves nothing');
+  for (const [x, y] of [[230, 210], [450, 330]]) {
+    await page.mouse.move(x, y);
+    assert.equal(await seen(), `${x - 50} ${y - 10} ${x + 50} ${y + 70} 8000`, 'at once');
+  }
+  assert.equal(await green_in(page), before + 100 * 80, 'what was behind it');
+  await page.mouse.up();
+  assert.equal(await guessed(), 1);
+  while (await guessed()) assert.equal(await seen(), '400 320 500 400 8000');
+  assert.equal(await seen(), '400 320 500 400 8000');
+  assert.equal(await page.evaluate(() => document.getElementById('screen').style.mask), '');
+  // One that the server does not move goes back.
+  await page.evaluate(() => { const now = socket.send.bind(socket); socket.send = line => { if (!line.startsWith('m ')) now(line); }; });
+  await page.mouse.move(450, 330);
+  await page.mouse.down();
+  await page.mouse.move(460, 230);
+  assert.equal(await seen(), '410 220 510 300 8000');
+  await until('a guess that was wrong is taken back', async () => await seen() === '400 320 500 400 8000');
+  await page.mouse.up();
+  await page.evaluate(() => { delete socket.send; });
+  // A window that is behind another one comes to the front.
+  await page.mouse.move(450, 330);
+  await page.mouse.down();
+  await page.mouse.move(250, 150);
+  await page.mouse.up();
+  await until('the session has done it', async () => !await guessed() && await seen() === '200 140 300 220 8000');
+  await page.mouse.move(120, 280);
+  await page.mouse.down();
+  await page.mouse.up();
+  assert.equal(await green_in(page), 300 * 200, 'in front at once');
+  assert.equal(await guessed(), 1);
+  while (await guessed()) assert.equal(await green_in(page), 300 * 200);
+  assert.equal(await green_in(page), 300 * 200);
+  // One that was put away is there again as it was, when its button is pressed.
+  const button = async x => {
+    await page.mouse.move(x, 460);
+    await page.mouse.down();
+    await page.mouse.up();
+  };
+  await button(150);
+  await until('a window is put away', async () => await green_in(page) === 0);
+  await button(150);
+  assert.equal(await green_in(page), 300 * 200, 'it comes back at once');
+  assert.equal(await guessed(), 1);
+  while (await guessed()) assert.equal(await green_in(page), 300 * 200);
+  assert.equal(await green_in(page), 300 * 200);
+  await page.keyboard.insertText('no windows');
+  console.log('ok      windows move and come to the front before the session does it');
+
+  // The wheel, too: how far a turn of it goes is known after the first one. What is not there yet is one row's colour.
+  if (packed) {
+    const shot = async () => (await page.screenshot({type: 'png'})).toString('base64');
+    const alike = (a, b, top, bottom) => page.evaluate(async ([a, b, top, bottom]) => {
+      const [one, other] = await Promise.all([a, b].map(async data => {
+        const image = await createImageBitmap(new Blob([Uint8Array.from(atob(data), c => c.charCodeAt(0))]));
+        const paint = new OffscreenCanvas(image.width, image.height).getContext('2d');
+        paint.drawImage(image, 0, 0);
+        return paint.getImageData(0, top, 440, bottom - top).data;  // without what is seen through: there gpu.js does this
+      }));
+      return one.every((n, i) => n === other[i]);
+    }, [a, b, top, bottom]);
+    await page.mouse.move(300, 250);
+    await page.keyboard.insertText('wheel');
+    await until('a page to scroll', async () => await wrong(2000) === 0);
+    await page.mouse.wheel(0, 100);
+    await until('the first turn of the wheel', async () => await wrong(2100) === 0);
+    await page.waitForTimeout(1500);
+    const before = await shot();
+    await page.mouse.wheel(0, 100);
+    await page.waitForTimeout(250);
+    assert.equal(await wrong(2100), 0, 'the session has done nothing yet');
+    const early = await shot();
+    await until('the second one', async () => await wrong(2200) === 0);
+    await page.waitForTimeout(300);
+    const after = await shot();
+    assert.ok(!await alike(early, before, 40, 340) && await alike(early, after, 40, 340), 'the page has moved before the session says so');
+    assert.ok(await alike(early, before, 0, 40) && await alike(early, before, 440, 480), 'and nothing else has');
+    assert.equal(await page.evaluate(() => document.querySelectorAll('#scrolled canvas').length), 0);
+    console.log('ok      the wheel moves the page before the session does it');
+  }
 
   const cookie = (await context.cookies())[0];
   assert.ok(cookie.httpOnly && cookie.sameSite === 'Strict');

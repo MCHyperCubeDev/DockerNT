@@ -332,6 +332,18 @@ it is let go it is part of the desktop's picture again. Both changes come with a
 in it, so that nothing is missing or there twice for a moment. A window that is mixed with what is behind it stays in the desktop's
 picture, as does everything for a display that has not said that it can do this (`L`).
 
+What the mouse does is shown before the server has done it (`web/desktop/ahead.js`). The host tells the page where the windows are,
+their order, and where each can be dragged by (`W`); for a caption of the program's own it asks the program, with `WM_NCHITTEST`, as
+soon as the pointer is over the window. The page keeps the pictures of the windows as it has seen them, in memory only. So a window
+goes with the pointer at once, over what was behind it, and one that is clicked comes to the front at once. The wheel moves the
+page under the pointer at once too (`scroll.js`): how far a turn goes is learned from the first one in each place, and what comes
+into view is empty until it is there. For windows drawn with the GPU the worker does that, which compares each picture with the
+one before. A window that was put away is shown as it was when its button on the taskbar is pressed; the shell tells where the buttons
+are (the window property `PntButton`). All of this is a guess, which the server's picture replaces when it comes, or after a round trip and a little more.
+
+Tiles of the desktop's picture that go away after a while are kept by the page, up to 32 MB of them, in memory. When the same tile comes
+again, as with a menu or a window that was behind another one, `pntpicture` only says where it is kept.
+
 Known limits:
 
 - With WebGPU there are no geometry shaders, tessellation, stream output, wireframe or LOD bias, and 4 samples at most. What a

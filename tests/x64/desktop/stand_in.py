@@ -6,6 +6,7 @@ import fcntl
 import math
 import mmap
 import os
+import queue
 import socket
 import struct
 import sys
@@ -120,6 +121,60 @@ def drop(c, x, y):
     c.sendall(f'M 0\nd {x} {y} 100 80\n'.encode())
 
 
+class Windows:
+    """A red window in front of a green one, which say where they are. They do what the mouse says, but half a second late."""
+    red, green = (150, 180, 250, 260), (100, 100, 400, 300)
+
+    def __init__(self, c):
+        self.c, self.order, self.taken = c, [], None
+        for order in ('', 'g', 'rg'):
+            self.show(order)
+            time.sleep(0.1)
+        self.lines = queue.Queue()
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def show(self, order):
+        self.order = order
+        fcntl.lockf(memory, fcntl.LOCK_EX, 1)
+        fill(0, 0, W, H, 0x204060)
+        for w in reversed(order):
+            l, t, r, b = self.red if w == 'r' else self.green
+            fill(l, t, r - l, b - t, 0xC00000 if w == 'r' else 0x00C000)
+        fcntl.lockf(memory, fcntl.LOCK_UN, 1)
+        line = f'W 1 456 2 3 0 440 100 480 2 100 440 200 480'
+        for w in order:
+            l, t, r, b = self.red if w == 'r' else self.green
+            line += f' {3 if w == "r" else 2} {l} {t} {r} {b} 0 0 0 1 0 0 {r - l} 20'
+        self.c.sendall(f'{line}\nd 0 0 {W} {H}\n'.encode())
+
+    def run(self):
+        while line := self.lines.get():
+            time.sleep(max(0, line[0] + 0.5 - time.monotonic()))
+            self.mouse(*line[1:])
+
+    def mouse(self, x, y, down):
+        if down and not self.taken:
+            w = next((w for w in self.order if self.at(w, x, y)), None)
+            if w == 'g' and self.order == 'rg':
+                self.show('gr')
+            elif w is None and y >= 440 and x < 200:  # the buttons on the taskbar
+                w = 'r' if x < 100 else 'g'
+                self.show(self.order[1:] if self.order[:1] == w else w + self.order.replace(w, ''))
+            self.taken = (w, x, y)
+        elif not down and self.taken:
+            w, from_x, from_y = self.taken
+            self.taken = None
+            if w == 'r' and (x, y) != (from_x, from_y):
+                l, t, r, b = self.red
+                self.red = l + x - from_x, t + y - from_y, r + x - from_x, b + y - from_y
+                self.show(self.order)
+
+    def at(self, w, x, y):
+        l, t, r, b = self.red if w == 'r' else self.green
+        return l <= x < r and t <= y < b
+
+
+windows = wheel = None
 fill(0, 0, W, H, 0x204060)
 while True:
     c, _ = listener.accept()
@@ -128,6 +183,21 @@ while True:
         *lines, rest = (rest + data).split(b'\n')
         for line in lines:
             print(line.decode(), flush=True)
+            if windows and line.startswith(b'm '):
+                windows.lines.put((time.monotonic(), *map(int, line.split()[1:])))
+                continue
+            if wheel is not None and line.startswith(b'w '):  # half a second late
+                wheel -= int(line[2:]) * 5 // 6
+                threading.Timer(0.5, page, (wheel,)).start()
+            if line == b't wheel':  # a window over all of it, whose page can be scrolled
+                wheel = 2000
+                c.sendall(b'W 0 456 0 5 0 0 640 480 0 0 0 0\n')
+                page(wheel)
+            if line == b't windows':
+                windows = Windows(c)
+            if line == b't no windows':
+                windows = None
+                c.sendall(b'W 0 456 0\n')
             if line.startswith(b'z '):
                 c.sendmsg([f'f {W} {H} {W * 4} {HEADER}\n'.encode()], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array('i', [memory]))])
                 c.sendall(f'd 0 0 {W} {H}\nq 32513\n'.encode())

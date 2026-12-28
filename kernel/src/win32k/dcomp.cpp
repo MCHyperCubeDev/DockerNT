@@ -421,13 +421,6 @@ void content(Canvas& cv, const Resource& r, const Matrix& m, const Box& clip, fl
     auto f = s ? s->get() : nullptr;
     u32 n = 0;
     const u8* p = r.bytes(drawn::Section, drawn::Offset, drawn::Size, n);
-    {  // for now
-        static std::map<const Resource*, std::string> said;
-        std::string t = "surface " + std::to_string(s ? s->number : 0) + " textures " + std::to_string(l->second.size()) + (f ? " frame " + std::to_string(f->width) + "x" + std::to_string(f->height) + " gpu " + std::to_string(f->gpu) : " no frame") + ", " + std::to_string(n) + " bytes";
-        for (size_t i = 1; i < l->second.size(); ++i) if (auto o = l->second[i] ? as<Surface>(l->second[i]->object) : nullptr) t += " also " + std::to_string(o->number);
-        if (p && n >= 0x134) for (u32 i = 0xCC; i < 0x134; i += 4) { float q; std::memcpy(&q, p + i, 4); char b[24]; std::snprintf(b, sizeof b, " %g", double(q)); t += b; }
-        if (said[&r] != t) said[&r] = t, logf("[why] drawn %p: %s", static_cast<const void*>(&r), t.c_str());
-    }
     if (!f || !p || n < 0x134) return;
     Box to, uv;
     std::memcpy(&to, p + 0xCC, 16);
@@ -491,9 +484,6 @@ bool Channel::draw() {
         w->presented = false;
         if (!std::equal(cv.layers.begin(), cv.layers.end(), w->layers.begin(), w->layers.end())) {
             w->layers.assign(cv.layers.begin(), cv.layers.end());
-            std::string t;  // for now
-            for (auto& l : cv.layers) { char b[160]; std::snprintf(b, sizeof b, " [%u opaque %d %g,%g-%g,%g to %g,%g-%g,%g]", l.surface, l.opaque, l.from[0], l.from[1], l.from[2], l.from[3], l.to[0], l.to[1], l.to[2], l.to[3]); t += b; }
-            logf("[why] layers of %llx:%s", static_cast<unsigned long long>(hwnd), t.c_str());
             display().ev.notify_all();
         }
         Rect r{cx, cy, 0, 0};
@@ -611,7 +601,6 @@ void show_texture(std::shared_ptr<Frame> f) {
         std::lock_guard lk(g_mu);
         s = g_token_surface.lock();
     }
-    logf("[why] texture %u is picture %u serial %u, %dx%d gpu %u", s ? s->number : 0, f->picture, f->serial, f->width, f->height, f->gpu);  // for now
     if (!s) return;
     keep(*s, *f);
     s->set(std::move(f));
@@ -637,7 +626,6 @@ NTSYS(NtTokenManagerCreateCompositionTokenHandle) {
     if (!s) return st::INVALID_HANDLE;
     std::lock_guard lk(g_mu);
     g_token_surface = s;
-    logf("[why] token of %u, %u %u, %u", s->number, gp<u32>(c.arg(0))[4], gp<u32>(c.arg(0))[5], c.arg32(2));  // for now
     return st::SUCCESS;
 }
 

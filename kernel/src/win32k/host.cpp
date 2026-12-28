@@ -128,6 +128,7 @@ std::string numbers(char what, std::initializer_list<i32> v) {
 //   x <hwnd>                        asks a window to close
 //   S                               asks for what programs play
 //   L                               can show a window that is dragged by itself
+//   W                               wants to know where the windows are
 // It is told, by lines too:
 //   f <width> <height> <bytes a row> <offset>   the picture, with its shared memory
 //   d <x> <y> <width> <height>                  a part of it changed (Drawing has how to copy it whole)
@@ -149,6 +150,10 @@ std::string numbers(char what, std::initializer_list<i32> v) {
 //                               frame's header says which are. D <x> <y> <w> <h>: a part of it is new.  B: as b, in it
 //   M <number> <x> <y> <1 if it follows the pointer> <x> <y> <top> <bottom>, and l t r b of each window in front: where its
 //                               picture is; where it is from the pointer, and how far up and down it goes.  M 0: it is back
+//   W <1 if a d follows that belongs to it> <how far down a window can be dragged> <n>, and <id> <l> <t> <r> <b> of n buttons on
+//                               the taskbar, each for a window; then for each window that is seen, from the front to the back: <id> <l> <t> <r> <b> <its shadow's width> <1 mixed with what is behind it | 2 cannot be clicked | 4 always in front>
+//                               <how many of b's pictures are in it> <n>, and l t r b, from its corner, of n places to drag it by.
+//                               Not told while a window is apart (L)
 //   n <windows>, p <text>, a 1 (a program records), y <0|1> (the screen has to stay on), s <verb> <path>, x <1 to start again>
 
 struct Client {
@@ -159,6 +164,7 @@ struct Client {
     bool hidden = false;
     bool listens = false;    // asked for the sound
     bool lifts = false;      // asked for windows that are dragged
+    bool plans = false;      // asked for where the windows are
     std::string pending;     // an icon asked for
     // Only the composing thread uses these.
     int memory = -1;
@@ -377,11 +383,15 @@ Rect lift_rect(Window* w) {
     return Rect{s.left - n, s.top - n, s.right + n, s.bottom + n};
 }
 
-// The window that is being dragged, if it can be shown so. One that is mixed with what is behind it cannot.
+// Whether a window can be shown by itself. One that is mixed with what is behind it cannot.
+bool can_lift(Window* w) {
+    return w->top_level() && w->visible() && w->surf && !w->destroying && !w->layered && !see_through(w) && !view_of(w) &&
+           w->surf_w == w->rect().width() && w->surf_h == w->rect().height();
+}
+// The window that is being dragged, if it can.
 Window* to_lift() {
     Window* w = ready() && display().moving ? window(display().moving) : nullptr;
-    if (!w || !w->top_level() || !w->visible() || !w->surf || w->destroying || w->layered || see_through(w) || view_of(w)) return nullptr;
-    return w->surf_w == w->rect().width() && w->surf_h == w->rect().height() ? w : nullptr;
+    return w && can_lift(w) ? w : nullptr;
 }
 
 bool begin_lift(Window* w) {
@@ -549,6 +559,42 @@ std::string layers_shown() {
     for (Window* w = desktop()->first_child(); w; w = w->next())
         if (w->overlays && w->surf && !w->destroying && !view_of(w) && w->hwnd != g_lift.hwnd) all.push_back(w);
     for (size_t i = all.size(); i-- > 0;) add_layers(all[i], Rect{0, 0, g_w, g_h}, out);
+    return out;
+}
+
+// Where the windows are, for a display that moves them before we do.
+std::string plan() {
+    std::string out;
+    if (!ready()) return out;
+    out = " " + std::to_string(g_h - dp(24));
+    std::string buttons;
+    int count = 0;
+    if (u16 atom; atom_find(global_atoms(), u"PntButton", atom) == 0)
+        for (Window* w = desktop()->first_child(); w; w = w->next())
+            if (auto it = w->props.find(atom); it != w->props.end() && w->visible() && !w->destroying) {
+                buttons += " " + std::to_string(static_cast<u32>(w->hwnd));
+                for (int at : {0, 16, 32, 48}) buttons += " " + std::to_string(it->second >> at & 0xFFFF);
+                ++count;
+            }
+    out += " " + std::to_string(count) + buttons;
+    for (Window* w = desktop()->first_child(); w; w = w->next()) {
+        if (!w->visible() || !w->surf || w->destroying || view_of(w) || see_through(w) || (w->layered && !(w->layered & 8))) continue;
+        if (w->style() & WS_MINIMIZE) continue;  // a title bar behind the taskbar
+        const Rect s = seen_rect(w), r = w->rect();
+        if (intersect(s, Rect{0, 0, g_w, g_h}).empty()) continue;
+        std::string pictures;
+        if (w->overlays) add_layers(w, Rect{0, 0, g_w, g_h}, pictures);
+        const bool free = can_lift(w) && w->grabs_w == r.width() && w->grabs_h == r.height() && !(w->style() & (WS_MINIMIZE | WS_MAXIMIZE));
+        const u32 grabs = free ? w->grab_count : 0;
+        out += " " + std::to_string(static_cast<u32>(w->hwnd));
+        for (i32 n : {s.left, s.top, s.right, s.bottom, casts_shadow(w) ? dp(kShadow) : 0, (w->layered || w->has_shape ? 1 : 0) | (enabled(w) ? 0 : 2) | (w->exstyle() & WS_EX_TOPMOST ? 4 : 0),
+                      static_cast<i32>(std::count(pictures.begin(), pictures.end(), ' ') / 16), static_cast<i32>(grabs)})
+            out += " " + std::to_string(n);
+        for (u32 i = 0; i < grabs; ++i) {
+            const Rect g = offset(w->grabs[i], r.left - s.left, r.top - s.top);
+            for (i32 n : {g.left, g.top, g.right, g.bottom}) out += " " + std::to_string(n);
+        }
+    }
     return out;
 }
 
@@ -869,7 +915,7 @@ i64 now_us() {
     Client* desk = nullptr;
     u64 front = 0;
     Rect unseen;
-    std::string layers;  // that the desktop's display knows
+    std::string layers, places;  // that the desktop's display knows
     bool no_lift = false;  // the window that is dragged stays in the desktop's picture
     int awake = -1;  // what the desktop's display was told of the screen
     SoundProcess sounds;
@@ -885,7 +931,7 @@ i64 now_us() {
         std::vector<std::string> lines;
         std::vector<std::shared_ptr<Client>> all = clients();
         std::map<Client*, std::vector<std::string>> own;
-        bool seen_by_nobody = false, moved = false;
+        bool seen_by_nobody = false, moved = false, placed = false;
         DrawnCaret* drawn = nullptr;  // on the desktop
         std::vector<std::string> lifting;
         int lifted = -1;              // the memory of a lift that has begun
@@ -908,10 +954,11 @@ i64 now_us() {
                 look_at(*c, own[c.get()]);
                 if (!c->view) {
                     if (c.get() != desk) {
-                        outside = Outside{}, awake = -1, layers.clear();
+                        outside = Outside{}, awake = -1, layers.clear(), places.clear();
                         g_lift.end();
                     }
                     desk = c.get();
+                    display().plans = c->plans;
                     drawn = &c->drawn;
                     seen_by_nobody = c->hidden;
                     outside.look(lines);
@@ -967,6 +1014,8 @@ i64 now_us() {
             }
             display().kept_count = 0;
             if (std::string now = layers_shown(); now != layers) layers = now, moved = true;
+            if (desk && desk->plans && !g_lift.number)
+                if (std::string now = plan(); now != places) places = now, placed = true;
             g_to = {reinterpret_cast<u32*>(g_frame + kFrameHeader), g_w, g_h, 0};
             if (Window* w = g_lift.number ? window(g_lift.hwnd) : nullptr) {
                 std::string holes;
@@ -1005,6 +1054,7 @@ i64 now_us() {
             if (l[0] != 'L') say(l);
             else if (!send_memory(*desk, l, lifted)) ::shutdown(desk->fd, SHUT_RDWR);
         }
+        if (placed) say((dirty.empty() ? "W 0" : "W 1") + places);
         if (moved) say((dirty.empty() ? "b 0" : "b 1") + layers);
         for (auto& c : all) {
             bool asked = false;
@@ -1179,6 +1229,12 @@ void take_line(const std::string& line, Client* from = nullptr) {
     if (from && line[0] == 'L') {
         std::lock_guard lk(g_clients_mu);
         from->lifts = true;
+        return;
+    }
+    if (from && line[0] == 'W') {
+        std::lock_guard lk(g_clients_mu);
+        from->plans = true;
+        display().ev.notify_all();
         return;
     }
     if (from && line[0] == 'S') {

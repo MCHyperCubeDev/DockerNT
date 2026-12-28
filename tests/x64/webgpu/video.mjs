@@ -26,7 +26,7 @@ for (const file of ['h264.mp4', 'vp9.webm', 'av1.webm'])
   fs.writeFileSync(path.join(pages, `${file.split('.')[0]}.html`), `<!doctype html><title>Film ${file}</title><body style="margin:0;background:#000"><video src="${file}" autoplay muted loop style="width:100vw;height:100vh"></video>${said}`);
 // A video in a page, captions over it, and something next to it that changes: a program draws only such parts anew.
 for (let i = 0; i < 20; ++i) fs.writeFileSync(path.join(pages, `mixed${i}.html`), `<!doctype html><title>Captions ${i}.</title><body style="margin:0;background:#22aa66;font:28px sans-serif">
-<video src="${i % 2 ? 'vp9.webm' : 'h264.mp4'}" autoplay muted loop style="position:absolute;left:80px;top:60px;width:960px;height:540px"></video>
+<video src="${['h264.mp4', 'vp9.webm', 'av1.webm'][i % 3]}" autoplay muted loop style="position:absolute;left:80px;top:60px;width:960px;height:540px"></video>
 <div id="over" style="position:absolute;left:300px;top:520px;background:#000c;color:#fff;padding:8px"></div><div id="next" style="position:absolute;left:1200px;top:100px"></div>
 <script>let n = 0; setInterval(() => { over.textContent = 'Caption ' + ++n; next.textContent = 'Seen by ' + n * 7; }, 250)</script>${said}`);
 const server = spawn('python3', ['-m', 'http.server', '8098', '--bind', '127.0.0.1', '--directory', pages], {stdio: ['ignore', 'ignore', fs.openSync(path.join(dir, 'out/videos.log'), 'w')]});
@@ -65,6 +65,23 @@ const log = path.join(dir, 'out/desktop.log'), size = () => fs.statSync(log).siz
 const programs = {
   Edge: 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
   Chrome: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+};
+// Something of a program is not to be seen: what the page has of its pictures.
+const unseen = async (name, begun, page) => {
+  const show = (what, lines) => console.log(`--- ${what}\n` + lines.map(l => '  ' + l.slice(0, 400)).join('\n'));
+  show('the GPU', fs.readFileSync(log, 'latin1').slice(begun).split('\n').filter(l => /\[gpu\]/.test(l)).slice(-40));
+  show('the page', await page.evaluate(() => [JSON.stringify(ahead.windows), ...[...layers].map(([name, l]) => {
+    const c = new OffscreenCanvas(8, 8).getContext('2d'), {width, height, parentNode, style} = l.canvas;
+    c.drawImage(l.canvas, 0, 0, 8, 8);
+    return JSON.stringify({name, state: l.state, clip: l.clip, width, height, in: parentNode?.id, style: style.cssText, colors: [...new Uint32Array(c.getImageData(0, 0, 8, 8).data.buffer)].filter((_, i) => i % 9 === 0).map(n => n.toString(16))});
+  })]));
+  for (const worker of page.workers().filter(w => w.url().includes('gpu.js'))) show('its worker', await worker.evaluate(() => {
+    const g = self.gpu;
+    return g ? [`serial ${g.serial}, asked ${JSON.stringify(g.asked.slice(0, 4))} of ${g.asked.length}, failures ${g.failures}`,
+      ...[...g.shown].map(([n, s]) => `${n}: ${JSON.stringify({surface: s.surface, old: s.old, looking: s.looking, still: !!s.still, busy: s.panes?.current?.busy(performance.now())})}`),
+      ...[...g.surfaces].map(([n, s]) => `surface ${n}: ${s.texture.width}x${s.texture.height} ${s.texture.format}`),
+      ...[...g.kept].map(([n, all]) => `picture ${n}: heard ${all.heard}, ${all.map(p => p.serial + (p.seen ? '' : '!')).join(' ')}`)] : ['none'];
+  }));
 };
 const table = [];
 try {
@@ -105,7 +122,7 @@ try {
         good += is;
         if (is) continue;
         await picture(`${name}_${few}_${i}`);
-        if (process.env.WHY) await (await import(process.env.WHY)).default(page, fs.readFileSync(log).subarray(from).toString('latin1'));
+        await unseen(name, from, page);
       }
       result(good === 6, `${name} shows what is around a video with captions, ${good} of 6 times, after ${times.join(', ')} s; ${few || 'all'} cores, ${far * 2} ms away`);
       if (name === 'Edge') for (const file of ['h264.mp4', 'vp9.webm', 'av1.webm']) {

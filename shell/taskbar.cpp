@@ -26,6 +26,7 @@ static constexpr UINT_PTR kClock = 1;
 struct Button {
     HWND window;
     bool alert;  // it wants to be looked at
+    LONG_PTR place = 0;
 };
 static HWND g_window, g_desktop, g_active, g_tip;
 static std::vector<Button> g_buttons;
@@ -181,11 +182,24 @@ static void look_again() {
     changed();
 }
 
+// Tells the kernel where each window's button is, for a display that shows the window before we do (kernel/src/win32k/host.cpp: plan).
+static void tell_places() {
+    POINT corner{};
+    ClientToScreen(g_window, &corner);
+    for (int i = 0; i < static_cast<int>(g_buttons.size()); i++) {
+        const RECT r = rect_of({Part::Window, i});
+        LONG_PTR place = 0;
+        for (LONG n : {r.bottom + corner.y, r.right + corner.x, r.top + corner.y, r.left + corner.x}) place = place << 16 | (n & 0xFFFF);
+        if (place != g_buttons[i].place && SetPropW(g_buttons[i].window, L"PntButton", reinterpret_cast<HANDLE>(place))) g_buttons[i].place = place;
+    }
+}
+
 // ---- drawing ------------------------------------------------------------------------------------
 
 static void draw(HDC to) {
     RECT all = bar();
     if (all.right <= 0) return;
+    tell_places();
     Canvas c(all.right, all.bottom);
     c.fill(all, ui::kBar);
     c.fill({0, 0, all.right, 1}, ui::kBorder);
