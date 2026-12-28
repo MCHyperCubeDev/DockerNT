@@ -30,6 +30,9 @@ const away = computed(() => {
   const {away, busy} = line.value;
   return text(`Network: ${away} ms`, `网络延迟：${away} 毫秒`) + (busy < 0 ? '' : text(` · Server's processor: ${busy} %`, ` · 服务器处理器：${busy}%`));
 });
+// What runs here, for pictures of it that people send.
+const made = ref('');
+fetch('/state').then(r => r.json()).then(state => { made.value = state.made ?? ''; }).catch(() => {});
 // A finger cannot be held over the edge: there the bar is to be seen for a while at the beginning.
 const shown = ref(matchMedia('(pointer: coarse)').matches);
 setTimeout(() => { shown.value = false; }, 10000);
@@ -49,6 +52,7 @@ async function toggle() {
     <form ref="leave" class="bar" method="post" action="/logout" @submit.prevent>
       <span v-if="drawn" id="card">{{ drawn }}</span>
       <span v-if="away" id="line">{{ away }}</span>
+      <span v-if="made" id="made">dockerNT {{ made }}</span>
       <Button v-if="can" id="full" @Click="toggle">{{ full ? text('Leave full screen', '退出全屏') : text('Full screen', '全屏') }}</Button>
       <Button id="logout" @Click="leave.submit()">{{ text('Log out', '退出登录') }}</Button>
     </form>

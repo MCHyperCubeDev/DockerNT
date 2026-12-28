@@ -60,6 +60,18 @@ PUBLIC = {'/text.js': ('text.js', SCRIPT)} | {
 # In the addresses of scripts and styles, another one whenever any of them changes. Some proxies (Cloudflare's, for one) let
 # browsers keep these for hours, whatever we say: a script of the last version would not understand this one's pictures.
 VERSION = hashlib.sha256(b''.join(f.read_bytes() for f in sorted([*HERE.glob('*.js'), *(HERE / 'ui').glob('*.[jc]s*')]))).hexdigest()[:12]
+
+
+def made_from():
+    """The version and the commit, which scripts/build_package.sh writes down. Nothing where this runs from the repository."""
+    try:
+        source = (HERE.parents[1] / 'SOURCE.txt').read_text()
+    except OSError:
+        return ''
+    found = re.search(r'dockerNT (\S+) .*?/tree/([0-9a-f]{7})', source, re.S)
+    return ' '.join(found.groups()) if found else ''
+
+
 STAY = 30 * 24 * 3600     # seconds until the password is asked for again
 QUIET = 0.25            # seconds without a new picture until rough ones are made better, a few at a time
 MOST = 1 << 20          # bytes in one message from the browser: the clipboard's text is the longest
@@ -537,7 +549,7 @@ class Gateway:
 
     def told(self):
         """What /state answers. setup.py, whose page waits for the desktop, has more to tell."""
-        return {'phase': 'desktop'}
+        return {'phase': 'desktop', 'made': made_from()}
 
     async def request(self, reader, writer, method, path, headers):
         if path == '/login' and method == 'POST':
