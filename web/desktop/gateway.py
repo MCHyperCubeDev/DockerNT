@@ -395,8 +395,6 @@ class Line:
 class WebSocket:
     """RFC 6455, as much as a browser needs."""
 
-    sent = 0    # bytes, by all of them
-
     def __init__(self, reader, writer):
         self.reader, self.writer = reader, writer
 
@@ -408,7 +406,6 @@ class WebSocket:
         n = len(body)
         head = bytes([0x80 | kind])
         head += bytes([n]) if n < 126 else struct.pack('>BH', 126, n) if n < 65536 else struct.pack('>BQ', 127, n)
-        WebSocket.sent += len(head) + len(body)
         self.writer.write(head + body)
         await self.writer.drain()
 
@@ -443,6 +440,7 @@ class WebSocket:
 class Gpus:
     """What the programs of a session draw with: the browser that looks at it."""
     count = 0                  # of all browsers: the desktop may still show pictures of programs that had the last one
+    sent = 0                   # bytes to all of them, as they go: the page cannot see how small they are on the way
 
     def __init__(self, tell, lost):
         self.tell = tell       # a line to the browser
@@ -491,11 +489,13 @@ class Gpus:
         taken.set_result(True)
         self.open.add(writer)
 
-        async def pump(a, b):
+        async def pump(a, b, counted):
             while data := await a.read(PIECE):
+                if counted:
+                    Gpus.sent += len(data)
                 b.write(data)
                 await b.drain()
-        tasks = [asyncio.ensure_future(pump(reader, back)), asyncio.ensure_future(pump(there, writer))]
+        tasks = [asyncio.ensure_future(pump(reader, back, False)), asyncio.ensure_future(pump(there, writer, True))]
         try:
             await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         finally:
@@ -734,7 +734,7 @@ class Gateway:
                     way.drawn()
                     wake.set()
                 elif re.fullmatch(r'e \d{1,15}', text):
-                    await web.send(f'{text} {processor.busy()} {WebSocket.sent}')
+                    await web.send(f'{text} {processor.busy()} {Gpus.sent}')
                 elif tab and text in ('H 0', 'H 1'):
                     tab.hidden = text == 'H 0'
                     wake.set()
