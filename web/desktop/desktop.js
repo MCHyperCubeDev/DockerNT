@@ -163,37 +163,47 @@ function kept([gpu, surface, picture, serial, width, height, ...parts]) {
 
 // All that is to be seen now, from the back to the front: behind the desktop, and behind the window that is dragged.
 let onDesktop = [], onLift = [];
+let shows = 0;  // canvases that there have been
 function arrange() {
-  const there = new Set(), count = {};
-  const all = [[onDesktop, behind], [shown ? onLift : [], shown?.behind]].flatMap(([numbers, place]) =>
-    Array.from({length: Math.floor(numbers.length / 16)}, (_, i) => [place === behind && ahead.holder(i) || place, ...numbers.slice(i * 16, i * 16 + 16)]));
-  for (const [place, gpu, surface, opaque, opacity, sx, sy, sw, sh, dx, dy, dw, dh, l, t, r, b] of all) {
-    const worker = gpus.get(gpu);
-    if (!worker || !(sw > 0 && sh > 0 && dw > 0 && dh > 0)) continue;
-    const part = `${gpu} ${surface}`, name = `${part} ${count[part] = (count[part] ?? 0) + 1}`;
+  const old = new Map(layers), all = [];
+  const take = (one, test) => {
+    if (one.layer) return;
+    const [name, layer] = [...old].find(([, l]) => l.gpu === one.gpu && test(l)) ?? [];
+    if (layer) old.delete(name), Object.assign(one, {name, layer});
+  };
+  for (const [numbers, box] of [[onDesktop, behind], [shown ? onLift : [], shown?.behind]]) for (let i = 0; i + 16 <= numbers.length; i += 16) {
+    const [gpu, surface, opaque, opacity, sx, sy, sw, sh, dx, dy, dw, dh, l, t, r, b] = numbers.slice(i, i + 16);
+    if (!gpus.has(gpu) || !(sw > 0 && sh > 0 && dw > 0 && dh > 0)) continue;
     const x = Math.floor(sx), y = Math.floor(sy), width = Math.ceil(sx + sw) - x, height = Math.ceil(sy + sh) - y;
-    let layer = layers.get(name);
-    const message = {show: name, surface, x, y, width, height, opaque: opaque === 1}, state = JSON.stringify(message);
-    if (!layer) {
-      layers.set(name, layer = {canvas: document.createElement('canvas'), gpu});
-      message.canvas = layer.canvas.transferControlToOffscreen();
-    }
-    if (layer.canvas.parentNode !== place) place.append(layer.canvas);
-    if (layer.state !== state) worker.postMessage(message, message.canvas ? [message.canvas] : []);
-    layer.state = state;
     // The canvas has a pixel for each of the surface's; from there to the page.
-    const kx = dw / sw, ky = dh / sh, left = dx + (x - sx) * kx, top = dy + (y - sy) * ky, style = layer.canvas.style;
-    style.zIndex = there.size;
+    const kx = dw / sw, ky = dh / sh;
+    all.push({place: box === behind && ahead.holder(i / 16) || box, gpu, surface, opaque, opacity, x, y, width, height, kx, ky,
+              left: dx + (x - sx) * kx, top: dy + (y - sy) * ky, clip: [l, t, r, b]});
+  }
+  // Programs often put another surface where one was. It gets the same canvas, which goes on showing the old one until the worker
+  // has the new one: it hears of that later than we do when it has much to draw.
+  const size = ([l, t, r, b]) => Math.max(0, r - l) * Math.max(0, b - t);
+  const shared = (p, q) => size([Math.max(p[0], q[0]), Math.max(p[1], q[1]), Math.min(p[2], q[2]), Math.min(p[3], q[3])]);
+  for (const one of all) take(one, l => l.surface === one.surface);
+  for (const one of all) take(one, l => l.width === one.width && l.height === one.height && l.left === one.left && l.top === one.top);
+  for (const one of all) take(one, l => shared(l.clip, one.clip) * 2 > Math.max(size(l.clip), size(one.clip)));
+  all.forEach(({name, layer, place, gpu, surface, opaque, opacity, x, y, width, height, kx, ky, left, top, clip}, order) => {
+    if (!layer) layers.set(name = `${gpu} ${++shows}`, layer = {canvas: document.createElement('canvas'), gpu});
+    const message = {show: name, surface, x, y, width, height, opaque: opaque === 1}, state = JSON.stringify(message);
+    if (!layer.state) message.canvas = layer.canvas.transferControlToOffscreen();
+    if (layer.canvas.parentNode !== place) place.append(layer.canvas);
+    if (layer.state !== state) gpus.get(gpu).postMessage(message, message.canvas ? [message.canvas] : []);
+    const style = layer.canvas.style, [l, t, r, b] = clip;
+    style.zIndex = order;
     style.opacity = opacity / 256;
     style.width = width * kx / scale + 'px';
     style.height = height * ky / scale + 'px';
     style.left = left / scale + 'px';
     style.top = top / scale + 'px';
     style.clipPath = `inset(${(t - top) / scale}px ${(left + width * kx - r) / scale}px ${(top + height * ky - b) / scale}px ${(l - left) / scale}px)`;
-    Object.assign(layer, {place, clip: [l, t, r, b], left, top, kx, ky});
-    there.add(name);
-  }
-  for (const [name, layer] of layers) if (!there.has(name)) drop(name, layer);
+    Object.assign(layer, {state, surface, width, height, place, clip, left, top, kx, ky});
+  });
+  for (const [name, layer] of old) drop(name, layer);
 }
 function drop(name, layer) {
   gpus.get(layer.gpu)?.postMessage({hide: name});

@@ -177,6 +177,18 @@ try {
   // The same where the session says nothing for half a second: the page does not wait for it, and knows what was behind.
   await page.keyboard.insertText('windows');
   await until('two windows', async () => await seen() === '150 180 250 260 8000');
+  // A program puts another surface where one was: the same canvas shows it, so that nothing is empty until the worker has it.
+  const said = await page.evaluate(() => {
+    const said = [], before = onDesktop, at = (surface, l, t, r, b) => [99, surface, 0, 256, 0, 0, r - l, b - t, l, t, r - l, b - t, l, t, r, b];
+    gpus.set(99, {postMessage: ({show, surface, hide, canvas}) => said.push(hide ? `hide ${hide}` : `${show}: ${surface}${canvas ? ' new' : ''}`)});
+    const steps = [[at(1, 10, 10, 50, 40), at(2, 0, 0, 100, 90)], [at(1, 10, 10, 50, 40), at(3, 0, 0, 100, 90)], [at(3, 0, 0, 100, 90), at(4, 0, 0, 100, 90)], []];
+    for (const step of steps) onDesktop = step.flat(), arrange(), said.push('|');
+    onDesktop = before, gpus.delete(99), arrange();
+    return said.join(', ').replace(/99 (\d+)/g, (_, n) => 'abcd'[n - 1]);
+  });
+  assert.equal(said, 'a: 1 new, b: 2 new, |, b: 3, |, c: 4 new, hide a, |, hide b, hide c, |');
+  console.log('ok      a canvas for each place, whatever surface is there');
+
   const guessed = () => page.evaluate(() => document.querySelectorAll('#ahead canvas').length);
   const before = await green_in(page);
   await page.mouse.move(200, 190);

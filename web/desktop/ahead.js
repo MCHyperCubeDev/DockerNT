@@ -138,7 +138,7 @@ const ahead = (() => {
     const [l, t] = window.rect;
     if (window.shadow) picture.style.boxShadow = `0 ${window.shadow / 4 / scale}px ${window.shadow / scale}px rgb(0 0 0 / .4)`;
     box.append(layers, put(picture, l, t));
-    guess = {window, there, layers, box, x: 0, y: 0, since: performance.now(), sure: false, let_go: 0, order: true};
+    guess = {window, there, gpu: !there && !!kept.whole, layers, box, x: 0, y: 0, since: performance.now(), sure: false, let_go: 0, order: true};
     // What is always in front stays there.
     let top = [];
     for (const w of windows) if (w.top && w.id !== window.id) top = [...without(top, w.rect), w.rect];
@@ -174,7 +174,8 @@ const ahead = (() => {
     if (!now) return;
     const moved = now.rect.some((n, i) => n !== window.rect[i]), wanted = [x, y, x, y].every((n, i) => Math.abs(now.rect[i] - window.rect[i] - n) < 3);
     const first = windows.find(w => !w.mixed && (!w.top || window.top)) === now;
-    if (guess.dragged ? moved && (wanted || !let_go) : first) end();
+    // A program that comes back has to draw first.
+    if (guess.dragged ? moved && (wanted || !let_go) : first && (now.layers || !guess.gpu)) end();
   }
 
   function pointer(event, x, y) {

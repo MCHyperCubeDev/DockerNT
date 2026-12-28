@@ -579,6 +579,7 @@ std::string plan() {
     out += " " + std::to_string(count) + buttons;
     for (Window* w = desktop()->first_child(); w; w = w->next()) {
         if (!w->visible() || !w->surf || w->destroying || view_of(w) || see_through(w) || (w->layered && !(w->layered & 8))) continue;
+        if (w->style() & WS_MINIMIZE) continue;  // a title bar behind the taskbar
         const Rect s = seen_rect(w), r = w->rect();
         if (intersect(s, Rect{0, 0, g_w, g_h}).empty()) continue;
         std::string pictures;
