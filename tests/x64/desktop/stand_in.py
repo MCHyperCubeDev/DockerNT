@@ -77,6 +77,32 @@ def film(c):
         c.sendall(b'd 0 100 160 120\n')
 
 
+def drag(c):
+    """A window of 100 x 80 is taken at (200, 200), where it is from (150, 180) on. The picture is without it as soon as it is
+    said to be apart; that is said late, so that whoever does not look at the frame's number shows neither for a moment."""
+    lift = os.memfd_create('lift')
+    os.ftruncate(lift, 100 * 80 * 4)
+    own = mmap.mmap(lift, 0)
+    own[:] = (0x00C00000).to_bytes(4, 'little') * (100 * 80)
+    own[:100 * 4] = (0xFF000000).to_bytes(4, 'little') * 100  # its first row is a hole
+    fcntl.lockf(memory, fcntl.LOCK_EX, 1)
+    fill(150, 180, 100, 80, 0x204060)
+    struct.pack_into('<I', frame, 24, 7)
+    fcntl.lockf(memory, fcntl.LOCK_UN, 1)
+    c.sendall(f'd 0 0 {W} {H}\n'.encode())
+    time.sleep(0.3)
+    c.sendmsg([b'L 7 100 80 400 0\n'], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array('i', [lift]))])
+    c.sendall(b'M 7 150 180 1 -50 -20 0 456 0 440 640 480\nD 0 0 100 80\nd 150 180 100 80\n')
+
+
+def drop(c, x, y):
+    fcntl.lockf(memory, fcntl.LOCK_EX, 1)
+    fill(x, y + 1, 100, 79, 0xC00000)
+    struct.pack_into('<I', frame, 24, 0)
+    fcntl.lockf(memory, fcntl.LOCK_UN, 1)
+    c.sendall(f'M 0\nd {x} {y} 100 80\n'.encode())
+
+
 fill(0, 0, W, H, 0x204060)
 while True:
     c, _ = listener.accept()
@@ -94,6 +120,15 @@ while True:
             if line == b'm 100 50 1':  # something is drawn where the mouse was pressed
                 fill(90, 40, 20, 20, 0xFF8000)
                 c.sendall(b'd 90 40 20 20\n')
+            if line == b'k 118 0':  # F7
+                fill(0, 0, W, H, 0x204060)
+                fill(150, 181, 100, 79, 0xC00000)
+                c.sendall(f'd 0 0 {W} {H}\n'.encode())
+            if line == b'm 200 200 1':
+                threading.Thread(target=drag, args=(c,), daemon=True).start()
+            if line == b'm 400 300 0':  # let go
+                time.sleep(0.3)
+                drop(c, 350, 280)
             if line == b'k 120 0':  # F9
                 flicker(c)
             if line == b'k 121 0':  # F10

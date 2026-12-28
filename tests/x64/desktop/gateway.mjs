@@ -82,6 +82,44 @@ try {
   assert.equal(torn, 0, 'a picture was shown that was not whole');
   console.log('ok      only whole pictures, while all of it changes all the time');
 
+  // A window that is dragged is where the pointer is at once, though the session never says where it goes; and at no moment
+  // is it missing or there twice.
+  await page.keyboard.press('F7');
+  const seen = async () => {  // what is red in the page as it is shown: left, top, right, bottom and how much of that is red
+    const shot = await page.screenshot({type: 'png'});
+    return await page.evaluate(async data => {
+      const image = new Image();
+      image.src = data;
+      await image.decode();
+      const c = new OffscreenCanvas(image.width, image.height), paint = c.getContext('2d');
+      paint.drawImage(image, 0, 0);
+      const d = paint.getImageData(0, 0, c.width, c.height).data;
+      let l = 1e9, t = 1e9, r = 0, b = 0, n = 0;
+      for (let i = 0; i < d.length; i += 4) if (d[i] > 180 && d[i + 1] < 9 && d[i + 2] < 9) {
+        const x = i / 4 % c.width, y = Math.floor(i / 4 / c.width);
+        l = Math.min(l, x), t = Math.min(t, y), r = Math.max(r, x + 1), b = Math.max(b, y + 1), ++n;
+      }
+      return [l, t, r, b, n].join(' ');
+    }, `data:image/png;base64,${shot.toString('base64')}`);
+  };
+  await until('a window', async () => await seen() === '150 181 250 260 7900');
+  await page.mouse.move(200, 200);
+  await page.mouse.down();
+  const apart = () => page.evaluate(() => document.querySelectorAll('#lift canvas').length);
+  while (!await apart()) assert.equal(await seen(), '150 181 250 260 7900');
+  assert.equal(await seen(), '150 181 250 260 7900');
+  for (const [x, y] of [[230, 210], [10, 100], [560, 12], [500, 400]]) {
+    await page.mouse.move(x, y);
+    const [l, t] = [Math.max(0, x - 50), Math.max(0, y - 20) + 1], bottom = Math.min(440, Math.max(0, y - 20) + 80);
+    assert.equal(await seen(), `${l} ${t} ${x + 50} ${bottom} ${(x + 50 - l) * (bottom - t)}`, 'where the pointer took it');
+  }
+  await page.mouse.move(400, 300);
+  await page.mouse.up();
+  await page.mouse.move(410, 310);
+  while (await apart()) assert.equal(await seen(), '350 281 450 360 7900');
+  assert.equal(await seen(), '350 281 450 360 7900');
+  console.log('ok      a window that is dragged follows the pointer without the session, behind what is in front of it');
+
   const cookie = (await context.cookies())[0];
   assert.ok(cookie.httpOnly && cookie.sameSite === 'Strict');
   const headers = {cookie: `webnt=${cookie.value}`, 'sec-websocket-key': 'x', upgrade: 'websocket', connection: 'Upgrade', origin: 'http://elsewhere.example'};

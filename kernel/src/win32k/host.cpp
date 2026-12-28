@@ -70,6 +70,7 @@ namespace {
 struct FrameHeader {
     u32 magic, width, height, stride;
     std::atomic<u64> frames;
+    u32 lifted;  // the number of the Lift that is not in this picture, 0 for none
 };
 
 u8* g_frame = nullptr;  // the screen's
@@ -78,13 +79,15 @@ std::mutex g_held_mu;
 std::string g_held_clip;  // from outside, before there is a desktop to put it on
 std::vector<std::string> g_args;
 
-// What is being composed: the screen, or a view of one window.
+// What is being composed: the screen, a view of one window, or a window that is dragged, by itself.
 struct Target {
     u32* pixels = nullptr;
     i32 w = 0, h = 0;
     u64 view = 0;
+    i32 x = 0, y = 0;  // where on the screen its corner is
 } g_to;
-u32* frame_pixels() { return g_to.pixels; }
+// Pixel x of the screen in this row is row(y)[x].
+u32* row(i32 y) { return g_to.pixels + (ptrdiff_t{y} - g_to.y) * g_to.w - g_to.x; }
 
 // While this exists the screen's frame is being drawn. A display that locks the frame's first byte too, shared, to copy the
 // picture never has half of one. One that does not let go of it is not waited for: the desktop goes on.
@@ -124,6 +127,7 @@ std::string numbers(char what, std::initializer_list<i32> v) {
 //   o <hwnd>                        asks for a window's icon
 //   x <hwnd>                        asks a window to close
 //   S                               asks for what programs play
+//   L                               can show a window that is dragged by itself
 // It is told, by lines too:
 //   f <width> <height> <bytes a row> <offset>   the picture, with its shared memory
 //   d <x> <y> <width> <height>                  a part of it changed (Drawing has how to copy it whole)
@@ -140,6 +144,11 @@ std::string numbers(char what, std::initializer_list<i32> v) {
 //   h 1                         the shell is there, with its taskbar
 //   k <gpu> <surface> <picture> <serial> <w> <h>, and l t r b of each part that is new: a picture the browser's GPU has drawn;  w 0: gone
 //   b <1 if a d follows that belongs to it>, and add_layers' numbers: where these are to be seen, all of them
+//   L <number> <w> <h> <bytes a row> <offset>   for a display that sent L: a window is being dragged, and this is its own
+//                               picture, with its shared memory (Lift). The desktop's is without it from the next d on: the
+//                               frame's header says which are. D <x> <y> <w> <h>: a part of it is new.  B: as b, in it
+//   M <number> <x> <y> <1 if it follows the pointer> <x> <y> <top> <bottom>, and l t r b of each window in front: where its
+//                               picture is; where it is from the pointer, and how far up and down it goes.  M 0: it is back
 //   n <windows>, p <text>, a 1 (a program records), y <0|1> (the screen has to stay on), s <verb> <path>, x <1 to start again>
 
 struct Client {
@@ -149,6 +158,7 @@ struct Client {
     i32 w = 0, h = 0;  // what it asks for
     bool hidden = false;
     bool listens = false;    // asked for the sound
+    bool lifts = false;      // asked for windows that are dragged
     std::string pending;     // an icon asked for
     // Only the composing thread uses these.
     int memory = -1;
@@ -213,9 +223,8 @@ u32 mix(u32 s, u32 d, u32 a) {
 void copy_window(Window* w, const Rect& r0) {
     const Rect wr = w->rect();
     Rect r = intersect(r0, Rect{wr.left, wr.top, wr.left + w->surf_w, wr.top + w->surf_h});
-    u32* out = frame_pixels();
     for (i32 y = r.top; y < r.bottom; ++y)
-        copy_pixels(out + size_t(y) * g_to.w + r.left, w->surf + size_t(y - wr.top) * w->surf_w + (r.left - wr.left), r.width());
+        copy_pixels(row(y) + r.left, w->surf + size_t(y - wr.top) * w->surf_w + (r.left - wr.left), r.width());
 }
 
 // Where a window's frame extends into its client area it is behind what the program drew, whose
@@ -225,12 +234,14 @@ void show_glass(Window* w, const Rect& r0) {
     for (const Rect& s : glass_region(w)) {
         Rect r = intersect(intersect(r0, s), Rect{wr.left, wr.top, wr.left + w->surf_w, wr.top + w->surf_h});
         if (r.empty()) continue;
-        Painter p(frame_pixels(), g_to.w, g_to.h, r);
+        Painter p(g_to.pixels, g_to.w, g_to.h, offset(r, -g_to.x, -g_to.y));
+        p.d.top_x = g_to.x;
+        p.d.top_y = g_to.y;
         draw_glass(p, w);
         r = intersect(r, w->client());
         for (i32 y = r.top; y < r.bottom; ++y) {
             const u32* from = w->surf + size_t(y - wr.top) * w->surf_w - wr.left;
-            u32* to = frame_pixels() + size_t(y) * g_to.w;
+            u32* to = row(y);
             for (i32 x = r.left; x < r.right; ++x) {
                 u32 f = from[x], back = mix(0, to[x], f >> 24), out = 0;
                 for (int sh : {16, 8, 0}) out |= std::min<u32>(255, (f >> sh & 0xFF) + (back >> sh & 0xFF)) << sh;
@@ -248,13 +259,12 @@ void blend_window(Window* w, const Rect& r0) {
     const Rect wr = w->rect();
     Rect r = intersect(r0, Rect{wr.left, wr.top, wr.left + w->surf_w, wr.top + w->surf_h});
     if (r.empty()) return;
-    u32* out = frame_pixels();
     const bool colorkey = (w->layered & 1) != 0;
     const bool premul = (w->layered & 4) || see_through(w);
     const u32 alpha = w->alpha;
     for (i32 y = r.top; y < r.bottom; ++y) {
         const u32* from = w->surf + size_t(y - wr.top) * w->surf_w - wr.left;
-        u32* to = out + size_t(y) * g_to.w;
+        u32* to = row(y);
         i32 x = r.left;
         if (!colorkey && !premul && alpha == 255) {
             copy_pixels(to + x, from + x, r.right - x);
@@ -306,7 +316,7 @@ void lay_over(Window* w, const Rect& r0) {
     if (w->over)
         for (i32 y = r.top; y < std::min(r.bottom, at.top + w->over_h); ++y) {
             const u32* from = w->over + size_t(y - at.top) * w->over_w + (r.left - at.left);
-            u32* to = frame_pixels() + size_t(y) * g_to.w + r.left;
+            u32* to = row(y) + r.left;
             for (i32 x = 0, n = std::min(r.right, at.left + w->over_w) - r.left; x < n; ++x) {
                 const u32 s = from[x];
                 to[x] = s == kHole ? kSeeThrough : over_one(s, to[x]) - (s & 0xFF000000);
@@ -333,11 +343,126 @@ void draw_shadow(Window* w, const Rects& where) {
         for (i32 x = r.left; x < r.right; ++x) across.push_back(edge(x - s.left) * edge(s.right - 1 - x) / 256);
         for (i32 y = r.top; y < r.bottom; ++y) {
             const u32 down = edge(y - s.top) * edge(s.bottom - 1 - y) / 256 * deep;
-            u32* to = frame_pixels() + size_t(y) * g_to.w;
+            u32* to = row(y);
             for (i32 x = r.left; x < r.right; ++x)
                 if (const u32 a = across[static_cast<size_t>(x - r.left)] * down >> 16) to[x] = mix(0, to[x], a);
         }
     }
+}
+
+// A window that is dragged, when the display can hold it apart (L): the desktop's picture is without it then, and it has one
+// of its own, with its shadow. While it moves only its place is told, and the display knows better than we do where the pointer is.
+struct Lift {
+    u32 number = 0;     // of this one; 0 when there is none
+    u64 hwnd = 0;
+    int memory = -1;
+    u32* pixels = nullptr;
+    i32 w = 0, h = 0;
+    i32 dx = 0, dy = 0;  // its picture's corner from the window's
+    std::vector<u32> fresh;
+    std::string place, holes;  // as the display knows them
+
+    void end() {
+        if (pixels) munmap(pixels, size_t(w) * h * 4);
+        if (memory >= 0) ::close(memory);
+        *this = Lift{};
+    }
+} g_lift;
+u32 g_lifts = 0;  // how many there have been
+
+// With its shadow, where it is now.
+Rect lift_rect(Window* w) {
+    const Rect s = seen_rect(w);
+    const i32 n = casts_shadow(w) ? dp(kShadow) : 0;
+    return Rect{s.left - n, s.top - n, s.right + n, s.bottom + n};
+}
+
+// The window that is being dragged, if it can be shown so. One that is mixed with what is behind it cannot.
+Window* to_lift() {
+    Window* w = ready() && display().moving ? window(display().moving) : nullptr;
+    if (!w || !w->top_level() || !w->visible() || !w->surf || w->destroying || w->layered || see_through(w) || view_of(w)) return nullptr;
+    return w->surf_w == w->rect().width() && w->surf_h == w->rect().height() ? w : nullptr;
+}
+
+bool begin_lift(Window* w) {
+    const Rect r = lift_rect(w);
+    g_lift.end();
+    const size_t size = size_t(r.width()) * r.height() * 4;
+    const int fd = static_cast<int>(syscall(SYS_memfd_create, "pocketnt-lift", 1 /*MFD_CLOEXEC*/));
+    if (fd < 0) return false;
+    g_lift.memory = fd;
+    void* p = ftruncate(fd, static_cast<off_t>(size)) == 0 ? mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
+    if (p == MAP_FAILED) {
+        g_lift.end();
+        return false;
+    }
+    g_lift.pixels = static_cast<u32*>(p);
+    g_lift.w = r.width();
+    g_lift.h = r.height();
+    g_lift.dx = r.left - w->rect().left;
+    g_lift.dy = r.top - w->rect().top;
+    g_lift.hwnd = w->hwnd;
+    g_lift.number = ++g_lifts ? g_lifts : ++g_lifts;
+    return true;
+}
+
+// Which part of a picture is not as it was; both have rows of w pixels.
+Rect changed(const u32* a, const u32* b, i32 w, i32 h) {
+    Rect r;
+    for (i32 y = 0; y < h; ++y, a += w, b += w) {
+        if (std::memcmp(a, b, size_t(w) * 4) == 0) continue;
+        i32 from = 0, to = w;
+        while (a[from] == b[from]) ++from;
+        while (a[to - 1] == b[to - 1]) --to;
+        r = unite(r, Rect{from, y, to, y + 1});
+    }
+    return r;
+}
+
+// Its picture; says what is new in it.
+Rect compose_lift(Window* w) {
+    const Rect all = offset(Rect{0, 0, g_lift.w, g_lift.h}, w->rect().left + g_lift.dx, w->rect().top + g_lift.dy);
+    g_lift.fresh.assign(size_t(g_lift.w) * g_lift.h, kSeeThrough);
+    const Target before = g_to;
+    g_to = {g_lift.fresh.data(), g_lift.w, g_lift.h, 0, all.left, all.top};
+    const Rect seen = seen_rect(w);
+    if (casts_shadow(w)) {
+        Rects around{all};
+        subtract(around, seen);
+        draw_shadow(w, around);
+    }
+    Rects mine{seen};
+    if (w->has_shape) mine = intersect_all(mine, shifted(Rects(w->shape.begin(), w->shape.end()), w->rect().left, w->rect().top));
+    for (const Rect& r : mine) {
+        copy_window(w, r);
+        if (w->glass) show_glass(w, r);
+        if (w->overlays) lay_over(w, r);
+    }
+    g_to = before;
+    const Rect r = changed(g_lift.pixels, g_lift.fresh.data(), g_lift.w, g_lift.h);
+    for (i32 y = r.top; y < r.bottom; ++y)
+        std::copy_n(&g_lift.fresh[size_t(y) * g_lift.w + r.left], r.width(), g_lift.pixels + size_t(y) * g_lift.w + r.left);
+    return r;
+}
+
+// Where it is, whether it follows the pointer and how, and what is in front of it.
+std::string lift_place(Window* w) {
+    const Display& d = display();
+    const Rect at = w->rect();
+    std::string s = "M " + std::to_string(g_lift.number);
+    for (i32 n : {at.left + g_lift.dx, at.top + g_lift.dy, i32{d.follows}, d.grab_x + g_lift.dx, d.grab_y + g_lift.dy, g_lift.dy, g_h - dp(24) + g_lift.dy})
+        s += " " + std::to_string(n);
+    Rects front;  // none overlaps another
+    for (Window* o = w->prev(); o; o = o->prev()) {
+        if (!o->visible() || !o->surf || o->destroying || o->layered || see_through(o) || view_of(o)) continue;
+        Rects more{intersect(seen_rect(o), Rect{0, 0, g_w, g_h})};
+        if (more[0].empty()) continue;
+        for (const Rect& f : front) subtract(more, f);
+        front.insert(front.end(), more.begin(), more.end());
+    }
+    for (const Rect& r : front)
+        for (i32 n : {r.left, r.top, r.right, r.bottom}) s += " " + std::to_string(n);
+    return s;
 }
 
 void compose(const Rect& dirty) {
@@ -348,6 +473,7 @@ void compose(const Rect& dirty) {
         for (Window* w = desktop()->first_child(); w && !left.empty(); w = w->next()) {
             if (!w->visible() || !w->surf || w->destroying || view_of(w) != g_to.view) continue;
             if (w->layered && !(w->layered & 8)) continue;  // not told how to look yet
+            if (w->hwnd == g_lift.hwnd && !g_to.view) continue;
             const Rect seen = seen_rect(w);
             Rects mine = intersect_with(left, seen);
             // Its shadow falls on what is left without it.
@@ -380,7 +506,7 @@ void compose(const Rect& dirty) {
     const u32* bg = g_to.view ? nullptr : reinterpret_cast<const u32*>(display().background);
     for (const Rect& r : left)
         for (i32 y = r.top; y < r.bottom; ++y) {
-            u32* to = frame_pixels() + size_t(y) * g_to.w;
+            u32* to = row(y);
             if (bg) copy_pixels(to + r.left, bg + size_t(y) * g_to.w + r.left, r.width());
             else std::fill(to + r.left, to + r.right, 0x00202020);
         }
@@ -394,15 +520,16 @@ void compose(const Rect& dirty) {
             if (later[i].w->overlays) lay_over(later[i].w, r);
         }
     }
-    if (ready()) draw_caret(frame_pixels(), g_to.w, g_to.h, dirty);
+    if (ready()) draw_caret(g_to.pixels, g_to.w, g_to.h, dirty);
 }
 
 // Where the browser shows what its GPU has drawn, from the back to the front: 16 numbers for each (web/desktop/desktop.js).
-void add_layers(Window* w, std::string& out) {
+// They are told from the corner of `shown`, a part of the screen; what is outside it is left out.
+void add_layers(Window* w, const Rect& shown, std::string& out) {
     if (!w->visible()) return;
-    const Rect at = w->client();
+    const Rect at = offset(w->client(), -shown.left, -shown.top);
     for (const Layer& l : w->layers) {
-        const Rect clip = intersect(intersect(offset(l.clip, at.left, at.top), at), Rect{0, 0, g_w, g_h});
+        const Rect clip = intersect(intersect(offset(l.clip, at.left, at.top), at), Rect{0, 0, shown.width(), shown.height()});
         if (clip.empty()) continue;
         char s[320];
         std::snprintf(s, sizeof s, " %u %u %d %u %g %g %g %g %g %g %g %g %d %d %d %d", l.gpu, l.surface, l.opaque, l.opacity,
@@ -413,15 +540,15 @@ void add_layers(Window* w, std::string& out) {
     }
     std::vector<Window*> kids;
     for (Window* k = w->first_child(); k; k = k->next()) kids.push_back(k);
-    for (size_t i = kids.size(); i-- > 0;) add_layers(kids[i], out);
+    for (size_t i = kids.size(); i-- > 0;) add_layers(kids[i], shown, out);
 }
 std::string layers_shown() {
     std::string out;
     if (!ready()) return out;
     std::vector<Window*> all;
     for (Window* w = desktop()->first_child(); w; w = w->next())
-        if (w->overlays && w->surf && !w->destroying && !view_of(w)) all.push_back(w);
-    for (size_t i = all.size(); i-- > 0;) add_layers(all[i], out);
+        if (w->overlays && w->surf && !w->destroying && !view_of(w) && w->hwnd != g_lift.hwnd) all.push_back(w);
+    for (size_t i = all.size(); i-- > 0;) add_layers(all[i], Rect{0, 0, g_w, g_h}, out);
     return out;
 }
 
@@ -463,6 +590,8 @@ std::string escape(const std::u16string& s) {
     }
     return out;
 }
+
+bool send_memory(Client& c, const std::string& line, int memory);
 
 bool g_records = false;  // a program has recorded
 
@@ -573,7 +702,6 @@ void look_at(Client& c, std::vector<std::string>& out) {
     out.push_back(std::move(line));
 }
 
-bool send_memory(Client& c, const std::string& line, int memory);
 bool send_frame(Client& c, int memory, i32 w, i32 h);
 
 // Gives the screen and the views the sizes they are to have.
@@ -742,6 +870,7 @@ i64 now_us() {
     u64 front = 0;
     Rect unseen;
     std::string layers;  // that the desktop's display knows
+    bool no_lift = false;  // the window that is dragged stays in the desktop's picture
     int awake = -1;  // what the desktop's display was told of the screen
     SoundProcess sounds;
     ShmEvent* ev;
@@ -758,6 +887,8 @@ i64 now_us() {
         std::map<Client*, std::vector<std::string>> own;
         bool seen_by_nobody = false, moved = false;
         DrawnCaret* drawn = nullptr;  // on the desktop
+        std::vector<std::string> lifting;
+        int lifted = -1;              // the memory of a lift that has begun
         {
             UserGuard g;
             arrange(all);
@@ -776,7 +907,10 @@ i64 now_us() {
                 }
                 look_at(*c, own[c.get()]);
                 if (!c->view) {
-                    if (c.get() != desk) outside = Outside{}, awake = -1, layers.clear();
+                    if (c.get() != desk) {
+                        outside = Outside{}, awake = -1, layers.clear();
+                        g_lift.end();
+                    }
                     desk = c.get();
                     drawn = &c->drawn;
                     seen_by_nobody = c->hidden;
@@ -791,6 +925,28 @@ i64 now_us() {
                         front = v;
                     }
                 }
+            }
+            {
+                // Before anything is composed: which window is by itself. A program that looks at the screen has to find it there.
+                Window* w = desk && desk->lifts && !seen_by_nobody && !all.empty() ? to_lift() : nullptr;
+                if (!display().moving) no_lift = false;
+                if (display().reading) no_lift = true;
+                if (no_lift) w = nullptr;
+                const Rect r = w ? lift_rect(w) : Rect{};
+                const bool same = w && w->hwnd == g_lift.hwnd && r.width() == g_lift.w && r.height() == g_lift.h;
+                if (g_lift.number && !same) {
+                    if (Window* old = window(g_lift.hwnd)) dirty = unite(dirty, lift_rect(old));
+                    g_lift.end();
+                    lifting.push_back("M 0");
+                }
+                if (w && !same && begin_lift(w)) {
+                    dirty = unite(dirty, r);
+                    lifted = g_lift.memory;
+                    lifting.assign({numbers('L', {static_cast<i32>(g_lift.number), g_lift.w, g_lift.h, g_lift.w * 4, 0})});
+                }
+                display().lifted = g_lift.hwnd;
+                dirty = intersect(dirty, Rect{0, 0, g_w, g_h});
+                if (!lifting.empty() && dirty.empty()) dirty = Rect{0, 0, 1, 1};  // the display waits for a picture to change over
             }
             if (seen_by_nobody && !display().reading) {
                 unseen = unite(unseen, dirty);
@@ -812,20 +968,43 @@ i64 now_us() {
             display().kept_count = 0;
             if (std::string now = layers_shown(); now != layers) layers = now, moved = true;
             g_to = {reinterpret_cast<u32*>(g_frame + kFrameHeader), g_w, g_h, 0};
+            if (Window* w = g_lift.number ? window(g_lift.hwnd) : nullptr) {
+                std::string holes;
+                add_layers(w, lift_rect(w), holes);
+                if (holes != g_lift.holes) lifting.push_back((lifted >= 0 ? "B 1" : "B 0") + (g_lift.holes = holes));
+                if (std::string place = lift_place(w); place != g_lift.place) lifting.push_back(g_lift.place = place);
+            }
             if (!dirty.empty()) {
                 Drawing now;
                 h->width = static_cast<u32>(g_w);
                 h->height = static_cast<u32>(g_h);
                 h->stride = static_cast<u32>(g_w * 4);
+                h->lifted = g_lift.number;
+                std::vector<u32> before;
+                if (Window* w = g_lift.number ? window(g_lift.hwnd) : nullptr) {
+                    if (const Rect d = compose_lift(w); !d.empty()) lifting.push_back(numbers('D', {d.left, d.top, d.width(), d.height()}));
+                    // What the window itself has drawn is no news in the desktop's picture.
+                    if (lifted < 0)
+                        for (i32 y = dirty.top; y < dirty.bottom; ++y) before.insert(before.end(), row(y) + dirty.left, row(y) + dirty.right);
+                }
                 if (drawn) drawn->before(g_to.pixels, g_w, g_h, 0, dirty);
                 compose(dirty);
                 if (drawn && drawn->after(g_to.pixels, g_w)) ev->notify_all();  // to be told of
+                if (!before.empty()) {
+                    std::vector<u32> now_there;
+                    for (i32 y = dirty.top; y < dirty.bottom; ++y) now_there.insert(now_there.end(), row(y) + dirty.left, row(y) + dirty.right);
+                    dirty = offset(changed(before.data(), now_there.data(), dirty.width(), dirty.height()), dirty.left, dirty.top);
+                }
             }
         }
         for (auto& c : all)
             for (auto& l : own[c.get()]) say(*c, l);
         // The pictures first, then where they are to be seen, then the holes for them.
         std::erase_if(lines, [](auto& l) { return l[0] == 'k' && (say(l), true); });
+        for (auto& l : lifting) {
+            if (l[0] != 'L') say(l);
+            else if (!send_memory(*desk, l, lifted)) ::shutdown(desk->fd, SHUT_RDWR);
+        }
         if (moved) say((dirty.empty() ? "b 0" : "b 1") + layers);
         for (auto& c : all) {
             bool asked = false;
@@ -995,6 +1174,11 @@ void take_line(const std::string& line, Client* from = nullptr) {
         std::lock_guard lk(g_clients_mu);
         from->pending = line.substr(1);
         display().ev.notify_all();
+        return;
+    }
+    if (from && line[0] == 'L') {
+        std::lock_guard lk(g_clients_mu);
+        from->lifts = true;
         return;
     }
     if (from && line[0] == 'S') {

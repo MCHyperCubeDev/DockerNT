@@ -319,6 +319,13 @@ For the kernel such a frame has no pixels: the window, or the part of the overla
 desktop's picture, whose fourth byte says how much is seen of what is behind. The host tells the page which picture went to which
 surface (`k` lines) and where the surfaces are (`b` lines); the page has canvases there, behind the desktop's (`desktop.js`).
 
+A window that is dragged is not sent again and again. The host takes it out of the desktop's picture and gives it one of its own,
+with its shadow (`Lift` in `win32k/host.cpp`; `L`, `D`, `B` and `M` lines), and from then on tells only where it is. The page keeps
+that picture on top of the desktop's and puts it where the pointer is before the server knows, however long the connection is. When
+it is let go it is part of the desktop's picture again. Both changes come with a picture: the frame's header says which window is not
+in it, so that nothing is missing or there twice for a moment. A window that is mixed with what is behind it stays in the desktop's
+picture, as does everything for a display that has not said that it can do this (`L`).
+
 Known limits:
 
 - With WebGPU there are no geometry shaders, tessellation, stream output, wireframe or LOD bias, and 4 samples at most. What a

@@ -25,6 +25,8 @@ try {
   await ears(context);
   const page = await context.newPage();
   page.on('console', m => console.log(`[page] ${m.text()}`));
+  let bytes = 0;  // of the desktop's pictures
+  page.on('websocket', s => s.url().endsWith('/session') && s.on('framereceived', ({payload}) => { bytes += payload.length; }));
   await page.goto(url);
   await page.fill('input[type=password]', process.env.WEBNT_PASSWORD);
   await page.keyboard.press('Enter');
@@ -87,9 +89,16 @@ try {
   await page.keyboard.type('notepad', {delay: 100});
   await page.waitForTimeout(1500);
   await page.keyboard.press('Enter');
+  // As it is seen: while it is dragged the window has a canvas of its own, over the desktop's.
   const edges = () => page.evaluate(() => {
-    const c = document.getElementById('screen'), scale = c.width / c.getBoundingClientRect().width;
-    const d = new Uint32Array(c.getContext('2d').getImageData(0, 0, c.width, c.height).data.buffer), found = [];
+    const screen = document.getElementById('screen'), scale = screen.width / screen.getBoundingClientRect().width;
+    const c = new OffscreenCanvas(screen.width, screen.height), paint = c.getContext('2d');
+    paint.drawImage(screen, 0, 0);
+    for (const own of document.querySelectorAll('#lift > div > canvas')) {
+      const at = own.getBoundingClientRect();
+      paint.drawImage(own, Math.round(at.left * scale), Math.round(at.top * scale));
+    }
+    const d = new Uint32Array(paint.getImageData(0, 0, c.width, c.height).data.buffer), found = [];
     for (let y = 0; y < c.height; y += 8) {
       for (let x = 0, white = 0; x < c.width; ++x) {
         white = d[y * c.width + x] === 0xffffffff ? white + 1 : 0;
@@ -115,7 +124,8 @@ try {
   let y = window[0][1] + 10;  // its caption, which is white too
   await page.mouse.move(x, y);
   await page.mouse.down();
-  let worst = 0, places = new Set(), looks = 0;
+  let worst = 0, places = new Set(), looks = 0, begun = bytes, apart = 0, late = 0;
+  const grabbed = window[Math.floor(window.length / 2)][0] - x;
   for (let i = 0; i < 150; ++i) {
     x += i % 60 < 30 ? 12 : -12;
     y += i % 40 < 20 ? 6 : -6;
@@ -123,6 +133,15 @@ try {
     if (i % 3) continue;
     const now = await edges();
     ++looks;
+    if (await page.evaluate(() => document.querySelectorAll('#lift canvas').length)) {
+      if (!apart++) {
+        await page.waitForTimeout(1000);
+        console.log(`the window is apart after ${bytes - begun} bytes`);
+        begun = bytes;
+      } else if (Math.abs(now[Math.floor(now.length / 2)]?.[0] - x - grabbed) > 1) {
+        ++late;
+      }
+    }
     places.add(now[Math.floor(now.length / 2)]?.[0]);
     if (astray(now) > worst) {
       worst = astray(now);
@@ -130,7 +149,15 @@ try {
     }
   }
   await picture(page, 'dragged');
+  const moving = bytes - begun;
   await page.mouse.up();
+  console.log(`apart in ${apart} of ${looks} looks, not at the pointer in ${late}; ${moving} bytes for all the way`);
+  if (apart < looks / 2) throw new Error('the browser did not get the window by itself');
+  if (late) throw new Error('the window was not where the pointer took it');
+  if (moving > 200000) throw new Error('a window that is dragged is sent again and again');
+  await page.waitForFunction(() => !document.querySelector('#lift canvas'), null, {timeout: 5000});
+  const dropped = await edges();
+  if (Math.abs(dropped[Math.floor(dropped.length / 2)][0] - x - grabbed) > 1) throw new Error('the window is not where it was let go');
   console.log(`dragged: ${places.size} places in ${looks} looks, at most ${worst} rows astray, ${usual} at rest`);
   if (places.size < 5) throw new Error('the window has not moved');
   if (worst > usual + 2) throw new Error('a window that was dragged was shown in pieces');

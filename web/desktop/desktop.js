@@ -16,10 +16,11 @@ async function inflate(bytes) {
   return new Uint8ClampedArray(await new Response(stream).arrayBuffer());
 }
 
+let next = [];      // what is to change together with the next picture of the desktop
 let screen = null;  // the size it is to have when the first picture of that size is there: until then the old one stays
 
 async function draw(data) {
-  const [x, y, width, height, rows, strips] = new Uint16Array(data, 0, 6);
+  const [x, y, width, height, rows, kind] = new Uint16Array(data, 0, 6), strips = kind & 0x7fff;
   let at = 12 + strips * 4;
   const parts = await Promise.all([...new Uint32Array(data, 12, strips)].map(async length => {
     const pixels = await inflate(new Uint8Array(data, (at += length) - length, length));
@@ -35,6 +36,11 @@ async function draw(data) {
     return new ImageData(pixels, width);
   }));
   // All at once from here on, so that the browser never shows a part of it.
+  if (kind !== strips) {  // of the window that is dragged
+    parts.forEach((part, i) => lift?.paint.putImageData(part, x, y + i * rows));
+    send('a');
+    return;
+  }
   if (screen) {
     canvas.width = screen[0];
     canvas.height = screen[1];
@@ -44,6 +50,11 @@ async function draw(data) {
     screen = null;
   }
   parts.forEach((part, i) => paint.putImageData(part, x, y + i * rows));
+  if (next.length) {
+    for (const change of next) change();
+    next = [];
+    arrange();
+  }
   document.documentElement.dataset.pictures = Number(document.documentElement.dataset.pictures || 0) + 1;
   send('a');
 }
@@ -59,11 +70,13 @@ function kept([gpu, surface, picture, serial, width, height, ...parts]) {
   gpus.get(gpu)?.postMessage(width ? {kept: true, surface, picture, serial, width, height, parts: parts.flatMap((_, i) => i % 4 ? [] : [parts.slice(i, i + 4)])} : {gone: surface});
 }
 
-// All that is to be seen now, from the back to the front.
-function arrange(numbers) {
+// All that is to be seen now, from the back to the front: behind the desktop, and behind the window that is dragged.
+let onDesktop = [], onLift = [];
+function arrange() {
   const there = new Set(), count = {};
-  for (let i = 0; i + 16 <= numbers.length; i += 16) {
-    const [gpu, surface, opaque, opacity, sx, sy, sw, sh, dx, dy, dw, dh, l, t, r, b] = numbers.slice(i, i + 16);
+  const all = [[onDesktop, behind], [shown ? onLift : [], shown?.behind]].flatMap(([numbers, place]) =>
+    Array.from({length: Math.floor(numbers.length / 16)}, (_, i) => [place, ...numbers.slice(i * 16, i * 16 + 16)]));
+  for (const [place, gpu, surface, opaque, opacity, sx, sy, sw, sh, dx, dy, dw, dh, l, t, r, b] of all) {
     const worker = gpus.get(gpu);
     if (!worker || !(sw > 0 && sh > 0 && dw > 0 && dh > 0)) continue;
     const part = `${gpu} ${surface}`, name = `${part} ${count[part] = (count[part] ?? 0) + 1}`;
@@ -73,8 +86,8 @@ function arrange(numbers) {
     if (!layer) {
       layers.set(name, layer = {canvas: document.createElement('canvas'), gpu});
       message.canvas = layer.canvas.transferControlToOffscreen();
-      behind.append(layer.canvas);
     }
+    if (layer.canvas.parentNode !== place) place.append(layer.canvas);
     if (layer.state !== state) worker.postMessage(message, message.canvas ? [message.canvas] : []);
     layer.state = state;
     // The canvas has a pixel for each of the surface's; from there to the page.
@@ -94,6 +107,52 @@ function drop(name, layer) {
   gpus.get(layer.gpu)?.postMessage({hide: name});
   layer.canvas.remove();
   layers.delete(name);
+}
+
+// ---- a window that is dragged ----
+// The desktop's picture is without it. Its own stays here and goes where the pointer is, without asking the server, which is as
+// far behind as the connection is long.
+
+const over = document.getElementById('lift');
+let lift = null;    // the newest one, whose picture comes
+let shown = null;   // the one that is seen
+let held = null;    // where the pointer has it, or had it last
+
+function announced([number, width, height]) {
+  const canvas = document.createElement('canvas'), box = document.createElement('div'), under = document.createElement('div');
+  canvas.width = width;
+  canvas.height = height;
+  canvas.style.width = width / scale + 'px';
+  canvas.style.height = height / scale + 'px';
+  box.append(under, canvas);
+  lift = {number, box, behind: under, paint: canvas.getContext('2d')};
+}
+
+function lifted([number, ...place]) {
+  if (number !== (shown?.number ?? 0)) {
+    shown?.box.remove();
+    if (lift === shown) lift = null;
+    shown = number && lift?.number === number ? lift : null;
+    if (shown) over.append(shown.box);
+  }
+  if (!shown) return;
+  shown.place = place;
+  const front = place.slice(7);
+  let path = '';
+  for (let i = 0; i + 4 <= front.length; i += 4) {
+    const [l, t, r, b] = front.slice(i, i + 4).map(n => n / scale);
+    path += `M${l} ${t}H${r}V${b}H${l}Z`;
+  }
+  // All of the screen without what is in front of the window: those parts, none of which overlap, turn the other way round.
+  over.style.clipPath = path ? `path("M-9999 -9999V99999H99999V-9999Z${path}")` : '';
+  follow();
+}
+
+function follow() {
+  if (!shown) return;
+  const [x, y, follows, fromX, fromY, top, bottom] = shown.place;
+  const [left, high] = follows && held ? [held[0] + fromX, Math.min(bottom, Math.max(top, held[1] + fromY))] : [x, y];
+  shown.box.style.transform = `translate(${left / scale}px, ${high / scale}px)`;
 }
 
 function program(number) {
@@ -125,7 +184,23 @@ function told(line) {
     kept(rest.split(' ').map(Number));
     break;
   case 'b':
-    arrange(rest.split(' ').slice(1).map(Number));
+  case 'B':
+  case 'M': {
+    const [later, ...numbers] = rest.split(' ').map(Number);
+    const change = line[0] === 'M' ? () => lifted(numbers) : () => {
+      if (line[0] === 'b') onDesktop = numbers;
+      else onLift = numbers;
+    };
+    if (later) {
+      next.push(change);
+    } else {
+      change();
+      if (line[0] !== 'M') arrange();
+    }
+    break;
+  }
+  case 'L':
+    announced(rest.split(' ').map(Number));
     break;
   case 'q':
     canvas.style.cursor = kPointers[rest] ?? 'default';
@@ -190,7 +265,11 @@ addEventListener('resize', () => {
 // The browser's bits are left, right, middle, as the session's are.
 let at = '';
 function pointer(event) {
-  const line = `m ${Math.round(event.offsetX * scale)} ${Math.round(event.offsetY * scale)} ${event.buttons & 7}`;
+  const x = Math.round(event.offsetX * scale), y = Math.round(event.offsetY * scale), line = `m ${x} ${y} ${event.buttons & 7}`;
+  if (event.buttons & 1 || event.type === 'pointerup') {
+    held = [x, y];
+    follow();
+  }
   if (line !== at) send(at = line);
 }
 for (const type of ['pointermove', 'pointerdown', 'pointerup']) canvas.addEventListener(type, event => {

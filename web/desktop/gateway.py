@@ -15,6 +15,10 @@ then sound: 48000 frames a second, left and right as 16-bit little-endian number
 sound and "s 0" when not, "a" for each picture it has
 drawn, "z <width> <height>" for the size it wants, "g" when it can draw with WebGPU, and input lines (kernel/src/win32k/input.cpp).
 
+A window that is dragged is held apart by the browser, which then only needs to be told where it is. "L <number> <width> <height>"
+announces its picture, which comes like the others but with the highest bit of the number of strips set. "M", "B" and "b" are the
+session's own lines with a 1 or a 0 in front: with a 1 they count from the next picture of the desktop on.
+
 Programs that use Direct3D are drawn by the browser's GPU, while it has one. pntgpu (driver/webgpu), a process for each such
 program, connects to the abstract socket "NAME.gpu"; the browser is told "g <number>" and opens the WebSocket /gpu/<number>
 for it, whose bytes go to pntgpu and back as they are. Without that socket programs draw with the processor.
@@ -78,6 +82,20 @@ def packed(pixels):
     return pack.compress(pixels) + pack.flush()
 
 
+def rows_of(memory, offset, stride, x, y, w, h):
+    at = offset + y * stride + x * 4
+    if w * 4 == stride:
+        return memory[at:at + h * stride]
+    return b''.join([memory[row:row + w * 4] for row in range(at, at + h * stride, stride)])
+
+
+def around(part, more):
+    """The rectangle (left, top, right, bottom) that has both; part may be None. more is x, y, width and height."""
+    x, y, w, h = more
+    l, t, r, b = part or (x, y, x + w, y + h)
+    return min(l, x), min(t, y), max(r, x + w), max(b, y + h)
+
+
 class Session:
     """A connection to the session's host."""
 
@@ -92,6 +110,7 @@ class Session:
         self.sound = None       # what programs play: rate, frames in the ring, where their count is, where the ring is
         self.sound_memory = None
         self.width = self.height = self.stride = self.offset = 0
+        self.lift = None        # the window that is dragged: number, width, height, bytes a row, offset, memory
 
     async def send(self, line):
         await asyncio.get_running_loop().sock_sendall(self.sock, line.encode() + b'\n')
@@ -123,6 +142,10 @@ class Session:
                     self.forget()
                     self.frame = self.fds.pop(0)  # stays open, for its lock
                     self.memory = self.mapped(self.frame)
+                elif line.startswith('L '):
+                    fd = self.fds.pop(0)
+                    self.lift = *map(int, line.split()[1:6]), self.mapped(fd)
+                    os.close(fd)
                 elif line.startswith('S '):
                     self.sound = tuple(map(int, line.split()[1:5]))
                     if self.sound_memory:
@@ -157,28 +180,33 @@ class Session:
             fcntl.lockf(self.frame, fcntl.LOCK_UN, 1)
 
     def copy(self, x, y, w, h):
-        """The pixels there, all of one moment; None if the frame has another size than we were told last."""
+        """The pixels there, all of one moment, and the number of the lift that is not in them. None if the frame has another
+        size than we were told last."""
         with self.still():
             if struct.unpack_from('<2I', self.memory, 4) != (self.width, self.height):
                 return None
-            at = self.offset + y * self.stride + x * 4
-            if w * 4 == self.stride:
-                return self.memory[at:at + h * self.stride]
-            return b''.join([self.memory[row:row + w * 4] for row in range(at, at + h * self.stride, self.stride)])
+            return rows_of(self.memory, self.offset, self.stride, x, y, w, h), struct.unpack_from('<I', self.memory, 24)[0]
 
-    async def picture(self, x, y, w, h):
+    def copy_lift(self, lift, x, y, w, h):
+        with self.still():
+            return rows_of(lift[5], lift[4], lift[3], x, y, w, h), lift[0]
+
+    async def picture(self, x, y, w, h, lift=None):
+        """What goes to the browser, and the number of the lift."""
         loop = asyncio.get_running_loop()
         try:
-            pixels = await loop.run_in_executor(None, self.copy, x, y, w, h)
+            copied = await (loop.run_in_executor(None, self.copy_lift, lift, x, y, w, h) if lift else loop.run_in_executor(None, self.copy, x, y, w, h))
         except (ValueError, TypeError, OSError):  # another frame has come meanwhile
-            pixels = None
-        if pixels is None:
-            return None
+            copied = None
+        if copied is None:
+            return None, 0
+        pixels, number = copied
         rows = h if w * h < 1 << 16 else -(-h // STRIPS)
         whole = memoryview(pixels)
         strips = await asyncio.gather(*(loop.run_in_executor(PACKERS, packed, whole[at:at + rows * w * 4])
                                         for at in range(0, len(pixels), rows * w * 4)))
-        return b''.join([struct.pack(f'<6H{len(strips)}I', x, y, w, h, rows, len(strips), *map(len, strips)), *strips])
+        head = struct.pack(f'<6H{len(strips)}I', x, y, w, h, rows, len(strips) | (0x8000 if lift else 0), *map(len, strips))
+        return b''.join([head, *strips]), number
 
     def forget(self):
         if self.memory:
@@ -509,23 +537,41 @@ class Gateway:
         await web.send(f's {int(dpi) * 100 // 96 if dpi.isdigit() else 100}')
         gpus = Gpus(web.send, lambda: session.send('G'))
         dirty = None            # what changed and has not been sent
+        lift_dirty = None       # the same in the picture of the window that is dragged
+        lift_there = 0          # the number of the one whose picture the browser has
+        lift_shown = 0          # and of the one that it shows, because the desktop's picture is without it; 0 for none
+        place = holes = ''      # what M and B said last
         layout = None           # where the browser's own pictures go: with the holes for them, or right before them
         packing = False
         way = Line()
         listens = False
         wake = asyncio.Event()
 
+        await session.send('L')
+
         async def from_session():
-            nonlocal dirty, layout
+            nonlocal dirty, layout, lift_dirty, place, holes
             while (lines := await session.lines()) is not None:
                 for line in lines:
                     if line.startswith('f '):
                         dirty = (0, 0, session.width, session.height)
                         await web.send(f'f {session.width} {session.height}')
                     elif line.startswith('d '):
-                        x, y, w, h = map(int, line.split()[1:5])
-                        l, t, r, b = dirty or (x, y, x + w, y + h)
-                        dirty = (min(l, x), min(t, y), max(r, x + w), max(b, y + h))
+                        dirty = around(dirty, map(int, line.split()[1:5]))
+                    elif line.startswith('D '):
+                        lift_dirty = around(lift_dirty, map(int, line.split()[1:5]))
+                    elif line.startswith('L '):
+                        number, w, h = session.lift[:3]
+                        lift_dirty, holes = (0, 0, w, h), ''
+                        await web.send(f'L {number} {w} {h}')
+                    elif line.startswith('B '):
+                        holes = line[3:]
+                        if lift_shown == session.lift[0]:
+                            await web.send('B 0' + holes)
+                    elif line.startswith('M ') and line != 'M 0':
+                        place = line[2:]
+                        if lift_shown == session.lift[0]:  # a line overtakes the pictures that are waiting: that is the point
+                            await web.send('M 0 ' + place)
                     elif line.startswith('b '):
                         if line.startswith('b 1') or dirty or packing or layout:
                             layout = line
@@ -553,23 +599,43 @@ class Gateway:
                     await session.send(text)
 
         async def pictures():
-            nonlocal dirty, layout, packing
+            nonlocal dirty, layout, packing, lift_dirty, lift_there, lift_shown
             while True:
                 await wake.wait()
                 wake.clear()
-                if not dirty or not session.memory or not way.ready():
+                if not (dirty or lift_dirty) or not session.memory or not way.ready():
                     continue
+                if lift_dirty:
+                    (l, t, r, b), lift_dirty, lift = lift_dirty, None, session.lift
+                    data, number = await session.picture(l, t, r - l, b - t, lift)
+                    if data and lift is session.lift:
+                        way.send(len(data))
+                        await web.send(data)
+                        lift_there = number
+                    wake.set()
+                    if not dirty:
+                        continue
                 l, t, r, b = dirty
                 l, t, r, b = max(l, 0), max(t, 0), min(r, session.width), min(b, session.height)
                 dirty, mine, layout = None, layout, None
                 if l < r and t < b:
                     size = session.width, session.height
                     packing = True
-                    data = await session.picture(l, t, r - l, b - t)
+                    data, number = await session.picture(l, t, r - l, b - t)
                     packing = False
+                    if data and number and not number == lift_there == session.lift[0]:  # the picture of the window comes first
+                        dirty, layout = around(dirty, (l, t, r - l, b - t)), layout or mine
+                        if lift_dirty:
+                            wake.set()
+                        continue
                     if data and size == (session.width, session.height):
                         if mine:
                             await web.send(mine)
+                        if number != lift_shown:
+                            lift_shown = number
+                            if number:
+                                await web.send('B 1' + holes)
+                            await web.send(f'M 1 {place}' if number else 'M 1 0')
                         way.send(len(data))
                         await web.send(data)
                     else:  # it has another size now, and all of it is to be drawn
@@ -581,7 +647,7 @@ class Gateway:
                     layout = layout or mine
                 if layout and not dirty:
                     line, layout = layout, None
-                    await web.send(line)
+                    await web.send('b 0' + line[3:])
 
         async def sounds():
             at = None           # the first frame that has not been sent

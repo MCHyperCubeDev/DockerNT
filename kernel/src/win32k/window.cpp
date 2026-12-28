@@ -982,7 +982,9 @@ bool set_window_pos(Call& c, Window* w, u64 hafter, i32 x, i32 y, i32 cx, i32 cy
     }
     relayout();
     bool now_visible = really_visible(w);
-    if (!(flags & 0x8 /*SWP_NOREDRAW*/) || top) {
+    if (moved && !sized && !frame && !reordered && was_visible && now_visible && display().lifted == h) {
+        display().ev.notify_all();
+    } else if (!(flags & 0x8 /*SWP_NOREDRAW*/) || top) {
         if (was_visible && (moved || sized || !now_visible)) uncover(w, before);
         if (now_visible && top) {
             damage(w);

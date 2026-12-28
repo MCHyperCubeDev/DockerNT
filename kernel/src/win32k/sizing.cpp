@@ -14,6 +14,24 @@ static u64 send_rect(Call& c, Window* w, u32 msg, u64 wp, Rect& r) {
     return res;
 }
 
+// Tells the display which window is dragged (host.cpp: Lift), until this ends, however it does.
+struct Dragged {
+    u64 hwnd;
+    void at(bool follows, i32 grab_x, i32 grab_y) {
+        Display& d = display();
+        d.moving = hwnd;
+        d.follows = follows;
+        d.grab_x = grab_x;
+        d.grab_y = grab_y;
+        d.ev.notify_all();
+    }
+    ~Dragged() {
+        if (display().moving != hwnd) return;
+        display().moving = 0;
+        display().ev.notify_all();
+    }
+};
+
 // hit: HTCAPTION 2 moves; HTLEFT 10 ... HTBOTTOMRIGHT 17 size.
 void move_size_loop(Call& c, Window* w, u32 hit, bool keyboard, u64 from) {
     u64 h = w->hwnd;
@@ -38,6 +56,7 @@ void move_size_loop(Call& c, Window* w, u32 hit, bool keyboard, u64 from) {
     q.move_size = h;
     send_message(c, w, 0x231 /*WM_ENTERSIZEMOVE*/, 0, 0);
     bool moved = false, cancelled = false;
+    Dragged dragged{h};
     while (window(h) && q.capture == h) {
         Msg m;
         if (!next_message(c, q, 0, 0, 0, true, m)) {
@@ -100,6 +119,7 @@ void move_size_loop(Call& c, Window* w, u32 hit, bool keyboard, u64 from) {
                 if (bottom) r.bottom = std::clamp(r.bottom + dy, r.top + mm.min_track[1], r.top + mm.max_track[1]);
             }
             if (r.left != now.left || r.top != now.top || r.right != now.right || r.bottom != now.bottom) {
+                const Rect wanted = r;
                 static const u8 edge[] = {1, 2, 3, 4, 5, 6, 7, 8};  // WMSZ_* for HTLEFT..HTBOTTOMRIGHT
                 send_rect(c, w, move ? 0x216 /*WM_MOVING*/ : 0x214 /*WM_SIZING*/, move ? 9 : edge[(hit - 10) & 7], r);
                 if (w->dead) return;
@@ -108,6 +128,7 @@ void move_size_loop(Call& c, Window* w, u32 hit, bool keyboard, u64 from) {
                 set_window_pos(c, w, 0, r.left - pc.left, r.top - pc.top, r.width(), r.height(), 0x14 | (move ? 1 : 0));
                 if (w->dead) return;
                 if (!move) update_now(c, w);
+                else if (w->top_level()) dragged.at(!keyboard && m.message != 0x100 && w->rect().left == wanted.left && w->rect().top == wanted.top, start.left - sx, start.top - sy);
             }
             if (done) break;
             continue;
