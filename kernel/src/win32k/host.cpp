@@ -52,6 +52,7 @@
 #include "../../../driver/common/sound.hpp"
 #include "../boot.hpp"
 #include "../fs.hpp"
+#include "../hostinfo.hpp"
 #include "../ke.hpp"
 #include "../log.hpp"
 #include "../oldlinux.hpp"
@@ -85,6 +86,23 @@ struct Target {
 } g_to;
 u32* frame_pixels() { return g_to.pixels; }
 
+// While this exists the screen's frame is being drawn. A display that locks the frame's first byte too, shared, to copy the
+// picture never has half of one. One that does not let go of it is not waited for: the desktop goes on.
+struct Drawing {
+    Drawing() {
+        for (int tries = 0; !lock(F_WRLCK) && tries < 100; ++tries) ::usleep(500);
+    }
+    ~Drawing() { lock(F_UNLCK); }
+    Drawing(const Drawing&) = delete;
+    static bool lock(short type) {
+        flock l{};
+        l.l_type = type;
+        l.l_whence = SEEK_SET;
+        l.l_len = 1;
+        return ::fcntl(kFrameFd, F_SETLK, &l) == 0;
+    }
+};
+
 // Whether the Windows side has set the desktop up.
 bool ready() { return session_has(SLOT_SHARED) && session_has(SLOT_WINDOWS) && session_has(SLOT_QUEUES); }
 
@@ -105,18 +123,23 @@ std::string numbers(char what, std::initializer_list<i32> v) {
 //   f                               the input comes from here now
 //   o <hwnd>                        asks for a window's icon
 //   x <hwnd>                        asks a window to close
+//   S                               asks for what programs play
 // It is told, by lines too:
 //   f <width> <height> <bytes a row> <offset>   the picture, with its shared memory
-//   d <x> <y> <width> <height>                  a part of it changed
+//   d <x> <y> <width> <height>                  a part of it changed (Drawing has how to copy it whole)
 //   i <x> <y> <w> <h> <x> <y> <w> <h>           the caret, and the window it is in
 //   g <1|2> <x> <y>             what a finger that moves does there: 1 scroll, 2 drag
 //   q <shape>                   the pointer (IDC_*), 0 for none
 //   e | m                       a view's window is gone | was minimized
+//   S <rate> <frames> <count> <ring>   what programs play, with its shared memory: at `count` how many frames there have
+//                               ever been (64 bits), at `ring` the last of them, two 16-bit samples each. Not on a phone.
 // and, for the desktop:
 //   l <hwnd> <1 if minimized><TAB>program<TAB>title   a window, new or changed;  - <hwnd>   it is gone
 //   w <hwnd>                    the window in front, 0 for none;  u <hwnd>   the same, but it has a view
 //   o <hwnd> <size> <hex>       an icon, BGRA
 //   h 1                         the shell is there, with its taskbar
+//   k <gpu> <surface> <picture> <serial> <w> <h>, and l t r b of each part that is new: a picture the browser's GPU has drawn;  w 0: gone
+//   b <1 if a d follows that belongs to it>, and add_layers' numbers: where these are to be seen, all of them
 //   n <windows>, p <text>, a 1 (a program records), y <0|1> (the screen has to stay on), s <verb> <path>, x <1 to start again>
 
 struct Client {
@@ -125,6 +148,7 @@ struct Client {
     u64 view = 0;
     i32 w = 0, h = 0;  // what it asks for
     bool hidden = false;
+    bool listens = false;    // asked for the sound
     std::string pending;     // an icon asked for
     // Only the composing thread uses these.
     int memory = -1;
@@ -171,13 +195,19 @@ void say(const std::string& line) {
 
 // ---- composing ----------------------------------------------------------------------------
 
+// The fourth byte of the picture says how much is seen of what the browser has behind it (Layer): 0 nothing, 255 all.
+constexpr u32 kSeeThrough = 0xFF000000;
+void copy_pixels(u32* __restrict to, const u32* __restrict from, i32 n) {
+    for (i32 i = 0; i < n; ++i) to[i] = from[i] & 0xFFFFFF;
+}
+
 u32 mix(u32 s, u32 d, u32 a) {
     // Two channels at a time, each with 16 bits for itself; divided by 255 so that none spills into another.
     auto two = [&](u32 x, u32 y) {
         const u32 v = x * a + y * (255 - a) + 0x800080;
         return (v + (v >> 8 & 0xFF00FF)) >> 8 & 0xFF00FF;
     };
-    return two(s & 0xFF00FF, d & 0xFF00FF) | two(s >> 8 & 0xFF, d >> 8 & 0xFF) << 8;
+    return two(s & 0xFF00FF, d & 0xFF00FF) | two(s >> 8 & 0xFF, d >> 8 & 0xFF00FF) << 8;
 }
 
 void copy_window(Window* w, const Rect& r0) {
@@ -185,8 +215,7 @@ void copy_window(Window* w, const Rect& r0) {
     Rect r = intersect(r0, Rect{wr.left, wr.top, wr.left + w->surf_w, wr.top + w->surf_h});
     u32* out = frame_pixels();
     for (i32 y = r.top; y < r.bottom; ++y)
-        std::memcpy(out + size_t(y) * g_to.w + r.left, w->surf + size_t(y - wr.top) * w->surf_w + (r.left - wr.left),
-                    size_t(r.width()) * 4);
+        copy_pixels(out + size_t(y) * g_to.w + r.left, w->surf + size_t(y - wr.top) * w->surf_w + (r.left - wr.left), r.width());
 }
 
 // Where a window's frame extends into its client area it is behind what the program drew, whose
@@ -228,7 +257,7 @@ void blend_window(Window* w, const Rect& r0) {
         u32* to = out + size_t(y) * g_to.w;
         i32 x = r.left;
         if (!colorkey && !premul && alpha == 255) {
-            std::memcpy(to + x, from + x, size_t(r.right - x) * 4);
+            copy_pixels(to + x, from + x, r.right - x);
             continue;
         }
 #if defined(__ARM_NEON)
@@ -261,9 +290,9 @@ void blend_window(Window* w, const Rect& r0) {
             if (premul) {  // premultiplied, with a constant on top
                 u32 a = (s >> 24) * alpha / 255, d = to[x];
                 auto ch = [&](int sh) { return std::min<u32>(255, (s >> sh & 0xFF) * alpha / 255 + (d >> sh & 0xFF) * (255 - a) / 255) << sh; };
-                to[x] = ch(16) | ch(8) | ch(0);
+                to[x] = ch(16) | ch(8) | ch(0) | (d >> 24) * (255 - a) / 255 << 24;
             } else {
-                to[x] = alpha == 255 ? s : mix(s, to[x], alpha);
+                to[x] = alpha == 255 ? s & 0xFFFFFF : mix(s, to[x], alpha);
             }
         }
     }
@@ -277,26 +306,66 @@ void lay_over(Window* w, const Rect& r0) {
     if (w->over)
         for (i32 y = r.top; y < std::min(r.bottom, at.top + w->over_h); ++y) {
             const u32* from = w->over + size_t(y - at.top) * w->over_w + (r.left - at.left);
-            over_row(frame_pixels() + size_t(y) * g_to.w + r.left, from, std::min(r.right, at.left + w->over_w) - r.left);
+            u32* to = frame_pixels() + size_t(y) * g_to.w + r.left;
+            for (i32 x = 0, n = std::min(r.right, at.left + w->over_w) - r.left; x < n; ++x) {
+                const u32 s = from[x];
+                to[x] = s == kHole ? kSeeThrough : over_one(s, to[x]) - (s & 0xFF000000);
+            }
         }
     std::vector<Window*> kids;
     for (Window* k = w->first_child(); k; k = k->next()) kids.push_back(k);
     for (size_t i = kids.size(); i-- > 0;) lay_over(kids[i], r);
 }
 
+// The shadow of a window, on what is behind it in those places. It is a little lower than the window.
+void draw_shadow(Window* w, const Rects& where) {
+    const i32 low = dp(4), soft = dp(kShadow) - low;
+    const Rect s = offset(seen_rect(w), 0, low);
+    const u32 deep = w->nc_active ? 120 : 60;
+    // From 0 to 256 across an edge, d being how far inside it a pixel is.
+    auto edge = [&](i32 d) {
+        const i32 t = std::clamp((d + soft) * 256 / (2 * soft), 0, 256);
+        return static_cast<u32>(t * t / 256 * (768 - 2 * t) / 256);
+    };
+    std::vector<u32> across;
+    for (const Rect& r : where) {
+        across.clear();
+        for (i32 x = r.left; x < r.right; ++x) across.push_back(edge(x - s.left) * edge(s.right - 1 - x) / 256);
+        for (i32 y = r.top; y < r.bottom; ++y) {
+            const u32 down = edge(y - s.top) * edge(s.bottom - 1 - y) / 256 * deep;
+            u32* to = frame_pixels() + size_t(y) * g_to.w;
+            for (i32 x = r.left; x < r.right; ++x)
+                if (const u32 a = across[static_cast<size_t>(x - r.left)] * down >> 16) to[x] = mix(0, to[x], a);
+        }
+    }
+}
+
 void compose(const Rect& dirty) {
     Rects left{dirty};
-    struct Later { Window* w; Rects r; };
+    struct Later { Window* w; Rects r; bool shadow = false; };
     std::vector<Later> later;
     if (ready()) {
         for (Window* w = desktop()->first_child(); w && !left.empty(); w = w->next()) {
             if (!w->visible() || !w->surf || w->destroying || view_of(w) != g_to.view) continue;
             if (w->layered && !(w->layered & 8)) continue;  // not told how to look yet
-            Rects mine = intersect_with(left, w->rect());
-            if (mine.empty()) continue;
+            const Rect seen = seen_rect(w);
+            Rects mine = intersect_with(left, seen);
+            // Its shadow falls on what is left without it.
+            auto shadow = [&] {
+                if (!casts_shadow(w)) return;
+                const i32 n = dp(kShadow);
+                Rects around = intersect_with(left, Rect{seen.left - n, seen.top - n, seen.right + n, seen.bottom + n});
+                subtract(around, seen);
+                if (!around.empty()) later.push_back({w, around, true});
+            };
+            if (mine.empty()) {
+                shadow();
+                continue;
+            }
             if (w->has_shape) mine = intersect_all(mine, shifted(Rects(w->shape.begin(), w->shape.end()), w->rect().left, w->rect().top));
             if ((w->layered & ~0x88 && !((w->layered & 7) == 2 && w->alpha == 255)) || see_through(w)) {
                 later.push_back({w, mine});
+                shadow();
                 continue;
             }
             for (const Rect& r : mine) {
@@ -305,21 +374,55 @@ void compose(const Rect& dirty) {
                 if (w->overlays) lay_over(w, r);
                 subtract(left, r);
             }
+            shadow();
         }
     }
     const u32* bg = g_to.view ? nullptr : reinterpret_cast<const u32*>(display().background);
     for (const Rect& r : left)
         for (i32 y = r.top; y < r.bottom; ++y) {
             u32* to = frame_pixels() + size_t(y) * g_to.w;
-            if (bg) std::memcpy(to + r.left, bg + size_t(y) * g_to.w + r.left, size_t(r.width()) * 4);
+            if (bg) copy_pixels(to + r.left, bg + size_t(y) * g_to.w + r.left, r.width());
             else std::fill(to + r.left, to + r.right, 0x00202020);
         }
-    for (size_t i = later.size(); i-- > 0;)
+    for (size_t i = later.size(); i-- > 0;) {
+        if (later[i].shadow) {
+            draw_shadow(later[i].w, later[i].r);
+            continue;
+        }
         for (const Rect& r : later[i].r) {
             blend_window(later[i].w, r);
             if (later[i].w->overlays) lay_over(later[i].w, r);
         }
+    }
     if (ready()) draw_caret(frame_pixels(), g_to.w, g_to.h, dirty);
+}
+
+// Where the browser shows what its GPU has drawn, from the back to the front: 16 numbers for each (web/desktop/desktop.js).
+void add_layers(Window* w, std::string& out) {
+    if (!w->visible()) return;
+    const Rect at = w->client();
+    for (const Layer& l : w->layers) {
+        const Rect clip = intersect(intersect(offset(l.clip, at.left, at.top), at), Rect{0, 0, g_w, g_h});
+        if (clip.empty()) continue;
+        char s[320];
+        std::snprintf(s, sizeof s, " %u %u %d %u %g %g %g %g %g %g %g %g %d %d %d %d", l.gpu, l.surface, l.opaque, l.opacity,
+                      l.from[0], l.from[1], l.from[2] - l.from[0], l.from[3] - l.from[1],
+                      l.to[0] + float(at.left), l.to[1] + float(at.top), l.to[2] - l.to[0], l.to[3] - l.to[1],
+                      clip.left, clip.top, clip.right, clip.bottom);
+        out += s;
+    }
+    std::vector<Window*> kids;
+    for (Window* k = w->first_child(); k; k = k->next()) kids.push_back(k);
+    for (size_t i = kids.size(); i-- > 0;) add_layers(kids[i], out);
+}
+std::string layers_shown() {
+    std::string out;
+    if (!ready()) return out;
+    std::vector<Window*> all;
+    for (Window* w = desktop()->first_child(); w; w = w->next())
+        if (w->overlays && w->surf && !w->destroying && !view_of(w)) all.push_back(w);
+    for (size_t i = all.size(); i-- > 0;) add_layers(all[i], out);
+    return out;
 }
 
 void write_bmp(const std::string& path) {
@@ -470,6 +573,7 @@ void look_at(Client& c, std::vector<std::string>& out) {
     out.push_back(std::move(line));
 }
 
+bool send_memory(Client& c, const std::string& line, int memory);
 bool send_frame(Client& c, int memory, i32 w, i32 h);
 
 // Gives the screen and the views the sizes they are to have.
@@ -542,7 +646,7 @@ void arrange(std::vector<std::shared_ptr<Client>>& all) {
 
 pid_t run_program(const std::string& line, bool service = false);
 
-// The program that has Android's audio (driver/sound), next to the kernel under its own name or the
+// The program that mixes sound and has Android's audio (driver/sound), next to the kernel under its own name or the
 // one files need to be unpacked from an app. It runs while something plays or records.
 struct SoundProcess {
     sound::Shared* shared = nullptr;
@@ -637,6 +741,7 @@ i64 now_us() {
     Client* desk = nullptr;
     u64 front = 0;
     Rect unseen;
+    std::string layers;  // that the desktop's display knows
     int awake = -1;  // what the desktop's display was told of the screen
     SoundProcess sounds;
     ShmEvent* ev;
@@ -651,7 +756,7 @@ i64 now_us() {
         std::vector<std::string> lines;
         std::vector<std::shared_ptr<Client>> all = clients();
         std::map<Client*, std::vector<std::string>> own;
-        bool seen_by_nobody = false;
+        bool seen_by_nobody = false, moved = false;
         DrawnCaret* drawn = nullptr;  // on the desktop
         {
             UserGuard g;
@@ -671,7 +776,7 @@ i64 now_us() {
                 }
                 look_at(*c, own[c.get()]);
                 if (!c->view) {
-                    if (c.get() != desk) outside = Outside{}, awake = -1;
+                    if (c.get() != desk) outside = Outside{}, awake = -1, layers.clear();
                     desk = c.get();
                     drawn = &c->drawn;
                     seen_by_nobody = c->hidden;
@@ -695,8 +800,23 @@ i64 now_us() {
                 unseen = Rect{};
                 display().reading = 0;
             }
+            for (u32 i = 0; i < display().kept_count; ++i) {
+                const auto& k = display().kept[i];
+                std::string l = "k";
+                for (u32 n : {k.gpu, k.surface, k.picture, k.serial}) l += " " + std::to_string(n);
+                l += " " + std::to_string(k.width) + " " + std::to_string(k.height);
+                for (u32 n = 0; n < k.count; ++n)
+                    for (i32 v : {k.parts[n].left, k.parts[n].top, k.parts[n].right, k.parts[n].bottom}) l += " " + std::to_string(v);
+                lines.push_back(l);
+            }
+            display().kept_count = 0;
+            if (std::string now = layers_shown(); now != layers) layers = now, moved = true;
             g_to = {reinterpret_cast<u32*>(g_frame + kFrameHeader), g_w, g_h, 0};
             if (!dirty.empty()) {
+                Drawing now;
+                h->width = static_cast<u32>(g_w);
+                h->height = static_cast<u32>(g_h);
+                h->stride = static_cast<u32>(g_w * 4);
                 if (drawn) drawn->before(g_to.pixels, g_w, g_h, 0, dirty);
                 compose(dirty);
                 if (drawn && drawn->after(g_to.pixels, g_w)) ev->notify_all();  // to be told of
@@ -704,10 +824,20 @@ i64 now_us() {
         }
         for (auto& c : all)
             for (auto& l : own[c.get()]) say(*c, l);
+        // The pictures first, then where they are to be seen, then the holes for them.
+        std::erase_if(lines, [](auto& l) { return l[0] == 'k' && (say(l), true); });
+        if (moved) say((dirty.empty() ? "b 0" : "b 1") + layers);
+        for (auto& c : all) {
+            bool asked = false;
+            {
+                std::lock_guard lk(g_clients_mu);
+                std::swap(asked, c->listens);
+            }
+            if (asked)
+                send_memory(*c, numbers('S', {static_cast<i32>(sound::kRate), static_cast<i32>(sound::kMixFrames),
+                                              static_cast<i32>(offsetof(sound::Shared, mixed)), static_cast<i32>(sound::kMixAt)}), kSoundFd);
+        }
         if (!dirty.empty()) {
-            h->width = static_cast<u32>(g_w);
-            h->height = static_cast<u32>(g_h);
-            h->stride = static_cast<u32>(g_w * 4);
             h->frames.fetch_add(1, std::memory_order_release);
             say(numbers('d', {dirty.left, dirty.top, dirty.width(), dirty.height()}));
             unwritten = true;
@@ -867,6 +997,12 @@ void take_line(const std::string& line, Client* from = nullptr) {
         display().ev.notify_all();
         return;
     }
+    if (from && line[0] == 'S') {
+        std::lock_guard lk(g_clients_mu);
+        from->listens = true;
+        display().ev.notify_all();
+        return;
+    }
     if (!ready()) {
         if (line[0] == 'p') {
             std::lock_guard lk(g_held_mu);
@@ -883,6 +1019,12 @@ void take_line(const std::string& line, Client* from = nullptr) {
     if (line[0] == 'x') {
         UserGuard g;
         if (Window* w = window(std::strtoull(line.c_str() + 1, nullptr, 10))) post_message(w, 0x112 /*WM_SYSCOMMAND*/, 0xF060 /*SC_CLOSE*/, 0);
+        return;
+    }
+    if (from && line[0] == 'G') {  // a program's GPU has gone: it finds out when it draws
+        UserGuard g;
+        for (Window* w = desktop()->first_child(); w; w = w->next())
+            if (w->visible() && w->overlays) invalidate(w, nullptr, true, true);
         return;
     }
     // The input goes where the user is.
@@ -932,8 +1074,8 @@ void follow_input_file(std::string p) {
     }
 }
 
-bool send_frame(Client& c, int memory, i32 w, i32 h) {
-    std::string s = numbers('f', {w, h, w * 4, static_cast<i32>(kFrameHeader)}) + "\n";
+bool send_memory(Client& c, const std::string& line, int memory) {
+    std::string s = line + "\n";
     iovec io{s.data(), s.size()};
     char ctl[CMSG_SPACE(sizeof(int))] = {};
     msghdr m{};
@@ -947,6 +1089,10 @@ bool send_frame(Client& c, int memory, i32 w, i32 h) {
     k->cmsg_len = CMSG_LEN(sizeof(int));
     std::memcpy(CMSG_DATA(k), &memory, sizeof memory);
     return ::sendmsg(c.fd, &m, MSG_NOSIGNAL) == static_cast<ssize_t>(s.size());
+}
+
+bool send_frame(Client& c, int memory, i32 w, i32 h) {
+    return send_memory(c, numbers('f', {w, h, w * 4, static_cast<i32>(kFrameHeader)}), memory);
 }
 
 void serve(std::shared_ptr<Client> c) {
@@ -976,9 +1122,7 @@ void accept_all(int listener) {
             ::usleep(100000);
             continue;
         }
-        ucred who{};
-        socklen_t n = sizeof who;
-        if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &who, &n) != 0 || who.uid != getuid()) {
+        if (!same_user(fd)) {
             ::close(fd);
             continue;
         }

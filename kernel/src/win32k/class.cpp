@@ -99,7 +99,8 @@ u16 add_class(WndClass* k, const Name& plain, Name versioned, u64 menu_a, u64 me
     for (WndClass* o : classes().all) {
         if (o->pid != k->pid || o->atom != k->atom) continue;
         if (k->system ? o->system : (!o->system && (o->hinst == k->hinst || (o->global && k->global)))) {
-            PN_INFO("[win32k] class '%s' (atom %x '%s') exists", narrow(name).c_str(), k->atom, narrow(versioned.text).c_str());
+            PN_INFO("[win32k] class '%s' (atom %x '%s') of %llx exists, of %llx", narrow(name).c_str(), k->atom, narrow(versioned.text).c_str(),
+                    (unsigned long long)k->hinst, (unsigned long long)o->hinst);
             return 0;  // ERROR_CLASS_ALREADY_EXISTS
         }
     }
@@ -119,7 +120,8 @@ u16 add_class(WndClass* k, const Name& plain, Name versioned, u64 menu_a, u64 me
     *gp<u64>(p + cls::hbrBackground) = k->background;
     *gp<i32>(p + cls::cbwndExtra) = k->cbwnd;
     classes().all.push_back(k);
-    PN_TRACE("[win32k] class '%s' atom %x fnid %x", narrow(name).c_str(), k->atom, k->fnid);
+    PN_TRACE("[win32k] class '%s' '%s' atom %x fnid %x of %llx", narrow(name).c_str(), narrow(versioned.text).c_str(), k->atom, k->fnid,
+             (unsigned long long)k->hinst);
     return k->atom;
 }
 
@@ -189,8 +191,10 @@ NTSYS(NtUserRegisterClassExWOW) {
     u64 menu = c.arg(3);
     if (!wc) return 0;
     register_system_classes(c);
+    // A WORD: an x64 caller leaves what was there in the rest of its place on the stack.
+    const u32 fnid = c.arg32(4) & 0xFFFF;
     // user32 registers its own controls when a window first names one. They are there already.
-    if (c.arg32(4) >= 0x29A && c.arg32(4) <= 0x2AA)
+    if (fnid >= 0x29A && fnid <= 0x2AA)
         if (WndClass* have = find_class(plain, 0); have && have->system) return have->atom;
     auto* k = shm_new<WndClass>();
     k->style = *gp<u32>(wc + 0x04);
@@ -202,7 +206,7 @@ NTSYS(NtUserRegisterClassExWOW) {
     k->cursor = *gp<u64>(wc + 0x28);
     k->background = *gp<u64>(wc + 0x30);
     k->icon_small = *gp<u64>(wc + 0x48);
-    k->fnid = c.arg32(4);
+    k->fnid = fnid;
     k->flags = c.arg32(5);  // 2: an ANSI procedure
     if (bool ansi = false; unwrap_proc(k->wndproc, ansi)) k->flags = (k->flags & ~2u) | (ansi ? 2 : 0);
     u16 atom = add_class(k, plain, versioned, menu ? *gp<u64>(menu) : 0, menu ? *gp<u64>(menu + 8) : 0);

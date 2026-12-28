@@ -198,6 +198,7 @@ u64 def_window_proc(Call& c, Window* w, u32 msg, u64 wp, u64 lp, bool ansi) {
         // With -1 the program draws its frame itself; what DWM draws changes all the same.
         if (w->glass) redraw_title(w);
         else draw_frame(w);
+        if (casts_shadow(w)) damage(w);  // it is deeper under the active window
         return 1;
     case 0x7f:  // WM_GETICON
         return wp == 1 ? w->icon : w->icon_small;

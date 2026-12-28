@@ -7,19 +7,26 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
-file(GLOB POCKETNT_SOURCES CONFIGURE_DEPENDS src/*.cpp src/*.S src/nt/*.cpp src/win32k/*.cpp)
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND NOT ANDROID)
-  list(REMOVE_ITEM POCKETNT_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/trap.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/debug.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/oldcpu.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/enter.S")
-  list(APPEND POCKETNT_SOURCES src/arch/x64/trap.cpp src/arch/x64/debug.cpp src/arch/x64/oldcpu.cpp src/arch/x64/enter.S)
-  add_executable(pocketnt ${POCKETNT_SOURCES})
-  target_include_directories(pocketnt PRIVATE src)
-  target_compile_options(pocketnt PRIVATE -fPIE -fno-rtti -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
-  target_link_options(pocketnt PRIVATE -static-pie -pthread -Wl,-z,noexecstack)
+file(GLOB POCKETNT_SOURCES CONFIGURE_DEPENDS src/*.cpp src/nt/*.cpp src/win32k/*.cpp)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+  # What works on ARM64 code: tracing it, and doing the work of instructions old processors lack.
+  list(FILTER POCKETNT_SOURCES EXCLUDE REGEX "/src/(debug|oldcpu)\\.cpp$")
+  list(APPEND POCKETNT_SOURCES src/arch/x64/cpu.cpp src/arch/x64/enter_regs.S)
 else()
-  add_executable(pocketnt ${POCKETNT_SOURCES})
-  # ARM64 x18 holds the Windows TEB while Windows code runs.
-  target_compile_options(pocketnt PRIVATE -ffixed-x18 -fno-sanitize=shadow-call-stack
-    -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -fno-rtti)
+  list(APPEND POCKETNT_SOURCES src/arch/arm64/cpu.cpp src/enter.S)
+endif()
+add_executable(pocketnt ${POCKETNT_SOURCES})
+target_compile_options(pocketnt PRIVATE
+  -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>)
+# Static, so the only host code the seccomp filter lets through is this binary and the vDSO.
+# Far from where programs are: those that cannot be moved are for 0x400000, where static programs are too.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+  # The checks glibc adds take a longjmp from a signal's stack to a thread's own for a mistake.
+  target_compile_options(pocketnt PRIVATE -fPIE -U_FORTIFY_SOURCE -fno-omit-frame-pointer -g1)
+  target_link_options(pocketnt PRIVATE -static-pie -Wl,-z,noexecstack)
+else()
+  # x18 holds the Windows TEB while Windows code runs; the kernel must never use it.
+  target_compile_options(pocketnt PRIVATE -ffixed-x18 -fno-sanitize=shadow-call-stack)
   target_link_options(pocketnt PRIVATE -static -Wl,-z,noexecstack -Wl,--image-base=0x1F00000000)
 endif()
 
@@ -40,9 +47,29 @@ if(ANDROID)
     -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
   target_link_options(pntgpu PRIVATE --target=aarch64-linux-android33 -static-libstdc++)
   target_link_libraries(pntgpu PRIVATE vulkan)
-  # The process with the phone's audio.
-  add_executable(pntsound ../driver/sound/main.cpp)
-  target_compile_options(pntsound PRIVATE -Wall -Wextra)
+endif()
+
+# The process that mixes what programs play; on a phone it has the audio, too.
+add_executable(pntsound ../driver/sound/main.cpp)
+target_compile_options(pntsound PRIVATE -Wall -Wextra)
+if(ANDROID)
   target_link_options(pntsound PRIVATE -static-libstdc++)
   target_link_libraries(pntsound PRIVATE aaudio log)
+else()
+  target_link_options(pntsound PRIVATE -static)
+endif()
+
+# On a computer the browser that shows the desktop has the GPU: this passes on to it what programs draw.
+if(NOT ANDROID AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+  file(GLOB PNTGPU_SOURCES CONFIGURE_DEPENDS ../driver/webgpu/*.cpp)
+  find_package(Threads REQUIRED)
+  add_executable(pntgpu ${PNTGPU_SOURCES} ../driver/gpu/bptc.cpp)
+  target_compile_options(pntgpu PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+  target_link_options(pntgpu PRIVATE -static)
+  target_link_libraries(pntgpu PRIVATE Threads::Threads)
+  find_library(ZLIB_STATIC libz.a)  # zlib1g-dev; without it what goes to the browser is not packed
+  if(ZLIB_STATIC)
+    target_compile_definitions(pntgpu PRIVATE WEBNT_ZLIB)
+    target_link_libraries(pntgpu PRIVATE ${ZLIB_STATIC})
+  endif()
 endif()

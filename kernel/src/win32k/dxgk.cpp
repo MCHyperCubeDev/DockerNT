@@ -21,6 +21,7 @@
 #include "../spawn.hpp"
 #include "../syscall.hpp"
 #include "../vm.hpp"
+#include "blend.hpp"
 #include "dcomp.hpp"
 #include "dxgk.hpp"
 #include "gpu.hpp"
@@ -28,6 +29,12 @@
 #include "internal.hpp"
 #include "win32k.hpp"
 #include "window.hpp"
+
+#if defined(__aarch64__)
+using Half = __fp16;
+#else
+using Half = _Float16;
+#endif
 
 namespace pn::win32k {
 
@@ -577,11 +584,6 @@ static void to_8_bits(const decltype(Object::what)& a, u64 memory, std::vector<u
                 to[x] = (v >> 30) * 0x55000000u | (v >> 2 & 0xFF) << 16 | (v >> 12 & 0xFF) << 8 | (v >> 22 & 0xFF);
             }
         } else {
-#if defined(__x86_64__)
-            using Half = _Float16;
-#else
-            using Half = __fp16;
-#endif
             const Half* in = gp<Half>(memory + u64(y) * a.pitch);
             auto level = [&](float v) { return u32{curve[static_cast<size_t>(v > 0 ? std::min(v, 1.0f) * 4096 : 0)]}; };
             for (u32 x = 0; x < a.width; ++x, in += 4) {
@@ -592,14 +594,23 @@ static void to_8_bits(const decltype(Object::what)& a, u64 memory, std::vector<u
     }
 }
 
+// What the browser keeps instead of pixels (driver/webgpu/draw.cpp), if this is that.
+static const gpu::KeptPicture* kept_picture(const Object& src) {
+    if (src.what.pitch < sizeof(gpu::KeptPicture)) return nullptr;
+    auto* k = gp<gpu::KeptPicture>(src.memory);
+    return k->magic[0] == k->kMagic[0] && k->magic[1] == k->kMagic[1] ? k : nullptr;
+}
+
 // A present to DirectComposition. The token at 0x168 {model, ...} says how: 2 is a frame of a swap
 // chain {fence value@0x178, surface handle@0x180}, 7 the end of drawing on the surfaces' texture.
 static NTSTATUS present_composed(Thread* th, u64 p, u32 flags, const std::shared_ptr<Object>& src, bool rgba, const std::vector<u32>& made) {
     u32 model = *gp<u32>(p + 0x168);
     auto& a = src->what;
-    auto f = new_frame(model == 2 ? size_t(a.width) * a.height : 0);
+    const auto* kept = kept_picture(*src);
+    auto f = new_frame(model == 2 && !kept ? size_t(a.width) * a.height : 0);
     f->width = static_cast<i32>(a.width);
     f->height = static_cast<i32>(a.height);
+    if (kept) f->gpu = kept->gpu, f->picture = kept->picture, f->serial = kept->serial;
     if (model == 7) {
         f->source = src;
         f->live = gp<u8>(src->memory);
@@ -610,6 +621,13 @@ static NTSTATUS present_composed(Thread* th, u64 p, u32 flags, const std::shared
     if (model != 2) {
         PN_INFO("[dxgk] present flags %x with token model %u is not supported", flags, model);
         return st::NOT_SUPPORTED;
+    }
+    if (kept) {
+        if (u32 n = *gp<u32>(p + 0x494); n && n <= 16) f->parts.assign(gp<Rect>(p + 0x498), gp<Rect>(p + 0x498) + n);
+        f->opaque = a.format == 88;
+        if (!show_frame(*gp<u64>(p + 0x180), f)) return st::INVALID_HANDLE;
+        frame_done(p, th);
+        return st::SUCCESS;
     }
     // The program may have drawn only some rectangles {count@0x494, up to 16 of them}; the rest stays as it was.
     std::vector<Rect> parts{{0, 0, f->width, f->height}};
@@ -632,6 +650,36 @@ static NTSTATUS present_composed(Thread* th, u64 p, u32 flags, const std::shared
     if (!show_frame(*gp<u64>(p + 0x180), f)) return st::INVALID_HANDLE;
     frame_done(p, th);
     return st::SUCCESS;
+}
+
+// A present to a window of a picture that the browser has: the desktop gets a hole there.
+static void present_kept(Window& w, const Object& src, const gpu::KeptPicture& k, const Rect& to, const Rect& from) {
+    const i32 cx = w.client().width(), cy = w.client().height(), width = static_cast<i32>(src.what.width), height = static_cast<i32>(src.what.height);
+    if (cx <= 0 || cy <= 0 || cx > 8192 || cy > 8192 || from.empty() || to.empty()) return;
+    const u32 surface = static_cast<u32>(w.hwnd) | 0x80000000;
+    Display::Kept news{k.gpu, surface, k.picture, k.serial, width, height, 1, {from}};
+    Layer l{k.gpu, surface, true, 256, {}, {}, intersect(to, {0, 0, cx, cy})};
+    auto set = [](float* f, const Rect& r) { f[0] = float(r.left), f[1] = float(r.top), f[2] = float(r.right), f[3] = float(r.bottom); };
+    if (to.width() == from.width() && to.height() == from.height()) {  // perhaps only a part of it is new
+        const Rect all{to.left - from.left, to.top - from.top, to.left - from.left + width, to.top - from.top + height};
+        set(l.from, {0, 0, width, height});
+        set(l.to, all);
+        l.clip = intersect(all, {0, 0, cx, cy});
+    } else {
+        set(l.from, from);
+        set(l.to, to);
+    }
+    if (!w.presented || w.over_w != cx || w.over_h != cy || w.layers.size() != 1 || !(w.layers[0] == l)) {
+        if (w.over) shm_free(reinterpret_cast<u64>(w.over));
+        w.over = gp<u32>(shm_alloc(u64(cx) * u64(cy) * 4));
+        w.over_w = cx, w.over_h = cy;
+        std::fill_n(w.over, size_t(cx) * cy, 0);
+        for (i32 y = l.clip.top; y < l.clip.bottom; ++y) std::fill(w.over + size_t(y) * cx + l.clip.left, w.over + size_t(y) * cx + l.clip.right, kHole);
+        w.layers.assign(1, l);
+        w.presented = w.top()->overlays = true;
+        damage(&w);
+    }
+    tell_kept(news);
 }
 
 // D3DKMT_PRESENT {hContext, hWindow@8, source@0x10, hSource@0x14, hDestination, colour@0x1C, destination rect@0x20,
@@ -666,6 +714,19 @@ NTSYS(NtGdiDdDDIPresent) {
     if (!w) return st::INVALID_PARAMETER;
     if (!(flags & 0x40)) to = Rect{0, 0, w->client().width(), w->client().height()};  // DstRectValid
     if (!(flags & 0x80)) from = Rect{0, 0, static_cast<i32>(a.width), static_cast<i32>(a.height)};  // SrcRectValid
+    if (const auto* kept = kept_picture(*src)) {
+        present_kept(*w, *src, *kept, to, from);
+        if (!(flags & 1)) frame_done(p, nullptr);
+        return st::SUCCESS;
+    }
+    if (w->presented) {  // it was drawn with the GPU before
+        if (w->over) shm_free(reinterpret_cast<u64>(w->over));
+        w->over = nullptr;
+        w->over_w = w->over_h = 0;
+        w->layers.clear();
+        w->presented = false;
+        damage(w);
+    }
     auto b = std::make_shared<Bitmap>();
     b->width = static_cast<i32>(a.width);
     b->height = static_cast<i32>(a.height);

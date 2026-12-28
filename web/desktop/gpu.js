@@ -1,0 +1,492 @@
+// Draws, with this computer's GPU, what one Windows program asks Direct3D for. pntgpu (driver/webgpu/draw.cpp) has turned it into
+// WebGPU's terms; this worker only carries out its lists: words of 32 bits, {what, bytes, ...}, a message for each submission.
+// The answers are {1, submission}: done; {2, number, bytes...}: what was read; {3, submission, counts...}; {4, 0, text}: an error.
+'use strict';
+
+const kQueries = 4096;
+const WANTED = ['depth32float-stencil8', 'bgra8unorm-storage', 'texture-compression-bc', 'float32-filterable', 'float32-blendable', 'indirect-first-instance',
+  'depth-clip-control', 'clip-distances', 'rg11b10ufloat-renderable', 'dual-source-blending', 'primitive-index', 'texture-formats-tier1'];
+const LIMITS = ['maxTextureDimension1D', 'maxTextureDimension2D', 'maxTextureDimension3D', 'maxTextureArrayLayers', 'maxBufferSize', 'maxUniformBufferBindingSize',
+  'maxStorageBufferBindingSize', 'maxVertexBuffers', 'maxVertexAttributes', 'maxVertexBufferArrayStride', 'maxInterStageShaderVariables', 'maxColorAttachments',
+  'maxColorAttachmentBytesPerSample', 'maxStorageBuffersPerShaderStage', 'maxStorageTexturesPerShaderStage', 'maxSampledTexturesPerShaderStage',
+  'maxSamplersPerShaderStage', 'maxUniformBuffersPerShaderStage', 'maxDynamicUniformBuffersPerPipelineLayout', 'maxBindingsPerBindGroup',
+  'maxComputeWorkgroupStorageSize', 'maxComputeInvocationsPerWorkgroup', 'maxComputeWorkgroupSizeX', 'maxComputeWorkgroupSizeY', 'maxComputeWorkgroupSizeZ'];
+
+class Gpu {
+  constructor(device, send) {
+    this.device = device;
+    this.send = send;
+    this.made = new Map();        // what pntgpu has a number for
+    this.helpers = new Map();     // pipelines of our own
+    this.spare = new Map();       // buffers to read from, by size
+    this.passing = [];            // buffers for this submission only
+    this.reads = [];
+    this.last = Promise.resolve();
+    this.failures = 0;
+    this.encoder = this.pass = null;
+    this.kept = new Map();        // what was presented last of each image: its number, and {texture, of, serial}
+    this.serial = 0;              // of the last of those
+    this.surfaces = new Map();    // what the kernel puts together from them
+    this.shown = new Map();       // the page's canvases with a part of a surface
+    this.asked = [];              // of the page, until the pictures have come that it speaks of
+    device.addEventListener('uncapturederror', e => { if (this.failures++ < 50) this.tell(e.error.message); });
+  }
+
+  static async open(send, number, packed) {
+    const adapter = await navigator.gpu?.requestAdapter({powerPreference: 'high-performance'});
+    if (!adapter) throw new Error('no WebGPU');
+    const requiredLimits = {};
+    for (const l of LIMITS) if (adapter.limits[l] !== undefined) requiredLimits[l] = adapter.limits[l];
+    const device = await adapter.requestDevice({requiredFeatures: WANTED.filter(f => adapter.features.has(f)), requiredLimits});
+    const gpu = new Gpu(device, send);
+    const features = [...device.features];
+    if (device.features.has('texture-formats-tier1') && await gpu.filters('r16unorm')) features.push('norm16-filterable');
+    send('webgpu\n' + features.join('\n') + (packed ? '\npacked' : '') + `\nnumber ${number}\n` + LIMITS.map(l => `${l} ${device.limits[l]}`).join('\n') + '\n');
+    return gpu;
+  }
+
+  async filters(format) {
+    const d = this.device;
+    d.pushErrorScope('validation');
+    const layout = d.createBindGroupLayout({entries: [{binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: {sampleType: 'float'}}]});
+    d.createBindGroup({layout, entries: [{binding: 0, resource: d.createTexture({size: [1, 1], format, usage: GPUTextureUsage.TEXTURE_BINDING}).createView()}]});
+    return !await d.popErrorScope();
+  }
+
+  answer(what, number, bytes = new Uint8Array()) {
+    const m = new Uint8Array(8 + bytes.byteLength);
+    new Uint32Array(m.buffer, 0, 2).set([what, number]);
+    m.set(bytes, 8);
+    this.send(m);
+  }
+  tell(text) { this.answer(4, 0, new TextEncoder().encode(text)); }
+
+  get commands() { return this.encoder ??= this.device.createCommandEncoder(); }
+  temporary(size, usage, mapped = false) {
+    const b = this.device.createBuffer({size: Math.max(4, size + 3 & ~3), usage, mappedAtCreation: mapped});
+    this.passing.push(b);
+    return b;
+  }
+
+  // ---- what there is ----
+
+  make(j) {
+    const d = this.device, get = id => this.made.get(id);
+    switch (j.k) {
+      case 'buffer': this.made.set(j.id, d.createBuffer({size: Math.max(4, j.size), usage: j.usage})); break;
+      case 'texture': this.made.set(j.id, d.createTexture(j.d)); break;
+      case 'view': this.made.set(j.id, get(j.of).createView(j.d)); break;
+      case 'sampler': this.made.set(j.id, d.createSampler(j.d)); break;
+      case 'shader': this.made.set(j.id, d.createShaderModule({code: j.code})); break;
+      case 'layout': this.made.set(j.id, d.createBindGroupLayout(j.d)); break;
+      case 'plan': this.made.set(j.id, d.createPipelineLayout({bindGroupLayouts: j.groups.map(g => g ? get(g) : this.nothing)})); break;
+      case 'render':
+        j.d.layout = get(j.plan);
+        j.d.vertex.module = get(j.vs);
+        j.d.fragment.module = j.ps ? get(j.ps) : this.shader('@fragment fn main() {}');
+        this.made.set(j.id, d.createRenderPipeline(j.d));
+        break;
+      case 'compute': this.made.set(j.id, d.createComputePipeline({layout: get(j.plan), compute: {module: get(j.cs)}})); break;
+      case 'resolve': this.resolve(j); break;
+      case 'mips': this.mips(j); break;
+      case 'clear': this.clear(j); break;
+      case 'rects': this.rects(j); break;
+    }
+  }
+  helper(key, f) {
+    let p = this.helpers.get(key);
+    if (!p) this.helpers.set(key, p = f());
+    return p;
+  }
+  shader(code) { return this.helper(code, () => this.device.createShaderModule({code})); }
+  get nothing() { return this.helper('nothing', () => this.device.createBindGroupLayout({entries: []})); }
+
+  // ---- what WebGPU has no command for ----
+
+  resolve(j) {
+    const from = this.made.get(j.from), to = this.made.get(j.to);
+    this.commands.beginRenderPass({colorAttachments: [{
+      view: from.createView({format: j.format, dimension: '2d', baseMipLevel: j.mip, mipLevelCount: 1, baseArrayLayer: j.layer, arrayLayerCount: 1, usage: 16}),
+      resolveTarget: to.createView({format: j.format, dimension: '2d', baseMipLevel: j.to_mip, mipLevelCount: 1, baseArrayLayer: j.to_layer, arrayLayerCount: 1, usage: 16}),
+      loadOp: 'load', storeOp: 'store'}]}).end();
+  }
+
+  target(texture, mip, layer, volume, format) {
+    const view = texture.createView({format, dimension: volume ? '3d' : '2d', baseMipLevel: mip, mipLevelCount: 1, baseArrayLayer: volume ? 0 : layer, arrayLayerCount: 1, usage: 16});
+    return volume ? {view, depthSlice: layer} : {view};
+  }
+  clear(j) {
+    const texture = this.made.get(j.of);
+    for (let i = 0; i < j.count; ++i)
+      this.commands.beginRenderPass({colorAttachments: [{...this.target(texture, j.mip, j.first + i, j.volume), clearValue: j.color, loadOp: 'clear', storeOp: 'store'}]}).end();
+  }
+
+  static whole = `@vertex fn vertex(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    return vec4<f32>(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0);
+}
+`;
+  mips(j) {
+    const texture = this.made.get(j.of), d = this.device;
+    const pipeline = this.helper(`mips ${j.format} ${j.volume}`, () => {
+      const module = this.shader(Gpu.whole + `@group(0) @binding(0) var t: texture_${j.volume ? '3d' : '2d'}<f32>;
+@group(0) @binding(1) var s: sampler;
+@group(0) @binding(2) var<uniform> at: vec4<f32>;
+@fragment fn fragment(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    return textureSampleLevel(t, s, ${j.volume ? 'vec3<f32>(p.xy * at.xy, at.z)' : 'p.xy * at.xy'}, 0.0);
+}
+`);
+      return d.createRenderPipeline({layout: 'auto', vertex: {module}, fragment: {module, targets: [{format: j.format}]}});
+    });
+    const sampler = this.helper('linear', () => d.createSampler({minFilter: 'linear', magFilter: 'linear'}));
+    for (let m = j.mip + 1; m < j.mip + j.mips; ++m) {
+      const w = Math.max(1, texture.width >> m), h = Math.max(1, texture.height >> m), depth = Math.max(1, j.count >> m);
+      for (let i = 0; i < (j.volume ? depth : j.count); ++i) {
+        const at = this.temporary(16, GPUBufferUsage.UNIFORM, true);
+        new Float32Array(at.getMappedRange()).set([1 / w, 1 / h, (i + 0.5) / depth, 0]);
+        at.unmap();
+        const source = texture.createView({format: j.format, dimension: j.volume ? '3d' : '2d', baseMipLevel: m - 1, mipLevelCount: 1, baseArrayLayer: j.volume ? 0 : j.first + i, arrayLayerCount: 1, usage: 4});
+        const pass = this.commands.beginRenderPass({colorAttachments: [{...this.target(texture, m, j.volume ? i : j.first + i, j.volume, j.format), loadOp: 'load', storeOp: 'store'}]});
+        pass.setPipeline(pipeline);
+        pass.setBindGroup(0, d.createBindGroup({layout: pipeline.getBindGroupLayout(0), entries: [{binding: 0, resource: source}, {binding: 1, resource: sampler}, {binding: 2, resource: {buffer: at}}]}));
+        pass.draw(3);
+        pass.end();
+      }
+    }
+  }
+
+  rects(j) {
+    const type = ['f32', 'u32', 'i32'][j.type], d = this.device;
+    const pipeline = this.helper(`rects ${j.format} ${j.samples}`, () => {
+      const module = this.shader(Gpu.whole + `@group(0) @binding(0) var<uniform> color: vec4<f32>;
+@fragment fn fragment() -> @location(0) vec4<${type}> {
+    return vec4<${type}>(color);
+}
+`);
+      return d.createRenderPipeline({layout: 'auto', vertex: {module}, multisample: {count: j.samples}, fragment: {module, targets: [{format: j.format}]}});
+    });
+    const color = this.temporary(16, GPUBufferUsage.UNIFORM, true);
+    new Float32Array(color.getMappedRange()).set(j.color);
+    color.unmap();
+    const pass = this.commands.beginRenderPass({colorAttachments: [{view: this.made.get(j.view), loadOp: 'load', storeOp: 'store'}]});
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, d.createBindGroup({layout: pipeline.getBindGroupLayout(0), entries: [{binding: 0, resource: {buffer: color}}]}));
+    for (const r of j.rects) pass.setScissorRect(...r), pass.draw(3);
+    pass.end();
+  }
+
+  // WebGPU copies whole words, and not within a buffer.
+  copy(from, at, to, where, bytes) {
+    const e = this.commands;
+    if (!((at | where | bytes) & 3)) {
+      if (from !== to) return e.copyBufferToBuffer(from, at, to, where, bytes);
+      const between = this.temporary(bytes, GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST);
+      e.copyBufferToBuffer(from, at, between, 0, bytes);
+      return e.copyBufferToBuffer(between, 0, to, where, bytes);
+    }
+    const from0 = at & ~3, to0 = where & ~3, some = (at + bytes + 3 & ~3) - from0, all = (where + bytes + 3 & ~3) - to0;
+    const usage = GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE;
+    const a = this.temporary(some, usage), b = this.temporary(all, usage), k = this.temporary(16, GPUBufferUsage.UNIFORM, true);
+    e.copyBufferToBuffer(from, from0, a, 0, some);
+    e.copyBufferToBuffer(to, to0, b, 0, all);
+    new Uint32Array(k.getMappedRange()).set([at - from0, where - to0, bytes, 0]);
+    k.unmap();
+    const pipeline = this.helper('bytes', () => this.device.createComputePipeline({layout: 'auto', compute: {module: this.shader(`
+@group(0) @binding(0) var<storage, read> a: array<u32>;
+@group(0) @binding(1) var<storage, read_write> b: array<u32>;
+@group(0) @binding(2) var<uniform> k: vec4<u32>;
+@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    let w = id.x + id.y * 65535u * 64u;
+    if (w >= arrayLength(&b)) { return; }
+    var v = b[w];
+    for (var i = 0u; i < 4u; i++) {
+        let at = w * 4u + i;
+        if (at < k.y || at >= k.y + k.z) { continue; }
+        let f = at - k.y + k.x;
+        v = insertBits(v, a[f / 4u] >> ((f & 3u) * 8u), i * 8u, 8u);
+    }
+    b[w] = v;
+}
+`)}}));
+    const pass = e.beginComputePass(), groups = Math.ceil(all / 256);
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, this.device.createBindGroup({layout: pipeline.getBindGroupLayout(0), entries: [a, b, k].map((buffer, binding) => ({binding, resource: {buffer}}))}));
+    pass.dispatchWorkgroups(Math.min(groups, 65535), Math.ceil(groups / 65535));
+    pass.end();
+    e.copyBufferToBuffer(b, 0, to, to0, all);
+  }
+
+  // ---- reading ----
+
+  place(size) {  // to read `size` bytes from later
+    size = size + 3 & ~3;
+    return this.spare.get(size)?.pop() ?? this.device.createBuffer({size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST});
+  }
+  async fetch({buffer, what, number, skip = 0, bytes}) {
+    try {
+      await buffer.mapAsync(GPUMapMode.READ);
+      const data = new Uint8Array(buffer.getMappedRange()).slice(skip, skip + bytes);
+      buffer.unmap();
+      const list = this.spare.get(buffer.size) ?? [];
+      if (list.length < 4) this.spare.set(buffer.size, list), list.push(buffer);
+      else buffer.destroy();
+      return () => this.answer(what, number, data);
+    } catch (e) {
+      return () => this.tell(`reading: ${e.message}`);
+    }
+  }
+
+  submit(number, counts) {
+    if (counts) {
+      const between = this.temporary(counts * 8, GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC), buffer = this.place(counts * 8);
+      this.commands.resolveQuerySet(this.queries, 0, counts, between, 0);
+      this.commands.copyBufferToBuffer(between, 0, buffer, 0, counts * 8);
+      this.reads.push({buffer, what: 3, number, bytes: counts * 8});
+    }
+    if (this.encoder) this.device.queue.submit([this.encoder.finish()]);
+    this.encoder = null;
+    this.look();
+    for (const b of this.passing) b.destroy();
+    this.passing = [];
+    const all = this.reads.length ? Promise.all(this.reads.map(r => this.fetch(r))) : this.device.queue.onSubmittedWorkDone().then(() => []);
+    this.reads = [];
+    this.last = Promise.all([this.last, all]).then(([, answers]) => {
+      for (const f of answers) f();
+      this.answer(1, number);
+    });
+  }
+  get queries() { return this.helper('queries', () => this.device.createQuerySet({type: 'occlusion', count: kQueries})); }
+
+  begin(w, f, i) {
+    const get = id => this.made.get(id), n = w[i], colors = [];
+    for (let k = 0, p = i + 1; k < n; ++k, p += 7) {
+      if (!w[p]) {
+        colors.push(null);
+        continue;
+      }
+      const c = {view: get(w[p]), loadOp: w[p + 2] ? 'clear' : 'load', storeOp: 'store'};
+      if (w[p + 1] !== 0xFFFFFFFF) c.depthSlice = w[p + 1];
+      if (w[p + 2]) c.clearValue = [f[p + 3], f[p + 4], f[p + 5], f[p + 6]];
+      colors.push(c);
+    }
+    const p = i + 1 + n * 7, d = {colorAttachments: colors, occlusionQuerySet: this.queries}, flags = w[p + 1];
+    if (w[p]) {
+      const a = d.depthStencilAttachment = {view: get(w[p])};
+      if (flags & 16) a.depthReadOnly = true;
+      else if (flags & 1) a.depthLoadOp = flags & 4 ? 'clear' : 'load', a.depthStoreOp = 'store', a.depthClearValue = f[p + 2];
+      if (flags & 32) a.stencilReadOnly = true;
+      else if (flags & 2) a.stencilLoadOp = flags & 8 ? 'clear' : 'load', a.stencilStoreOp = 'store', a.stencilClearValue = w[p + 3];
+    }
+    this.pass = this.commands.beginRenderPass(d);
+  }
+
+  // ---- a submission ----
+
+  run(message) {
+    const w = new Uint32Array(message), f = new Float32Array(message), s = new Int32Array(message), bytes = new Uint8Array(message);
+    const get = id => this.made.get(id), text = new TextDecoder();
+    for (let at = 0; at < w.length; at += w[at + 1] >> 2) try {
+      const i = at + 2, end = at + (w[at + 1] >> 2), p = this.pass;
+      switch (w[at]) {
+        case 1: this.make(JSON.parse(text.decode(bytes.subarray(i * 4 + 4, i * 4 + 4 + w[i])))); break;
+        case 2: this.device.queue.writeBuffer(get(w[i]), w[i + 1], message, i * 4 + 8, (end - i) * 4 - 8); break;
+        case 3: {
+          const entries = [];
+          for (let k = 0, e = i + 3; k < w[i + 2]; ++k, e += 5)
+            entries.push({binding: w[e], resource: w[e + 1] ? get(w[e + 2]) : {buffer: get(w[e + 2]), offset: w[e + 3], size: w[e + 4]}});
+          this.made.set(w[i], this.device.createBindGroup({layout: get(w[i + 1]), entries}));
+          break;
+        }
+        case 4: {
+          const b = this.temporary(w[i + 2], w[i + 1], true);
+          new Uint8Array(b.getMappedRange()).set(bytes.subarray(i * 4 + 12, i * 4 + 12 + w[i + 2]));
+          b.unmap();
+          this.made.set(w[i], b);
+          this.short.push(w[i]);
+          break;
+        }
+        case 5: this.begin(w, f, i); break;
+        case 6: p.end(); this.pass = null; break;
+        case 7: p.setPipeline(get(w[i])); break;
+        case 8: p.setBindGroup(w[i], get(w[i + 1]), w, i + 3, w[i + 2]); break;
+        case 9: p.setVertexBuffer(w[i], get(w[i + 1]), w[i + 2]); break;
+        case 10: p.setIndexBuffer(get(w[i]), w[i + 1] ? 'uint32' : 'uint16', w[i + 2]); break;
+        case 11: p.setViewport(f[i], f[i + 1], f[i + 2], f[i + 3], f[i + 4], f[i + 5]); break;
+        case 12: p.setScissorRect(w[i], w[i + 1], w[i + 2], w[i + 3]); break;
+        case 13: p.setBlendConstant([f[i], f[i + 1], f[i + 2], f[i + 3]]); break;
+        case 14: p.setStencilReference(w[i]); break;
+        case 15: p.draw(w[i], w[i + 1], w[i + 2], w[i + 3]); break;
+        case 16: p.drawIndexed(w[i], w[i + 1], w[i + 2], s[i + 3], w[i + 4]); break;
+        case 17: w[i + 2] ? p.drawIndexedIndirect(get(w[i]), w[i + 1]) : p.drawIndirect(get(w[i]), w[i + 1]); break;
+        case 18: this.pass = this.commands.beginComputePass(); break;
+        case 19: p.dispatchWorkgroups(w[i], w[i + 1], w[i + 2]); break;
+        case 20: p.dispatchWorkgroupsIndirect(get(w[i]), w[i + 1]); break;
+        case 21: this.copy(get(w[i]), w[i + 1], get(w[i + 2]), w[i + 3], w[i + 4]); break;
+        case 22: {
+          const from = {texture: get(w[i]), mipLevel: w[i + 1], origin: [w[i + 2], w[i + 3], w[i + 4]]};
+          const to = {texture: get(w[i + 5]), mipLevel: w[i + 6], origin: [w[i + 7], w[i + 8], w[i + 9]]}, size = [w[i + 10], w[i + 11], w[i + 12]];
+          if (!w[i + 13]) {
+            this.commands.copyTextureToTexture(from, to, size);
+          } else {  // formats of the same size, of which WebGPU does not know that
+            const between = {buffer: this.temporary(w[i + 13] * w[i + 14] * size[2], GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST), bytesPerRow: w[i + 13], rowsPerImage: w[i + 14]};
+            this.commands.copyTextureToBuffer(from, between, size);
+            this.commands.copyBufferToTexture(between, to, size);
+          }
+          break;
+        }
+        case 23: {
+          const buffer = this.temporary(w[i + 10], GPUBufferUsage.COPY_SRC, true);
+          new Uint8Array(buffer.getMappedRange()).set(bytes.subarray(i * 4 + 44, i * 4 + 44 + w[i + 10]));
+          buffer.unmap();
+          this.commands.copyBufferToTexture({buffer, bytesPerRow: w[i + 8], rowsPerImage: w[i + 9]}, {texture: get(w[i]), mipLevel: w[i + 1], origin: [w[i + 2], w[i + 3], w[i + 4]]}, [w[i + 5], w[i + 6], w[i + 7]]);
+          break;
+        }
+        case 24: {
+          const size = w[i + 9] * w[i + 10] * w[i + 8], buffer = this.place(size);
+          this.commands.copyTextureToBuffer({texture: get(w[i + 1]), mipLevel: w[i + 2], origin: [w[i + 3], w[i + 4], w[i + 5]], aspect: w[i + 11] ? 'depth-only' : 'all'},
+            {buffer, bytesPerRow: w[i + 9], rowsPerImage: w[i + 10]}, [w[i + 6], w[i + 7], w[i + 8]]);
+          this.reads.push({buffer, what: 2, number: w[i], bytes: size});
+          break;
+        }
+        case 25: {
+          const from = w[i + 2] & ~3, skip = w[i + 2] - from, size = skip + w[i + 3] + 3 & ~3, buffer = this.place(size);
+          this.commands.copyBufferToBuffer(get(w[i + 1]), from, buffer, 0, size);
+          this.reads.push({buffer, what: 2, number: w[i], skip, bytes: w[i + 3]});
+          break;
+        }
+        case 26:
+          this.submit(w[i], w[i + 1]);
+          for (const id of this.short) this.made.delete(id);
+          this.short = [];
+          break;
+        case 27: p.beginOcclusionQuery(w[i]); break;
+        case 28: p.endOcclusionQuery(); break;
+        case 29:
+          for (let k = i; k < end; ++k) {
+            const o = get(w[k]);
+            if (o instanceof GPUTexture || o instanceof GPUBuffer) o.destroy();
+            this.made.delete(w[k]);
+            for (const [picture, p] of this.kept) if (p.of === w[k]) setTimeout(() => {  // the page may still ask for it
+              p.texture.destroy();
+              if (this.kept.get(picture) === p) this.kept.delete(picture);
+            }, 5000);
+          }
+          break;
+        case 30: this.keep(w.subarray(i, end)); break;
+      }
+    } catch (e) {  // the rest may still be good, and the program waits for the end
+      if (this.failures++ < 50) this.tell(`command ${w[at]}: ${e.message}`);
+    }
+  }
+
+  // ---- what is seen ----
+  // Presented pictures stay here. The page tells which of them, and what parts, went to which surface (DirectComposition's, or
+  // that of a window), and in which canvas a surface is to be seen.
+
+  keep([of, layer, width, height, picture, serial]) {
+    const from = this.made.get(of), format = from.format.replace('-srgb', '');
+    let p = this.kept.get(picture);
+    if (!p || p.of !== of) {
+      p = {of, texture: this.device.createTexture({size: [width, height], format, usage: GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST})};
+      this.kept.set(picture, p);
+    }
+    this.commands.copyTextureToTexture({texture: from, origin: [0, 0, layer]}, {texture: p.texture}, [width, height]);
+    this.serial = serial;
+  }
+
+  page(message) {
+    this.asked.push(message);
+    this.look();
+  }
+  look() {  // not while commands are being gathered: only between submissions
+    if (this.encoder) return;
+    const changed = new Set();
+    while (this.asked.length && !(this.asked[0].serial > this.serial)) {
+      const m = this.asked.shift();
+      if (m.kept) this.put(m), changed.add(m.surface);
+      else if (m.gone) this.surfaces.get(m.gone)?.texture.destroy(), this.surfaces.delete(m.gone);
+      else if (m.hide) this.shown.delete(m.hide);
+      else this.show(m), changed.add(m.surface);
+    }
+    if (changed.size) for (const s of this.shown.values()) if (changed.has(s.surface)) this.paint(s);
+    if (this.encoder) this.device.queue.submit([this.encoder.finish()]);
+    this.encoder = null;
+  }
+  put({surface, picture, width, height, parts}) {
+    const p = this.kept.get(picture)?.texture;
+    if (!p) return;
+    width = Math.min(width, p.width), height = Math.min(height, p.height);
+    let s = this.surfaces.get(surface);
+    if (!s || s.texture.width !== width || s.texture.height !== height || s.texture.format !== p.format) {
+      s?.texture.destroy();
+      s = {texture: this.device.createTexture({size: [width, height], format: p.format, usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING})};
+      this.surfaces.set(surface, s);
+      parts = [];
+    }
+    for (let [l, t, r, b] of parts.length ? parts : [[0, 0, width, height]]) {
+      l = Math.max(0, l), t = Math.max(0, t), r = Math.min(width, r), b = Math.min(height, b);
+      if (l < r && t < b) this.commands.copyTextureToTexture({texture: p, origin: [l, t]}, {texture: s.texture, origin: [l, t]}, [r - l, b - t]);
+    }
+  }
+  show({show, canvas, surface, x, y, width, height, opaque}) {
+    let s = this.shown.get(show);
+    if (canvas) this.shown.set(show, s = {canvas, context: canvas.getContext('webgpu')});
+    if (!s) return;
+    if (canvas || s.opaque !== opaque)
+      s.context.configure({device: this.device, format: navigator.gpu.getPreferredCanvasFormat(), alphaMode: opaque ? 'opaque' : 'premultiplied'});
+    if (s.canvas.width !== width || s.canvas.height !== height) s.canvas.width = width, s.canvas.height = height;
+    Object.assign(s, {surface, x, y, opaque});
+  }
+  paint({context, surface, x, y}) {
+    const s = this.surfaces.get(surface), d = this.device;
+    if (!s) return;
+    const format = navigator.gpu.getPreferredCanvasFormat();
+    const pipeline = this.helper('show', () => {
+      const module = this.shader(Gpu.whole + `@group(0) @binding(0) var t: texture_2d<f32>;
+@group(0) @binding(1) var<uniform> at: vec4<i32>;
+@fragment fn fragment(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    return textureLoad(t, vec2<i32>(p.xy) + at.xy, 0);
+}
+`);
+      return d.createRenderPipeline({layout: 'auto', vertex: {module}, fragment: {module, targets: [{format}]}});
+    });
+    const at = this.temporary(16, GPUBufferUsage.UNIFORM, true);
+    new Int32Array(at.getMappedRange()).set([x, y, 0, 0]);
+    at.unmap();
+    const pass = this.commands.beginRenderPass({colorAttachments: [{view: context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store'}]});
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, d.createBindGroup({layout: pipeline.getBindGroupLayout(0), entries: [{binding: 0, resource: s.texture.createView()}, {binding: 1, resource: {buffer: at}}]}));
+    pass.draw(3);
+    pass.end();
+  }
+
+  short = [];  // numbers for this submission only
+}
+
+// The page starts one of these for each program that draws, with the address to get the lists from. What it says after that is
+// what is to be seen of the program's pictures.
+const early = [];
+self.onmessage = async ({data: {address}}) => {
+  let gpu;
+  self.onmessage = ({data}) => gpu ? gpu.page(data) : early.push(data);
+  const socket = new WebSocket(address);
+  socket.binaryType = 'arraybuffer';
+  const opened = new Promise((good, bad) => { socket.onopen = good; socket.onerror = socket.onclose = () => bad(new Error('no connection')); });
+  const waiting = [];
+  socket.onmessage = e => gpu ? gpu.run(e.data) : waiting.push(e.data);
+  try {
+    await opened;
+    socket.onclose = () => {
+      self.postMessage('ended');
+      self.close();
+    };
+    gpu = await Gpu.open(m => { if (socket.readyState === WebSocket.OPEN) socket.send(m); }, Number(address.match(/\d+$/)[0]), socket.extensions.includes('permessage-deflate'));
+    gpu.device.lost.then(() => socket.close());
+    for (const m of waiting) gpu.run(m);
+    for (const m of early) gpu.page(m);
+  } catch (e) {
+    console.error('gpu.js', e);
+    socket.close();
+    self.postMessage('ended');
+    self.close();
+  }
+};

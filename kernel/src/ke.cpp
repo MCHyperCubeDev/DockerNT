@@ -21,6 +21,7 @@
 
 #include "console.hpp"
 #include "file.hpp"
+#include "hostinfo.hpp"
 #include "log.hpp"
 #include "nt/condrv.hpp"
 #include "nt/alpc.hpp"
@@ -90,9 +91,9 @@ void leave_jobs(Cell* process) {
     if (first) unref(first);
 }
 
-void drop(Cell* c, u64 bits) {
-    c->holders &= ~bits;
-    if (c->holders || c->in_flight.load()) return;
+void drop(Cell* c, int slot) {
+    c->holders.remove(slot);
+    if (c->holders.any() || c->in_flight.load()) return;
     State& s = state();
     if (c->type == ObjType::Job) {
         Job* j = c->job;
@@ -116,12 +117,6 @@ socklen_t address_of(i32 host_pid, sockaddr_un& a) {
     a.sun_family = AF_UNIX;
     int n = std::snprintf(a.sun_path + 1, sizeof a.sun_path - 1, "pnt-%llx-%d", (unsigned long long)session_id(), host_pid);
     return static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + 1 + static_cast<size_t>(n));
-}
-
-void block_signals() {
-    sigset_t all;
-    sigfillset(&all);
-    pthread_sigmask(SIG_BLOCK, &all, nullptr);
 }
 
 }  // namespace
@@ -180,17 +175,14 @@ void end_members(Job* job, u32 status, i32 but) {
 
 void lock() { state().lock.lock(); }
 void unlock() { state().lock.unlock(); }
-u64 my_slot_bit() { return g_slot < 0 ? 0 : 1ull << g_slot; }
 
-void wake_holders(u64 slots) {
-    slots &= ~my_slot_bit();
+void wake_holders(const Slots& slots) {
     State& s = state();
-    while (slots) {
-        int i = __builtin_ctzll(slots);
-        slots &= slots - 1;
+    slots.each([&](int i) {
+        if (i == g_slot) return;
         s.slots[i].seq.fetch_add(1);
         futex(&s.slots[i].seq, FUTEX_WAKE, 0x7FFFFFFF);
-    }
+    });
 }
 
 void changed(Cell* c) { wake_holders(c->holders); }
@@ -201,7 +193,7 @@ static void ring(Slot& s) {
 }
 
 void mail(Cell* c) {
-    for (u64 slots = c->holders; slots; slots &= slots - 1) ring(state().slots[__builtin_ctzll(slots)]);
+    c->holders.each([](int i) { ring(state().slots[i]); });
 }
 
 void mail_self() {
@@ -227,7 +219,7 @@ void wait_mail(u32 seen, const std::chrono::steady_clock::time_point* deadline) 
 
 static void adopt(Cell* c, const std::shared_ptr<Object>& o) {
     o->cell = c;
-    c->holders |= my_slot_bit();
+    c->holders.add(Slots::of(g_slot));
     proxies()[c] = o;
     if (!c->name.empty()) o->name = str(c->name);
 }
@@ -363,20 +355,20 @@ void release(Cell* c) {
     // already, the cell is gone, or belongs to others by now.
     if (g_detached || it == proxies().end() || !it->second.expired()) return;
     proxies().erase(it);
-    drop(c, my_slot_bit());
+    drop(c, g_slot);
 }
 
 void thread_ended(u64 tid) {
     Guard g;
-    u64 wake = 0;
+    Slots wake;
     for (Cell* c = state().cells; c; c = c->next)
         if (c->type == ObjType::Mutant && c->owner == tid) {
             c->owner = 0;
             c->recursion = 0;
             c->abandoned = true;
-            wake |= c->holders;
+            wake.add(c->holders);
         }
-    if (wake) wake_holders(wake);
+    wake_holders(wake);
 }
 
 // ---- names --------------------------------------------------------------------------------
@@ -433,13 +425,19 @@ u64 boot_time() {
 }
 
 void attach(u64 parent_pid) {
-    Guard g;
     State& s = state();
-    for (int i = 0; i < kMaxProcesses && g_slot < 0; ++i)
-        if (!s.slots[i].host_pid) g_slot = i;
+    for (int tries = 0; g_slot < 0; ++tries) {
+        if (tries) reap_dead();  // the host does so only now and then
+        Guard g;
+        for (int i = 0; i < kMaxProcesses && g_slot < 0; ++i)
+            if (!s.slots[i].host_pid) g_slot = i;
+        if (g_slot >= 0) s.slots[g_slot].host_pid = getpid();
+        else if (tries) break;
+    }
+    // Not with the lock held: who comes next would have to find out first that its owner is dead.
     if (g_slot < 0) fatal("too many processes in the session");
+    Guard g;
     Slot& me = s.slots[g_slot];
-    me.host_pid = getpid();
     Cell* c = new_cell(ObjType::Process);
     c->pid = static_cast<u64>(getpid()) * 8;
     c->host_pid = getpid();
@@ -453,27 +451,30 @@ void detach(u32 status) {
     if (g_slot < 0) return;
     State& s = state();
     Slot& me = s.slots[g_slot];
-    u64 bit = my_slot_bit(), pid = static_cast<u64>(getpid()) * 8, wake = 0;
+    const u64 pid = static_cast<u64>(getpid()) * 8;
+    const int slot = g_slot;
+    Slots wake;
     me.process->exit_status = status;
     leave_jobs(me.process);
     // Threads that are still running may use a cell once more; the memory is not theirs any longer,
     // so nothing of this process may touch the state after this.
     for (Cell *c = s.cells, *next; c; c = next) {
         next = c->next;
-        if (!(c->holders & bit)) continue;
+        if (!c->holders.has(slot)) continue;
         if (c->type == ObjType::Mutant && c->owner && process_of_thread(c->owner) == pid) {
             c->owner = 0;
             c->recursion = 0;
             c->abandoned = true;
         }
-        wake |= c->holders;
-        drop(c, bit);
+        wake.add(c->holders);
+        drop(c, slot);
     }
     me.process = nullptr;
     me.host_pid = 0;
     g_slot = -1;
     g_detached = true;
-    wake_holders(wake & ~bit);
+    wake.remove(slot);
+    wake_holders(wake);
 }
 
 void kill_all() {
@@ -500,23 +501,24 @@ void reap_dead() {
         Guard g;
         Slot& s = state().slots[i];
         if (s.host_pid != pid) continue;
-        u64 bit = 1ull << i, wake = 0;
+        Slots wake;
         if (s.process && s.process->exit_status == st::PENDING) s.process->exit_status = 0xC0000005;
         if (s.process) leave_jobs(s.process);
         for (Cell *c = state().cells, *next; c; c = next) {
             next = c->next;
-            if (!(c->holders & bit)) continue;
+            if (!c->holders.has(i)) continue;
             if (c->type == ObjType::Mutant && c->owner && kill(static_cast<pid_t>(c->owner / 8), 0) != 0) {
                 c->owner = 0;
                 c->recursion = 0;
                 c->abandoned = true;
             }
-            wake |= c->holders;
-            drop(c, bit);
+            wake.add(c->holders);
+            drop(c, i);
         }
         s.process = nullptr;
         s.host_pid = 0;
-        wake_holders(wake & ~bit);
+        wake.remove(i);
+        wake_holders(wake);
     }
 }
 
@@ -543,7 +545,7 @@ std::shared_ptr<Process> open_process(u64 pid, bool ended) {
         if (c->pid == pid) return std::static_pointer_cast<Process>(proxy(c));
     // A process that ended keeps its id while somebody has a handle to it.
     for (Cell* c = ended ? state().cells : nullptr; c; c = c->next)
-        if (c->type == ObjType::Process && c->pid == pid && c->holders) return std::static_pointer_cast<Process>(proxy(c));
+        if (c->type == ObjType::Process && c->pid == pid && c->holders.any()) return std::static_pointer_cast<Process>(proxy(c));
     return nullptr;
 }
 
@@ -868,10 +870,8 @@ void listen_loop(int listener) {
             if (errno == EINTR || errno == ECONNABORTED) continue;
             return;
         }
-        ucred who{};
-        socklen_t n = sizeof who;
         Message q, a;
-        if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &who, &n) == 0 && who.uid == getuid() && receive_message(fd, q)) {
+        if (same_user(fd) && receive_message(fd, q)) {
             answer(q, a);
             send_message(fd, a);
         }

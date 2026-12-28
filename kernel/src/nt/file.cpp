@@ -1265,7 +1265,7 @@ static NTSTATUS create_section(Call& c, u64 handle_out, u32 access, u64 attrs, u
         s = read_image_info(sec->fd, sec->img);
         if (!nt_success(s)) return st::INVALID_IMAGE_FORMAT;
         if (!sec->img.runs()) {
-            PN_INFO("[section] %s is not ARM64 (machine 0x%x)", narrow(f->nt_path).c_str(), sec->img.machine);
+            PN_INFO("[section] %s is for another processor (machine 0x%x)", narrow(f->nt_path).c_str(), sec->img.machine);
             return st::INVALID_IMAGE_FORMAT;
         }
         sec->size = sec->img.size_of_image;
@@ -1286,7 +1286,12 @@ static NTSTATUS create_section(Call& c, u64 handle_out, u32 access, u64 attrs, u
             fstat(f->fd, &sb);
             if (!size) size = sb.st_size;
             if (!size) return 0xC0000156;  // STATUS_MAPPED_FILE_SIZE_ZERO
-            if (size > static_cast<u64>(sb.st_size) && wants_write(f->access)) ftruncate(f->fd, size);
+            if (size > static_cast<u64>(sb.st_size)) {
+                // Only a section that can be written makes its file longer. What lies past the end cannot be read: a program
+                // that finds a cache cut short has to be told, or it crashes on it.
+                if (!wants_write(f->access) || !(prot & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE))) return st::SECTION_TOO_BIG;
+                if (ftruncate(f->fd, static_cast<off_t>(size)) != 0) return st::SECTION_NOT_EXTENDED;
+            }
             sec->use_file(reopen_file(f->fd));
             sec->host_path = f->host_path;
             sec->nt_path = f->nt_path;

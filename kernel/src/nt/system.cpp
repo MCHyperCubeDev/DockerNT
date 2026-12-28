@@ -181,7 +181,7 @@ static NTSTATUS system_info(u32 cls, u64 buf, u32 len, u32* ret) {
             struct {
                 u16 Architecture, Level, Revision, MaximumProcessors;
                 u32 FeatureBits;
-            } p{kNativeProcessorArchitecture, kNativeProcessorArchitecture==9?u16(6):u16(0x0D), 0x0001, static_cast<u16>(g_config.cpus), 0};
+            } p{12, 0x0D, 0x0001, static_cast<u16>(g_config.cpus), 0};
             return put_fixed(buf, len, ret, p);
         }
         case 0x02: {  // SystemPerformanceInformation: zeros with plausible memory counts
@@ -362,11 +362,11 @@ NTSYS(NtQuerySystemInformationEx) {
     u32 len = c.arg32(4);
     u32* ret = out_ptr<u32>(c.arg(5));
     if (cls == 0xB5 || cls == 0xE6) {  // SystemSupportedProcessorArchitectures(2), for the process whose handle comes in
-        // {Machine:16, KernelMode:1, UserMode:1, Native:1, Process:1, ...}, up to an empty entry: ARM64 only.
+        // {Machine:16, KernelMode:1, UserMode:1, Native:1, Process:1, ...}, up to an empty entry: this processor's only.
         if (ret) *ret = 8;
         if (len < 8) return st::BUFFER_TOO_SMALL;
         std::memset(gp<void>(buf), 0, std::min<u32>(len, 0x14));
-        *gp<u32>(buf) = 0xF0000 | kNativeMachine;
+        *gp<u32>(buf) = 0xF0000 | arch::kMachine;
         return st::SUCCESS;
     }
     if (cls == 0x6B) {  // SystemLogicalProcessorAndGroupInformation

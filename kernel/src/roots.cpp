@@ -1,6 +1,6 @@
-// The certificate authorities the phone trusts, as Windows' store of third-party roots:
+// The certificate authorities the phone or the server trusts, as Windows' store of third-party roots:
 // SOFTWARE\Microsoft\SystemCertificates\AuthRoot\Certificates\<SHA-1>, value Blob. Windows would
-// fetch that store's content from Microsoft as it is needed; Android keeps its own up to date.
+// fetch that store's content from Microsoft as it is needed; the system keeps its own up to date.
 #include "roots.hpp"
 
 #include <dirent.h>
@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <set>
 #include <sstream>
 
 namespace pn {
@@ -66,7 +67,8 @@ std::string certificate_in(const std::string& pem) {
 
 std::vector<Root> host_roots() {
     std::vector<Root> roots;
-    for (const char* dir : {"/apex/com.android.conscrypt/cacerts", "/system/etc/security/cacerts"}) {
+    std::set<std::string> seen;
+    for (const char* dir : {"/apex/com.android.conscrypt/cacerts", "/system/etc/security/cacerts", "/etc/ssl/certs"}) {
         DIR* d = opendir(dir);
         if (!d) continue;
         while (dirent* e = readdir(d)) {
@@ -80,6 +82,7 @@ std::vector<Root> host_roots() {
             u32 head[3] = {32, 1, static_cast<u32>(der.size())};
             Root r;
             r.name = sha1_hex(der);
+            if (!seen.insert(r.name).second) continue;  // Debian has each under two names
             r.blob.assign(reinterpret_cast<u8*>(head), reinterpret_cast<u8*>(head) + sizeof head);
             r.blob.insert(r.blob.end(), der.begin(), der.end());
             roots.push_back(std::move(r));

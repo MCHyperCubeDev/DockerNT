@@ -30,7 +30,7 @@ try{
   return dark;
  },{x,y});
  assert(pixel>0,'real OK button should contain text/border pixels');
- await page.screenshot({path:'build/kernel-x64/live-test/browser-before.png',fullPage:true});
+ await page.screenshot({path:'build/linux-x64/live-test/browser-before.png',fullPage:true});
  const [down,up]=await Promise.all([
   page.waitForResponse(r=>r.url().endsWith('/input')&&r.request().postDataJSON()?.buttons===1),
   page.waitForResponse(r=>r.url().endsWith('/input')&&r.request().postDataJSON()?.buttons===0),
@@ -39,5 +39,5 @@ try{
  assert.equal(down.status(),204);assert.equal(up.status(),204);
  console.log('PASS: browser click POSTs reached isolated live NT input bridge');
  await page.waitForTimeout(400);
- await page.screenshot({path:'build/kernel-x64/live-test/browser-after.png',fullPage:true});
+ await page.screenshot({path:'build/linux-x64/live-test/browser-after.png',fullPage:true});
 }finally{await browser.close();}

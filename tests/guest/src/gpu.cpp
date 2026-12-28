@@ -617,6 +617,40 @@ static void deferred(Dev& v, Out&) {
     v.c->ExecuteCommandList(l, FALSE);
 }
 
+// Video as Chrome brings it: into a texture of two planes, by a staging texture and by an update, copied, and drawn from views of each plane.
+static void video(Dev& v, Out&) {
+    enum { W = 64, H = 32 };
+    static const char x[] = "Texture2D<float> l : register(t0); Texture2D<float2> c : register(t1); SamplerState s : register(s0);\n"
+        "float4 yuv(V i) : SV_Target { return float4(l.Sample(s, i.t), c.Sample(s, i.t), 1); }\n";
+    D3D11_TEXTURE2D_DESC t = {W, H, 1, 1, DXGI_FORMAT_NV12, {1, 0}, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_WRITE | D3D11_CPU_ACCESS_READ, 0};
+    ID3D11Texture2D *staging = 0, *first = 0, *second = 0;
+    CK(v.d->CreateTexture2D(&t, 0, &staging));
+    D3D11_MAPPED_SUBRESOURCE m;
+    CK(v.c->Map(staging, 0, D3D11_MAP_WRITE, 0, &m));
+    for (UINT y = 0; y < H * 3 / 2; ++y)
+        for (UINT k = 0; k < W; ++k) ((u8*)m.pData)[y * m.RowPitch + k] = u8(y < H ? k * 3 + y : k & 1 ? 255 - k * 2 : y * 5);
+    v.c->Unmap(staging, 0);
+    t.Usage = D3D11_USAGE_DEFAULT, t.CPUAccessFlags = 0, t.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    CK(v.d->CreateTexture2D(&t, 0, &first));
+    CK(v.d->CreateTexture2D(&t, 0, &second));
+    v.c->CopyResource(first, staging);
+    static u8 p[16 * 12];
+    for (UINT i = 0; i < sizeof p; ++i) p[i] = u8(i < 128 ? 200 : i * 7);
+    D3D11_BOX b = {16, 8, 0, 32, 16, 1};
+    v.c->UpdateSubresource(first, 0, &b, p, 16, 0);
+    v.c->CopyResource(second, first);
+    ID3D11ShaderResourceView* r[2] = {};
+    for (int i = 0; i < 2; ++i) {
+        D3D11_SHADER_RESOURCE_VIEW_DESC d = {};
+        d.Format = i ? DXGI_FORMAT_R8G8_UNORM : DXGI_FORMAT_R8_UNORM, d.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, d.Texture2D.MipLevels = 1;
+        CK(v.d->CreateShaderResourceView(second, &d, &r[i]));
+    }
+    v.c->PSSetShaderResources(0, 2, r);
+    sampler(v, D3D11_FILTER_MIN_MAG_MIP_POINT, D3D11_TEXTURE_ADDRESS_CLAMP);
+    shaders(v, x, "full", "yuv");
+    v.c->Draw(3, 0);
+}
+
 static const struct {
     const char* name;
     void (*draw)(Dev&, Out&);
@@ -628,7 +662,7 @@ static const struct {
     {"depth", depth, 2, 60}, {"stencil", stencil, 2, 60}, {"depth read", depth_read, 2, 60}, {"alpha", alpha, 2, 60}, {"factor", factor, 2, 60}, {"subtract", subtract, 2, 60}, {"mask", mask, 2, 60}, {"dual source", dual, 2, 0},
     {"multisample", multisample, 6, 200}, {"instances", instances, 1, 0}, {"raster", raster, 2, 60}, {"strip", strip, 2, 60}, {"geometry", geometry, 1, 60}, {"tessellation", tessellation, 4, 200},
     {"compute", compute, 1, 0}, {"append", append, 1, 0}, {"indirect", indirect, 2, 60}, {"stream output", stream, 2, 60}, {"queries", queries, 1, 0}, {"dynamic", dynamic, 1, 60}, {"copies", copies, 1, 0},
-    {"cube", cube, 1, 60}, {"volume", volume, 3, 0}, {"layers", layers, 1, 0}, {"targets", targets, 1, 0}, {"buffers", buffers, 1, 0}, {"arithmetic", arithmetic, 2, 40}, {"deferred", deferred, 2, 60},
+    {"cube", cube, 1, 60}, {"volume", volume, 3, 0}, {"layers", layers, 1, 0}, {"targets", targets, 1, 0}, {"buffers", buffers, 1, 0}, {"arithmetic", arithmetic, 2, 40}, {"deferred", deferred, 2, 60}, {"video", video, 1, 0},
 };
 
 static void run(Dev& v, void (*draw)(Dev&, Out&), Out& o) {

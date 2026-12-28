@@ -47,7 +47,7 @@ void close_from(int lowest, int keep, int keep_end) {
 }
 
 long copy_range(int from, long long* in, int to, long long* out, u64 size) {
-#ifdef __ANDROID__
+#if defined(__ANDROID__)
     static const bool known = !pretend_old() && android_get_device_api_level() >= 34;
 #else
     static const bool known = !pretend_old();

@@ -36,12 +36,12 @@ u64 interrupt_time_100ns();
 // What QueryPerformanceCounter tells: the processor's counter, which ntdll reads by itself. Where the firmware has not
 // said how fast that is, it is a clock of 10 MHz, and a system call.
 inline u64 counter_frequency() {
-#if defined(__x86_64__)
-    return 0; // Until native TSC calibration is implemented, use the NT time syscall path.
-#else
+#if defined(__aarch64__)
     u64 v;
     asm volatile("mrs %0, cntfrq_el0" : "=r"(v));
     return v;
+#else
+    return 0;  // nobody says how fast the time stamp counter is, and in the cloud it may change on the way
 #endif
 }
 inline u64 performance_frequency() {
@@ -49,13 +49,13 @@ inline u64 performance_frequency() {
     return v ? v : 10'000'000;
 }
 inline u64 performance_counter() {
-#if defined(__x86_64__)
-    return interrupt_time_100ns();
-#else
+#if defined(__aarch64__)
     if (!counter_frequency()) return interrupt_time_100ns();
     u64 v;
     asm volatile("isb; mrs %0, cntvct_el0" : "=r"(v));
     return v;
+#else
+    return interrupt_time_100ns();
 #endif
 }
 // In the session's host: keeps the time that programs read from memory. busy: something is going on.

@@ -9,7 +9,7 @@ fi
 root="$(realpath "${1:?usage: scripts/run_webnt_live.sh WINDOWS_ROOT [PROGRAM [ARGS...]]}")"
 shift
 if [ "$#" -eq 0 ]; then set -- winver.exe; fi
-kernel="$(realpath "${WEBNT_KERNEL:-build/kernel-x64/pocketnt}")"
+kernel="$(realpath "${WEBNT_KERNEL:-build/linux-x64/pocketnt}")"
 if [ ! -x "$kernel" ] || [ ! -d "$root/Windows/System32" ]; then
     echo "Build the x64 kernel and import a Windows root first." >&2
     exit 2

@@ -69,9 +69,9 @@ def bmp_to_png(data):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--root', type=Path, default=Path('build/kernel-x64/windows-test/full-root'))
-    parser.add_argument('--kernel', type=Path, default=Path('build/kernel-x64/pocketnt'))
-    parser.add_argument('--out', type=Path, default=Path('build/kernel-x64/gui-test'))
+    parser.add_argument('--root', type=Path, default=Path('pnt/rootfs'))
+    parser.add_argument('--kernel', type=Path, default=Path('build/linux-x64/pocketnt'))
+    parser.add_argument('--out', type=Path, default=Path('build/linux-x64/gui-test'))
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     log = args.out / 'winver.log'

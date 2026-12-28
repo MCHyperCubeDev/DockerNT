@@ -5,8 +5,8 @@ It is **not** a Windows virtual machine, an OS installation or Wine/QEMU.
 
 ## Verified milestones
 
-- [Native kernel boot, real Microsoft cmd.exe, About dialog and WebGPU presentation](https://github.com/MCHyperCubeDev/WebNT/actions/runs/52127871201)
-- [Live HTTP frame delivery and browser click dismissing real winver.exe](https://github.com/MCHyperCubeDev/WebNT/actions/runs/52129021601)
+- [Native kernel boot, real Microsoft cmd.exe, About dialog and WebGPU presentation](https://github.com/MCHyperCubeDev/DockerNT/actions/runs/52127871201)
+- [Live HTTP frame delivery and browser click dismissing real winver.exe](https://github.com/MCHyperCubeDev/DockerNT/actions/runs/52129021601)
 
 Windows 11 26H2, OS build 26300.9457, was imported from verified Microsoft media;
 the genuine x64 command interpreter and Win32 About dialog ran on Linux.
@@ -23,16 +23,15 @@ Do not distribute Microsoft executables or media with this repository.
 Build and import the official, pinned x64 test image (more than 6 GB download):
 
 ```sh
-sudo apt-get install -y build-essential python3 wimtools curl
-JOBS=2 scripts/build_kernel_x64.sh
-g++ -std=c++20 -O1 -pthread setup/*.cpp -o build/kernel-x64/pntsetup
-python3 scripts/test_kernel_x64_boot.py
+sudo apt-get install -y cmake ninja-build g++ gcc-mingw-w64-x86-64 python3 wimtools curl   # and zig 0.17
+scripts/build_kernel_x64.sh && scripts/build_shell.sh x86_64 && scripts/build_driver.sh
+scripts/install_x64.sh "$(python3 scripts/test_x64_media.py --fetch-only | tail -1)" pnt
 ```
 
 Launch the live session:
 
 ```sh
-scripts/run_webnt_live.sh build/kernel-x64/windows-test/full-root winver.exe
+scripts/run_webnt_live.sh pnt/rootfs winver.exe
 ```
 
 The HTTP bridge listens only on `127.0.0.1:8765` and the terminal reports the
@@ -48,6 +47,8 @@ Then visit `http://127.0.0.1:8765/` locally. The experimental browser client
 polls changed native framebuffer PNGs and relays validated pointer/key input;
 it attempts WebGPU offscreen rendering and uses Canvas2D presentation.
 This is framebuffer transport, not Direct3D command remoting or a high-rate video codec.
+
+The whole desktop, with a password and sound, is `scripts/run_desktop_x64.sh pnt`.
 
 ## Remaining work
 

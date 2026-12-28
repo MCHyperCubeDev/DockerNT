@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -77,6 +78,9 @@ struct Surface : pn::Object {
     Surface() : pn::Object(pn::ObjType::Other) { kind = kKind; }
     std::mutex mu;
     std::shared_ptr<Frame> frame;
+    const u32 number = [] { static std::atomic<u32> last{0}; return ++last; }();
+    std::atomic<u32> gpu{0};  // the browser has a surface for this one
+    ~Surface() override;
     void set(std::shared_ptr<Frame> f) {
         std::lock_guard lk(mu);
         frame = std::move(f);
@@ -86,6 +90,15 @@ struct Surface : pn::Object {
         return frame;
     }
 };
+// Surfaces that are gone: the browser hears of them with the next picture.
+struct Gone { u32 gpu, surface; };
+std::mutex& g_gone_mu = *new std::mutex;
+std::vector<Gone>& g_gone = *new std::vector<Gone>;
+Surface::~Surface() {
+    if (!gpu) return;
+    std::lock_guard lk(g_gone_mu);
+    g_gone.push_back({gpu, number});
+}
 struct Target : pn::Object {
     static constexpr char kKind[] = "composition target";
     Target() : pn::Object(pn::ObjType::Other) { kind = kKind; }
@@ -300,6 +313,7 @@ struct Canvas {
     i32 w, h;
     u64 now;
     bool moves = false;
+    std::vector<Layer> layers{};  // what the browser shows; where they are the canvas is kHole
 };
 
 u32 scaled(u32 p, u32 k) {  // k of 256
@@ -313,6 +327,15 @@ void picture(Canvas& cv, const Frame& f, const Box& from, const Box& to, const M
     Box at = within(within(moved(to, m), clip), {0, 0, float(cv.w), float(cv.h)});
     i32 x0 = i32(std::ceil(at.l - .5f)), x1 = i32(std::ceil(at.r - .5f)), y0 = i32(std::ceil(at.t - .5f)), y1 = i32(std::ceil(at.b - .5f));
     if (x0 >= x1 || y0 >= y1) return;
+    if (f.gpu) {
+        const Box all = moved(to, m);
+        cv.layers.push_back({f.gpu, f.surface, f.opaque, static_cast<u32>(std::lround(std::min(opacity, 1.f) * 256)),
+                             {from.l, from.t, from.r, from.b}, {all.l, all.t, all.r, all.b}, {x0, y0, x1, y1}});
+        for (i32 y = y0; y < y1; ++y) std::fill_n(cv.px + size_t(y) * cv.w + x0, x1 - x0, kHole);
+        return;
+    }
+    // Over a hole there is only one or the other.
+    const auto over = [holes = !cv.layers.empty()](u32 s, u32 d) { return holes && d == kHole ? s >> 24 < 128 ? d : s | 0xFF000000 : over_one(s, d); };
     u32 k = static_cast<u32>(std::lround(std::min(opacity, 1.f) * 256)), solid = f.opaque ? 0xFF000000 : 0;
     float sx = (from.r - from.l) / w, sy = (from.b - from.t) / h;
     bool plain = m.a == 1 && m.d == 1 && m.b == 0 && m.c == 0 && std::fabs(sx - 1) < 1e-4f && std::fabs(sy - 1) < 1e-4f;
@@ -322,9 +345,9 @@ void picture(Canvas& cv, const Frame& f, const Box& from, const Box& to, const M
         for (i32 y = y0; y < y1; ++y) {
             const u32* s = f.row(y + dy) + dx;
             u32* d = cv.px + size_t(y) * cv.w;
-            if (k == 256) over_row(d + x0, s + x0, x1 - x0, solid);
+            if (k == 256 && cv.layers.empty()) over_row(d + x0, s + x0, x1 - x0, solid);
             else
-                for (i32 x = x0; x < x1; ++x) d[x] = over_one(scaled(s[x] | solid, k), d[x]);
+                for (i32 x = x0; x < x1; ++x) d[x] = over(scaled(s[x] | solid, k), d[x]);
         }
         return;
     }
@@ -337,7 +360,7 @@ void picture(Canvas& cv, const Frame& f, const Box& from, const Box& to, const M
             if (px < 0 || py < 0 || px >= f.width || py >= f.height) continue;
             u32 s = f.row(py)[px] | solid;
             u32& d = cv.px[size_t(y) * cv.w + x];
-            d = over_one(k == 256 ? s : scaled(s, k), d);
+            d = over(k == 256 ? s : scaled(s, k), d);
         }
 }
 
@@ -458,6 +481,11 @@ bool Channel::draw() {
         Canvas cv{sheet.data(), cx, cy, now_ns()};
         visual(cv, *root, {}, {0, 0, float(cx), float(cy)}, 1, 0);
         moves |= cv.moves;
+        w->presented = false;
+        if (!std::equal(cv.layers.begin(), cv.layers.end(), w->layers.begin(), w->layers.end())) {
+            w->layers.assign(cv.layers.begin(), cv.layers.end());
+            display().ev.notify_all();
+        }
         Rect r{cx, cy, 0, 0};
         for (i32 y = 0; y < cy; ++y) {
             const u32* now = sheet.data() + size_t(y) * cx;
@@ -474,6 +502,24 @@ bool Channel::draw() {
         if (r.bottom > r.top) damage({w->client().left + r.left, w->client().top + r.top, w->client().left + r.right, w->client().top + r.bottom});
     }
     return moves;
+}
+
+// Tells the browser which of its pictures is on the surface now.
+void keep(Surface& s, Frame& f) {
+    if (!f.gpu) return;
+    f.surface = s.number;
+    s.gpu = f.gpu;
+    Display::Kept k{f.gpu, f.surface, f.picture, f.serial, f.width, f.height, 0, {}};
+    if (f.parts.size() <= std::size(k.parts))
+        for (const Rect& r : f.parts) k.parts[k.count++] = r;
+    std::vector<Gone> gone;
+    {
+        std::lock_guard lk(g_gone_mu);
+        gone.swap(g_gone);
+    }
+    UserGuard user;
+    for (const Gone& g : gone) tell_kept({g.gpu, g.surface, 0, 0, 0, 0, 0, {}});
+    tell_kept(k);
 }
 
 // Draws everything again; while something moves, sixty times a second.
@@ -537,6 +583,7 @@ std::shared_ptr<Frame> shown_frame(u64 surface) {
 bool show_frame(u64 surface, std::shared_ptr<Frame> f) {
     auto s = object_as<Surface>(surface);
     if (!s) return false;
+    keep(*s, *f);
     s->set(std::move(f));
     std::shared_ptr<Surface> drawn;
     {
@@ -555,6 +602,7 @@ void show_texture(std::shared_ptr<Frame> f) {
         s = g_token_surface.lock();
     }
     if (!s) return;
+    keep(*s, *f);
     s->set(std::move(f));
     redraw();
 }

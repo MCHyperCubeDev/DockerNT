@@ -1,9 +1,10 @@
-// pntsetup makes a PocketNT root filesystem from a Windows 11 ARM64 or AMD64 image: an ISO, .esd or .wim file. The app runs
-// it on the phone; it works on a computer just as well.
+// pntsetup makes a PocketNT root filesystem from a Windows 11 image: an ISO, .esd or .wim file. The app runs it on the
+// phone, with one for ARM64; it works on a computer just as well, and takes one for x64 there.
 //
 //   pntsetup list IMAGE                                  the editions, one a line, separated by tabs
 //   pntsetup install IMAGE EDITION OUT [--edge]          makes the root in the directory OUT
 //   pntsetup verify IMAGE EDITION DIR                    compares files below DIR with those of the image
+//   pntsetup live HOST LANGUAGE OUT                      makes the root from the x64 Windows this computer runs (live.hpp)
 //
 // IMAGE may be "-": the file that is open as the standard input. While it works, install writes lines
 // "total N" and "done N" with numbers of bytes. What went wrong is the last line, after "error ".
@@ -25,6 +26,7 @@
 #include <thread>
 
 #include "image.hpp"
+#include "live.hpp"
 
 namespace setup {
 namespace {
@@ -34,16 +36,16 @@ const char* const kTypes[] = {"dll", "exe", "com", "drv", "nls", "ocx", "cpl",  
                               "tsp", "scr", "rs",  "uce", "mof", "json", "xsl", "xslt", "vbs", "js",  "cmd",
                               "bat", "dat", "gif", "png", "ico", "rll", "ime", "tbl", "wsf", "ini", "rsp",
                               "inf", "xml", "bin", "iec"};
-// ... and whole files and directories. {lang} is the language of the edition.
+// ... and whole files and directories. {lang} is the language of the edition; {net} and {gac} say what .NET calls the processor.
 const char* const kParts[] = {
     "Windows/Cursors", "Windows/Fonts", "Windows/Globalization", "Windows/Registration", "Windows/Branding",
     "Windows/ShellComponents", "Windows/ShellExperiences", "Windows/SystemResources", "Windows/Web",
     "Windows/resources", "Windows/en-US", "Windows/{lang}", "Windows/explorer.exe", "Windows/notepad.exe",
     "Windows/regedit.exe", "Windows/WindowsShell.Manifest", "Windows/System32/en-US", "Windows/System32/{lang}",
     "Windows/System32/drivers/etc", "Windows/System32/WinMetadata", "Windows/System32/spool/drivers/color",
-    // .NET Framework as ARM64 code, its assemblies, PowerShell, the management classes and the sounds.
-    "Windows/Microsoft.NET/FrameworkArm64", "Windows/Microsoft.NET/assembly/GAC_MSIL",
-    "Windows/Microsoft.NET/assembly/GAC_Arm64", "Windows/assembly/GAC_MSIL", "Windows/assembly/GAC_Arm64",
+    // .NET Framework as the processor's code, its assemblies, PowerShell, the management classes and the sounds.
+    "Windows/Microsoft.NET/{net}", "Windows/Microsoft.NET/assembly/GAC_MSIL",
+    "Windows/Microsoft.NET/assembly/{gac}", "Windows/assembly/GAC_MSIL", "Windows/assembly/{gac}",
     "Windows/assembly/GAC_64", "Windows/System32/WindowsPowerShell", "Windows/System32/wbem", "Windows/Media",
     // The registry and the Start menu.
     "Windows/System32/config/SYSTEM", "Windows/System32/config/SOFTWARE", "Windows/System32/config/DEFAULT",
@@ -104,7 +106,25 @@ struct Entry {
     }
 };
 
-Entry choose(const Node& image, const std::string& lang, bool edge, int architecture, bool console_only) {
+constexpr int kArm64 = 12, kX64 = 9;  // PROCESSOR_ARCHITECTURE_*
+
+std::vector<std::string> parts_of(const std::string& lang, int architecture) {
+    const bool arm = architecture == kArm64;
+    std::vector<std::string> all;
+    for (std::string part : kParts) {
+        if (const size_t i = part.find("{lang}"); i != std::string::npos) part.replace(i, 6, lang);
+        if (const size_t i = part.find("{net}"); i != std::string::npos) part.replace(i, 5, arm ? "FrameworkArm64" : "Framework64");
+        if (const size_t i = part.find("{gac}"); i != std::string::npos) part.replace(i, 5, arm ? "GAC_Arm64" : "GAC_64");
+        all.push_back(part);
+    }
+    return all;
+}
+
+constexpr char kEdge[] = "Program Files (x86)/Microsoft/Edge";
+
+Entry choose(const Node& image, const std::string& lang, bool edge, int architecture) {
+    const bool arm = architecture == kArm64;
+    const std::string net = arm ? "FrameworkArm64" : "Framework64", side = arm ? "arm64_" : "amd64_";
     Entry root;
     const Node* system = at(image, "Windows/System32");
     if (!system) fail("This edition is not a complete Windows.");
@@ -117,25 +137,16 @@ Entry choose(const Node& image, const std::string& lang, bool edge, int architec
         if (std::any_of(std::begin(kTypes), std::end(kTypes), [&](const char* t) { return type == t; }))
             sys32.child(f->name).put(*f);
     }
-    for (std::string part : kParts) {
-        if (architecture==9) {
-            if (const auto i=part.find("FrameworkArm64");i!=std::string::npos)part.replace(i,14,"Framework64");
-            if (const auto i=part.find("GAC_Arm64");i!=std::string::npos)part.replace(i,9,"GAC_64");
-        }
-        if(console_only && !(part.starts_with("Windows/System32/") || part=="Windows/Globalization" || part=="Windows/Fonts" || part=="Windows/en-US" || part=="Windows/{lang}" || part=="Windows/Registration"))continue;
-        if (const size_t i = part.find("{lang}"); i != std::string::npos) part.replace(i, 6, lang);
+    for (const std::string& part : parts_of(lang, architecture)) {
         if (const Node* n = at(image, part)) root.path(part).put(*n);
     }
-    const char* const kEdge = "Program Files (x86)/Microsoft/Edge";
-    if (const Node* n = edge && !console_only ? at(image, kEdge) : nullptr) root.path(kEdge).put(*n);
+    if (const Node* n = edge ? at(image, kEdge) : nullptr) root.path(kEdge).put(*n);
     for (const char* user : {"Users/Default/", "Users/user/"})
         for (const char* what : {"NTUSER.DAT", "AppData/Roaming/Microsoft"})
-            if(!console_only || std::strcmp(what,"NTUSER.DAT")==0)
-                if (const Node* n = at(image, std::string("Users/Default/") + what)) root.path(std::string(user) + what).put(*n);
+            if (const Node* n = at(image, std::string("Users/Default/") + what)) root.path(std::string(user) + what).put(*n);
 
     // Every program gets version 6 of the common controls, which also does what version 5 did. Their strings
     // belong to the version.
-    const std::string arch=architecture==9?"amd64":"arm64";
     if (const Node* sxs = at(image, "Windows/WinSxS")) {
         // ..._6.0.26100.4202_none_...: the numbers count as numbers.
         auto version = [](const std::string& name) {
@@ -159,15 +170,15 @@ Entry choose(const Node& image, const std::string& lang, bool edge, int architec
             }
             return best;
         };
-        if (const Node* f = newest(arch+"_microsoft.windows.common-controls_6595b64144ccf1df_6.0.", "", "comctl32.dll"))
+        if (const Node* f = newest(side + "microsoft.windows.common-controls_6595b64144ccf1df_6.0.", "", "comctl32.dll"))
             sys32.child("comctl32.dll").put(*f);
         for (const std::string& l : {lang, std::string("en-US")})
-            if (const Node* f = newest(arch+"_microsoft.windows.c..-controls.resources_6595b64144ccf1df_6.0.",
+            if (const Node* f = newest(side + "microsoft.windows.c..-controls.resources_6595b64144ccf1df_6.0.",
                                        "_" + lower(l) + "_", "comctl32.dll.mui"))
                 sys32.child(l).child("comctl32.dll.mui").put(*f);
     }
     // WPF looks for the lists of fonts that make up its own here on every 64-bit Windows.
-    if (const Node* wpf = !console_only && architecture==12?at(image, "Windows/Microsoft.NET/FrameworkArm64/v4.0.30319/WPF"):nullptr)
+    if (const Node* wpf = at(image, "Windows/Microsoft.NET/" + net + "/v4.0.30319/WPF"))
         for (auto& f : wpf->children)
             if (const std::string n = lower(f->name); n.size() > 14 && n.compare(n.size() - 14, 14, ".compositefont") == 0)
                 root.path("Windows/Microsoft.NET/Framework64/v4.0.30319/WPF").child(f->name).put(*f);
@@ -255,19 +266,22 @@ int thread_count() {
     return std::clamp(n, 1, 16);
 }
 
-const Wim::Edition& edition(const Wim& wim, const char* index,int architecture) {
+const Wim::Edition& edition(const Wim& wim, const char* index) {
     for (auto& e : wim.editions())
         if (e.index == std::atoi(index)) {
-            if (e.architecture != architecture) fail("This edition does not match the requested Windows architecture.");
+#if defined(__ANDROID__)
+            if (e.architecture != kArm64) fail("This edition is not for ARM64. PocketNT needs Windows 11 for Arm.");
+#endif
+            if (e.architecture != kArm64 && e.architecture != kX64) fail("This edition is neither for ARM64 nor for x64.");
             return e;
         }
     fail("The image has no edition %s.", index);
 }
 
-void install(const Wim& wim, const char* index, const std::string& out, bool edge,int architecture,bool console_only) {
-    const Wim::Edition& e = edition(wim, index,architecture);
+void install(const Wim& wim, const char* index, const std::string& out, bool edge) {
+    const Wim::Edition& e = edition(wim, index);
     const std::unique_ptr<Node> image = wim.tree(e.index);
-    const Entry root = choose(*image, e.language.empty() ? "en-US" : e.language, edge,architecture,console_only);
+    const Entry root = choose(*image, e.language.empty() ? "en-US" : e.language, edge, e.architecture);
     std::vector<std::unique_ptr<Output>> files;
     lay_out(root, out, wim, files);
     u64 total = 0;
@@ -305,9 +319,113 @@ void install(const Wim& wim, const char* index, const std::string& out, bool edg
         if (f->left) fail("The image is damaged: %s is not whole.", f->node->name.c_str());
 }
 
+// Makes the root from the Windows of this computer. What cannot be read is told and left out, unless nothing works without it.
+void install_live(const std::string& host, std::string lang, const std::string& out) {
+    const std::string system = host + "/Windows/System32/";
+    const int architecture = architecture_of(system + "ntdll.dll");
+    if (architecture == kArm64) fail("This computer's Windows is for ARM64. An x64 one is needed.");
+    if (architecture != kX64) fail("There is no Windows for x64 in %s.", host.c_str());
+    auto spoken = [&](const std::string& l) { return access((system + l + "/user32.dll.mui").c_str(), R_OK) == 0; };
+    if (!spoken(lang)) {
+        std::printf("skipped the language %s: Windows does not have it\n", lang.c_str());
+        lang = "en-US";
+    }
+    std::vector<std::string> parts = parts_of(lang, architecture);
+    // The registry comes from "hives". The accounts and their passwords (SAM, SECURITY) stay where they are: lsass makes new ones.
+    std::erase_if(parts, [](auto& p) { return p.find("/config/") != std::string::npos; });
+    for (const char* p : {"Users/Default/NTUSER.DAT", "Users/Default/AppData/Roaming/Microsoft"}) parts.push_back(p);
+    parts.push_back(std::string(kEdge) + "/Application");
+    Live live;
+    read_live(host, parts, live);
+    Entry root = choose(live.tree, lang, true, architecture);
+    std::vector<std::unique_ptr<Node>> hives;
+    for (const char* name : {"SYSTEM", "SOFTWARE", "DEFAULT"}) {
+        const std::string path = host + "/hives/" + name;
+        if (access(path.c_str(), R_OK) != 0) fail("The registry is missing: %s cannot be read.", path.c_str());
+        hives.push_back(std::make_unique<Node>());
+        hives.back()->name = name;
+        live.from[hives.back().get()] = path;
+        root.path(std::string("Windows/System32/config/") + name).file = hives.back().get();
+    }
+
+    struct Copy {
+        std::string from, to;
+        u64 size;
+    };
+    std::vector<Copy> files;
+    std::function<void(const Entry&, const std::string&)> lay = [&](const Entry& e, const std::string& path) {
+        if (e.file) {
+            const std::string& from = live.from.at(e.file);
+            struct stat st{};
+            files.push_back({from, path, stat(from.c_str(), &st) == 0 ? static_cast<u64>(st.st_size) : 0});
+            return;
+        }
+        if (mkdir(path.c_str(), 0755) != 0 && errno != EEXIST) fail("%s cannot be made: %s.", path.c_str(), std::strerror(errno));
+        for (auto& [_, c] : e.below) lay(c, path + "/" + c.name);
+    };
+    lay(root, out);
+    u64 total = 0;
+    for (auto& f : files) total += f.size;
+    struct statvfs fs{};
+    if (statvfs(out.c_str(), &fs) == 0) {
+        const u64 room = u64(fs.f_bavail) * fs.f_frsize, need = total + files.size() * 2048 + (300u << 20);
+        if (room < need) fail("There is not enough space: %llu MB are needed, %llu MB are free.",
+                              static_cast<unsigned long long>(need >> 20), static_cast<unsigned long long>(room >> 20));
+    }
+    std::printf("total %llu\n", static_cast<unsigned long long>(total));
+    std::fflush(stdout);
+
+    // Several at once: each file takes a while to open when it comes from Windows.
+    std::atomic<size_t> next{0};
+    std::mutex mu;  // for what follows
+    u64 done = 0;
+    std::string failed;
+    auto last = std::chrono::steady_clock::now();
+    std::vector<std::thread> workers;
+    for (int i = 0; i < 8; ++i)
+        workers.emplace_back([&] {
+            for (size_t k; (k = next++) < files.size();) {
+                std::string why, bad;
+                try {
+                    why = copy_file(files[k].from, files[k].to);
+                } catch (const Error& e) {
+                    bad = e.text;
+                }
+                std::lock_guard lk(mu);
+                if (!bad.empty()) {
+                    failed = bad;
+                    next = files.size();
+                }
+                if (!why.empty()) live.skipped.push_back(files[k].from + ": " + why);
+                done += files[k].size;
+                const auto now = std::chrono::steady_clock::now();
+                if (done == total || now - last > std::chrono::milliseconds(200)) {
+                    last = now;
+                    std::printf("done %llu\n", static_cast<unsigned long long>(done));
+                    std::fflush(stdout);
+                }
+            }
+        });
+    for (auto& w : workers) w.join();
+    if (!failed.empty()) fail("%s", failed.c_str());
+    for (auto& s : live.skipped) std::printf("skipped %s\n", s.c_str());
+    for (const char* need : {"ntdll.dll", "kernel32.dll", "KernelBase.dll", "user32.dll", "win32u.dll", "gdi32full.dll", "apisetschema.dll",
+                             "locale.nls", "lsass.exe", "services.exe", "svchost.exe", "cmd.exe", "config/SYSTEM", "config/SOFTWARE"}) {
+        const Entry* e = &root;
+        std::string path = out;
+        for (const char* d : {"windows", "system32"}) e = &e->below.at(d), path += "/" + e->name;
+        const std::string n = lower(need);
+        const size_t slash = n.find('/');
+        if (slash != std::string::npos) e = &e->below.at("config"), path += "/" + e->name;
+        const auto f = e->below.find(slash == std::string::npos ? n : n.substr(slash + 1));
+        if (f == e->below.end() || access((path + "/" + f->second.name).c_str(), R_OK) != 0)
+            fail("%s of this computer's Windows cannot be read, and nothing works without it.", need);
+    }
+}
+
 // Compares by SHA-1 every file below `dir` that the image has too.
-void verify(const Wim& wim, const char* index, const std::string& dir,int architecture) {
-    const std::unique_ptr<Node> image = wim.tree(edition(wim, index,architecture).index);
+void verify(const Wim& wim, const char* index, const std::string& dir) {
+    const std::unique_ptr<Node> image = wim.tree(edition(wim, index).index);
     u64 same = 0, other = 0, absent = 0;
     std::function<void(const Node&, const std::string&)> walk = [&](const Node& n, const std::string& path) {
         for (auto& c : n.children) {
@@ -340,9 +458,14 @@ void verify(const Wim& wim, const char* index, const std::string& dir,int archit
 
 int run(int argc, char** argv) {
     const std::string what = argc > 1 ? argv[1] : "";
+    if (what == "live" && argc == 5) {
+        install_live(argv[2], argv[3], argv[4]);
+        std::printf("ok\n");
+        return 0;
+    }
     if (!((what == "list" && argc == 3) || ((what == "install" || what == "verify") && argc >= 5))) {
-        std::fprintf(stderr, "usage: pntsetup list IMAGE\n       pntsetup install IMAGE EDITION OUT [--edge] [--arch arm64|x64] [--console]\n"
-                             "       pntsetup verify IMAGE EDITION DIR [--arch arm64|x64]\n");
+        std::fprintf(stderr, "usage: pntsetup list IMAGE\n       pntsetup install IMAGE EDITION OUT [--edge]\n"
+                             "       pntsetup verify IMAGE EDITION DIR\n       pntsetup live HOST LANGUAGE OUT\n");
         return 2;
     }
     rlimit files{};
@@ -359,17 +482,11 @@ int run(int argc, char** argv) {
         for (auto& e : wim.editions())
             std::printf("%d\t%s\t%s\t%s\t%d\t%d\t%s\n", e.index, e.id.c_str(), e.name.c_str(), e.language.c_str(),
                         e.architecture, e.build, e.kind.c_str());
+    } else if (what == "install") {
+        install(wim, argv[3], argv[4], argc > 5 && std::strcmp(argv[5], "--edge") == 0);
+        std::printf("ok\n");
     } else {
-        int architecture=12;bool edge=false,console_only=false;
-        for(int i=5;i<argc;++i){
-            const std::string flag=argv[i];
-            if(flag=="--edge")edge=true;
-            else if(flag=="--console")console_only=true;
-            else if(flag=="--arch"&&i+1<argc){const std::string arch=argv[++i];if(arch=="x64")architecture=9;else if(arch=="arm64")architecture=12;else fail("Unknown architecture: %s",arch.c_str());}
-            else fail("Unknown setup option: %s",flag.c_str());
-        }
-        if(what=="install"){install(wim,argv[3],argv[4],edge,architecture,console_only);std::printf("ok\n");}
-        else verify(wim,argv[3],argv[4],architecture);
+        verify(wim, argv[3], argv[4]);
     }
     return 0;
 }

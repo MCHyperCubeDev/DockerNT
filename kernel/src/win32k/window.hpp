@@ -63,6 +63,16 @@ constexpr u32 WS_EX_DLGMODALFRAME = 0x1, WS_EX_TRANSPARENT = 0x20, WS_EX_TOPMOST
 
 // All rectangles are in screen coordinates. A top-level window has a surface of its size
 // that it and its children draw on; the session host puts the surfaces on the screen.
+// A part of a window that the browser shows, from pictures its GPU has drawn (driver/webgpu): there the desktop has a hole.
+struct Layer {
+    u32 gpu = 0, surface = 0;       // the number of the program at the gateway, and of what it presents to
+    bool opaque = false;
+    u32 opacity = 256;
+    float from[4] = {}, to[4] = {};  // left, top, right, bottom, in pixels of the surface and from the client area's corner
+    Rect clip;                       // as `to`
+    bool operator==(const Layer&) const = default;
+};
+
 struct Window {
     u64 hwnd = 0, pwnd = 0;
     WndClass* cls = nullptr;
@@ -99,6 +109,8 @@ struct Window {
     // What DirectComposition puts over the client area, colours multiplied by alpha (dcomp.cpp).
     u32* over = nullptr;
     i32 over_w = 0, over_h = 0;
+    svector<Layer> layers;     // the holes in that, from the back to the front
+    bool presented = false;    // a swap chain of the window itself is there, not DirectComposition
     bool overlays = false;     // of a top-level window: it or a child has that
     svector<Rect> shape;       // SetWindowRgn, relative to the window; empty: a rectangle
     bool has_shape = false;
@@ -148,6 +160,11 @@ void show_popup(Window* w, const Rect& r);
 Rect default_client_rect(Window* w, const Rect& r);
 // The width of a window's frame, without the caption and the edges of the client area.
 i32 frame_width(const Window* w);
+// What is seen of a top-level window. Its sizing border is there for the mouse only, except at the top: the outline is
+// at the inner edge of it, and around that is the shadow, as far as kShadow (at 96 DPI) goes.
+constexpr i32 kShadow = 22;
+Rect seen_rect(const Window* w);
+bool casts_shadow(const Window* w);
 // The version of Windows this process's program says it is made for, as 0x0A00.
 u32 program_version();
 void offset_window(Window* w, i32 dx, i32 dy);  // with its children
@@ -282,7 +299,8 @@ void update_now(Call& c, Window* w);
 void erase_now(Call& c, Window* w);
 // A part of the screen (screen coordinates) looks different: the host composes it again.
 void damage(const Rect& r);
-void damage(Window* w);  // the whole top-level window
+void damage(Window* w);  // the whole top-level window, with its shadow
+void damage_around(const Rect& r);  // where a window is or was, with its shadow
 // Where a window can draw: its rectangle or client area, less what covers it.
 std::vector<Rect> visible_region(Window* w, bool whole, bool clip_children, bool clip_siblings = true);
 
@@ -456,10 +474,19 @@ struct Display {
     std::atomic<u32> ending{0};    // the session: 1 shut down, 2 restart
     std::atomic<u32> battery{0};  // percentage, then present, online, charging, discharging in bits 8..11
     DisplayRequest requests[32];
+    // Pictures that went to surfaces and which the browser has not been told of, in their order.
+    struct Kept {
+        u32 gpu, surface, picture, serial;
+        i32 width, height;   // 0: the surface is gone
+        u32 count;           // of the parts that are new; 0: all of it
+        Rect parts[16];
+    } kept[64];
+    u32 kept_count = 0;
     std::atomic<u32> said{0};      // `message` is for the display
     char message[4096];
 };
 Display& display();
+void tell_kept(const Display::Kept& k);  // under the UserGuard
 // Draws the caret; r: the part of the frame being composed.
 void draw_caret(u32* pixels, i32 width, i32 height, const Rect& r);
 bool caret_position(Rect& r, Rect* in = nullptr);  // in: the window that has it

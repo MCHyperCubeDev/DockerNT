@@ -37,13 +37,12 @@ ke::Cell* cell_of(u64 process) {
 
 // Passes the job's messages on to its completion port, which is this process's.
 void tell(ke::Job* job, std::shared_ptr<Object> port, u64 key, u32 seen) {
-    sigset_t all;
-    sigfillset(&all);
-    pthread_sigmask(SIG_BLOCK, &all, nullptr);
+    block_signals();
     for (;;) {
         u32 now = job->posted.load();
         for (; seen != now; ++seen) {
             auto m = job->ring[seen % ke::Job::kRing];
+            std::lock_guard lk(wait_mutex());  // the program's threads use the port too
             iocp_post(port.get(), key, m.pid, st::SUCCESS, m.message);
         }
         {

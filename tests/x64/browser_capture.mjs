@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
-const root=path.resolve('build/kernel-x64/gui-test');
+const root=path.resolve('build/linux-x64/gui-test');
 const png=await fs.readFile(path.join(root,'winver.png'));
 const html=(await fs.readFile('web/desktop/capture.html','utf8')).replace('__FRAME_BASE64__',png.toString('base64'));
 const viewer=path.join(root,'WebNT-winver.html');

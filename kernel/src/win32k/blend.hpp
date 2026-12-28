@@ -8,6 +8,9 @@
 
 namespace pn::win32k {
 
+// In what is laid over a window: here is to be seen what the browser has drawn. No colour multiplied by an alpha of 0 is that.
+constexpr u32 kHole = 0x00010203;
+
 inline u32 over_one(u32 s, u32 d) {
     u32 k = 256 - (s >> 24) - (s >> 31);
     return s + (((d & 0xFF00FF) * k >> 8 & 0xFF00FF) | ((d >> 8 & 0xFF00FF) * k & 0xFF00FF00));

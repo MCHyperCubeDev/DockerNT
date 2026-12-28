@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Full PocketNT-derived AMD64 kernel build; no phone, Android SDK or Prism.
+# Builds the kernel for x86-64 Linux, pntsound and pntsetup, into build/linux-x64.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-[[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || { echo 'requires x86-64 Linux' >&2; exit 1; }
-make -f scripts/kernel-x64.mk -j "${JOBS:-4}" "$@"
+cmake -S kernel -B build/linux-x64 -G Ninja -DCMAKE_BUILD_TYPE="${BUILD_TYPE:-Release}" >/dev/null
+cmake --build build/linux-x64
+echo "[kernel] build/linux-x64/pocketnt, pntsound, pntsetup"

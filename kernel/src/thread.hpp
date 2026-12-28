@@ -1,8 +1,9 @@
 // Processes, threads and the trap engine.
 //
 // Windows code runs natively on host threads. A seccomp filter lets system calls from the
-// kernel's own code through and turns every other `svc` into SIGSYS. The SIGSYS handler
-// reads the Windows system service number from the `svc` immediate and dispatches it.
+// kernel's own code through and turns every other one into SIGSYS. The SIGSYS handler
+// reads the Windows system service number (from the `svc` immediate on ARM64, from eax on x64)
+// and dispatches it.
 #pragma once
 namespace pn { extern bool g_ec; }
 #include <setjmp.h>
@@ -16,10 +17,8 @@ namespace pn { extern bool g_ec; }
 #include <vector>
 #include <string>
 
+#include "arch/cpu.hpp"
 #include "image.hpp"
-#if defined(__x86_64__)
-#include "arch/x64/abi.hpp"
-#endif
 #include "object.hpp"
 
 namespace pn {
@@ -104,24 +103,10 @@ extern thread_local Thread* t_self;
 struct Call {
     ucontext_t* uc;
     Thread* th;
-    bool replaced = false;  // handler loaded a new context; x0 must not be overwritten
+    bool replaced = false;  // handler loaded a new context; its registers must not be overwritten
 
-#if defined(__x86_64__)
-    u64 sp() const { return x64::SyscallFrame{*uc}.sp(); }
-    u64 pc() const { return x64::SyscallFrame{*uc}.pc(); }
-    u64 frame_pointer() const { return x64::SyscallFrame{*uc}.reg(REG_RBP); }
-    u64 arg(int i) { auto frame=x64::SyscallFrame{*uc};return i<4?frame.register_arg(i):*reinterpret_cast<const u64*>(frame.sp()+frame.stack_offset(i)); }
-    void result(u64 r) {x64::SyscallFrame{*uc}.result(r);}
-#else
-    u64& x(int i) { return reinterpret_cast<u64*>(uc->uc_mcontext.regs)[i]; }
-    u64 sp() const { return uc->uc_mcontext.sp; }
-    u64 pc() const { return uc->uc_mcontext.pc; }
-    u64 frame_pointer() const { return uc->uc_mcontext.regs[29]; }
-    u64 arg(int i) {
-        return i < 8 ? x(i) : *reinterpret_cast<u64*>(uc->uc_mcontext.sp + static_cast<u64>(i - 8) * 8 + (g_ec ? 16 : 0));
-    }
-    void result(u64 r) {x(0)=r;}
-#endif
+    u64 sp() const { return arch::sp(uc); }
+    u64 arg(int i) const { return arch::argument(uc, i, g_ec); }
     u32 arg32(int i) { return static_cast<u32>(arg(i)); }
     // A BOOLEAN: only its low byte is defined, the rest of the register or stack slot is garbage.
     bool flag(int i) { return static_cast<u8>(arg(i)) != 0; }
@@ -135,6 +120,9 @@ void trap_init();
 void trap_report_init();  // SIGUSR2 makes a thread log where it is
 // Per-thread setup: alternate signal stack and host x18 area.
 void trap_thread_init(Thread* th);
+// For threads of the kernel's own: no signal is theirs to take, but a fault of their own still gets to the log. Linux ends
+// a process without a word when a thread faults that has the signal for it blocked.
+void block_signals();
 
 // Starts a Windows thread at ntdll!LdrInitializeThunk; never returns.
 [[noreturn]] void run_initial_thread(Thread* th, const Context& ctx);
@@ -168,7 +156,7 @@ void raise_exception(ucontext_t* uc, const ExceptionRecord& rec);
 NTSTATUS user_callback(Call& c, u32 api, const void* in, u32 len, std::vector<u8>* out = nullptr);
 
 // Runs a guest function from a system call, on the caller's stack below its frame, and
-// returns its x0. Up to 8 arguments.
+// returns its result. Up to 8 arguments.
 u64 guest_call(Call& c, u64 fn, std::initializer_list<u64> args);
 
 // Delivers one pending user APC if any. Returns true when the context was redirected.

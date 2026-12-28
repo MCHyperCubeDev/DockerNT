@@ -5,9 +5,6 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
-#if defined(__x86_64__)
-#include "arch/x64/nt_context.hpp"
-#endif
 
 namespace pn {
 
@@ -63,6 +60,7 @@ constexpr NTSTATUS INVALID_SYSTEM_SERVICE = 0xC000001C;
 constexpr NTSTATUS ILLEGAL_INSTRUCTION = 0xC000001D;
 constexpr NTSTATUS INVALID_VIEW_SIZE = 0xC000001F;
 constexpr NTSTATUS SECTION_NOT_EXTENDED = 0xC0000087;
+constexpr NTSTATUS SECTION_TOO_BIG = 0xC0000040;
 constexpr NTSTATUS ALREADY_COMMITTED = 0xC0000021;
 constexpr NTSTATUS NOT_COMMITTED = 0xC000002D;
 constexpr NTSTATUS FREE_VM_NOT_AT_BASE = 0xC000009F;
@@ -158,46 +156,11 @@ struct ClientId {
     u64 UniqueThread;
 };
 
-#if defined(__x86_64__)
-using Context=x64::Context;
-using x64::CONTEXT_CONTROL; using x64::CONTEXT_INTEGER; using x64::CONTEXT_FLOATING_POINT;
-using x64::CONTEXT_DEBUG_REGISTERS; using x64::CONTEXT_FULL; using x64::CONTEXT_AMD64; using x64::CONTEXT_SEGMENTS;
-inline constexpr u16 kNativeMachine=0x8664, kNativeProcessorArchitecture=9;
-inline u64 context_result(const Context& c){return c.Rax;}
-inline void context_result(Context& c,u64 result){c.Rax=result;}
-#else
-// ARM64 CONTEXT (winnt.h).
-constexpr u32 CONTEXT_ARM64 = 0x00400000;
-constexpr u32 CONTEXT_CONTROL = CONTEXT_ARM64 | 0x1;
-constexpr u32 CONTEXT_INTEGER = CONTEXT_ARM64 | 0x2;
-constexpr u32 CONTEXT_FLOATING_POINT = CONTEXT_ARM64 | 0x4;
-constexpr u32 CONTEXT_DEBUG_REGISTERS = CONTEXT_ARM64 | 0x8;
-constexpr u32 CONTEXT_FLOATING_POINT_X64 = CONTEXT_ARM64 | 0x40;  // of an x64 program: V0 to V15 are its xmm registers, the others are not known
-constexpr u32 CONTEXT_FULL = CONTEXT_CONTROL | CONTEXT_INTEGER | CONTEXT_FLOATING_POINT;
+}  // namespace pn
 
-struct alignas(16) Context {
-    u32 ContextFlags;
-    u32 Cpsr;
-    u64 X[31];  // X0..X28, Fp (X29), Lr (X30)
-    u64 Sp;
-    u64 Pc;
-    struct { u64 lo, hi; } V[32];
-    u32 Fpcr;
-    u32 Fpsr;
-    u32 Bcr[8];
-    u64 Bvr[8];
-    u32 Wcr[2];
-    u64 Wvr[2];
-};
-static_assert(offsetof(Context, X) == 0x8);
-static_assert(offsetof(Context, Sp) == 0x100);
-static_assert(offsetof(Context, V) == 0x110);
-static_assert(offsetof(Context, Fpcr) == 0x310);
-static_assert(sizeof(Context) == 0x390);
-inline constexpr u16 kNativeMachine=0xaa64, kNativeProcessorArchitecture=12;
-inline u64 context_result(const Context& c){return c.X[0];}
-inline void context_result(Context& c,u64 result){c.X[0]=result;}
-#endif
+#include "arch/context.hpp"
+
+namespace pn {
 
 constexpr u32 EXCEPTION_MAXIMUM_PARAMETERS = 15;
 struct ExceptionRecord {

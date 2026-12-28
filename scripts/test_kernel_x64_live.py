@@ -13,9 +13,9 @@ from webnt_live import make_server
 
 
 def main():
-    out=Path('build/kernel-x64/live-test')
-    root=Path('build/kernel-x64/windows-test/full-root')
-    kernel=Path('build/kernel-x64/pocketnt')
+    out=Path('build/linux-x64/live-test')
+    root=Path('pnt/rootfs')
+    kernel=Path('build/linux-x64/pocketnt')
     out.mkdir(parents=True,exist_ok=True)
     frame=out/'frame.bmp'
     log=out/'winver.log'

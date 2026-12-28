@@ -39,8 +39,32 @@ void damage(const Rect& r0) {
     if (first) s.ev.notify_all();
 }
 
+// More than there is room for, and the display looks at them for every picture it makes: it was not there for a while.
+void tell_kept(const Display::Kept& k) {
+    Display& s = display();
+    if (s.kept_count == std::size(s.kept)) {
+        u32 n = 0;
+        for (u32 i = 0; i < s.kept_count; ++i)
+            if (s.kept[i].gpu != k.gpu || s.kept[i].surface != k.surface) s.kept[n++] = s.kept[i];
+        if (n == s.kept_count) std::copy(s.kept + 1, s.kept + n, s.kept), --n;
+        s.kept[n] = k;
+        s.kept[n].count = 0;
+        s.kept_count = n + 1;
+    } else {
+        s.kept[s.kept_count++] = k;
+    }
+    s.ev.notify_all();
+}
+
 void damage(Window* w) {
-    if (w && w->visible()) damage(w->rect());
+    if (!w || !w->visible()) return;
+    if (w->top_level()) damage_around(w->rect());
+    else damage(w->rect());
+}
+
+void damage_around(const Rect& r) {
+    const i32 n = dp(kShadow);
+    damage(Rect{r.left - n, r.top - n, r.right + n, r.bottom + n});
 }
 
 void invalidate(Window* w, const Rect* r, bool erase, bool children) {
@@ -167,16 +191,20 @@ static i32 caption_buttons(Painter& p, Window* w, i32 x1, i32 y0) {
     return bx;
 }
 
+// The line around a window, in the accent colour or grey.
+static void outline(Painter& p, const Rect& r, u32 px) {
+    p.fill(Rect{r.left, r.top, r.right, r.top + 1}, px);
+    p.fill(Rect{r.left, r.bottom - 1, r.right, r.bottom}, px);
+    p.fill(Rect{r.left, r.top, r.left + 1, r.bottom}, px);
+    p.fill(Rect{r.right - 1, r.top, r.right, r.bottom}, px);
+}
+
 // The frame where it is extended into the client area, for the compositor to put behind the window.
 void draw_glass(Painter& p, Window* w) {
     Rect r = w->rect();
     p.fill(r, 0xFFFFFF);
     if (w->client().top > r.top || !(w->style() & WS_THICKFRAME)) return;
-    u32 line = to_pixel(w->nc_active ? sys_color(13) : 0xAAAAAA);
-    p.fill(Rect{r.left, r.top, r.right, r.top + 1}, line);
-    p.fill(Rect{r.left, r.top, r.left + 1, r.bottom}, line);
-    p.fill(Rect{r.right - 1, r.top, r.right, r.bottom}, line);
-    p.fill(Rect{r.left, r.bottom - 1, r.right, r.bottom}, line);
+    outline(p, seen_rect(w), to_pixel(w->nc_active ? sys_color(13) : 0xAAAAAA));
     if ((w->style() & WS_CAPTION) == WS_CAPTION) caption_buttons(p, w, r.right - dp(8), r.top + dp(8));
 }
 
@@ -229,9 +257,8 @@ void draw_frame(Window* w) {
         frame(1, 0xAAAAAA);
     } else if ((style & (WS_THICKFRAME | WS_DLGFRAME | WS_BORDER)) || (ex & WS_EX_DLGMODALFRAME)) {
         // A one-pixel outline in the accent colour or grey, the rest of the frame face colour.
-        frame(1, to_pixel(top ? (active ? sys_color(13) : 0xAAAAAA) : sys_color(6)));
-        i32 rest = frame_width(w) - 1;
-        if (rest > 0) frame(rest, face);
+        frame(std::max(frame_width(w), 1), face);
+        outline(p, seen_rect(w), to_pixel(top ? (active ? sys_color(13) : 0xAAAAAA) : sys_color(6)));
     }
     if ((style & WS_CAPTION) == WS_CAPTION) {
         Rect cap{x0, y0, x1, (style & WS_MINIMIZE) ? y1 : y0 + dp(23)};

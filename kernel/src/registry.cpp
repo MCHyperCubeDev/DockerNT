@@ -1,4 +1,9 @@
 #include <unordered_set>
+#if defined(__x86_64__)
+#include <cpuid.h>
+#endif
+
+#include "arch/cpu.hpp"
 #include "nt/nsi.hpp"
 #include "fs.hpp"
 #include "registry.hpp"
@@ -588,30 +593,48 @@ RegNode& ensure(RegNode& parent, const std::u16string& name, bool is_volatile) {
     return ref;
 }
 
+#if defined(__x86_64__)
+struct HostProcessor {
+    std::u16string name, vendor, identifier;
+};
+HostProcessor host_processor() {
+    HostProcessor p;
+    u32 r[12] = {}, a = 0;
+    __get_cpuid(0, &a, &r[0], &r[2], &r[1]);
+    std::string vendor(reinterpret_cast<const char*>(r), 12);
+    p.vendor = widen(vendor);
+    u32 b, c, d;
+    __get_cpuid(1, &a, &b, &c, &d);
+    u32 family = a >> 8 & 15, number = a >> 4 & 15;
+    if (family == 6 || family == 15) number |= a >> 12 & 0xF0;
+    if (family == 15) family += a >> 20 & 0xFF;
+    p.identifier = widen((vendor == "GenuineIntel" ? "Intel64" : "AMD64") + (" Family " + std::to_string(family)) + " Model " +
+                         std::to_string(number) + " Stepping " + std::to_string(a & 15));
+    for (u32 i = 0; i < 3; ++i) __get_cpuid(0x80000002 + i, &r[4 * i], &r[4 * i + 1], &r[4 * i + 2], &r[4 * i + 3]);
+    std::string name(reinterpret_cast<const char*>(r), sizeof r);
+    p.name = widen(name.substr(0, name.find('\0')));
+    return p;
+}
+#endif
+
 void build_hardware(RegNode& machine) {
     RegNode& hw = ensure(machine, u"HARDWARE", true);
     RegNode& desc = ensure(hw, u"DESCRIPTION", true);
     RegNode& sys = ensure(desc, u"System", true);
-#if defined(__x86_64__)
-    set_sz(sys,u"Identifier",u"AMD64 Family 6");
+#if defined(__aarch64__)
+    const std::u16string model = u"ARM64 Family 8 Model 0 Revision 0", device = u"Android device";
 #else
-    set_sz(sys, u"Identifier", u"ARM64 Family 8 Model 0 Revision 0");
+    const HostProcessor cpu = host_processor();
+    const std::u16string model = cpu.identifier, device = u"Linux host";
 #endif
+    set_sz(sys, u"Identifier", model);
     RegNode& bios = ensure(sys, u"BIOS", true);
     set_sz(bios, u"SystemManufacturer", u"PocketNT");
-#if defined(__x86_64__)
-    set_sz(bios,u"SystemProductName",u"WebNT Linux host");
-#else
-    set_sz(bios, u"SystemProductName", u"Android device");
-#endif
+    set_sz(bios, u"SystemProductName", device);
     RegNode& cp = ensure(sys, u"CentralProcessor", true);
     for (u32 i = 0; i < g_config.cpus; ++i) {
         RegNode& c = ensure(cp, widen(std::to_string(i)), true);
-#if defined(__x86_64__)
-        set_sz(c,u"ProcessorNameString",u"AMD64 Linux host processor");
-        set_sz(c,u"Identifier",u"AMD64 Family 6");
-        set_dword(c,u"~MHz",2000);
-#else
+#if defined(__aarch64__)
         set_sz(c, u"ProcessorNameString", u"ARMv8 (64-bit) Processor");
         set_sz(c, u"Identifier", u"ARMv8 (64-bit) Family 8 Model D4B Revision 0");
         set_sz(c, u"VendorIdentifier", u"ARM Limited");
@@ -658,6 +681,11 @@ void build_hardware(RegNode& machine) {
         PN_ID(u"CP 403E", "S3_0_C0_C7_6")
         PN_ID(u"CP 403F", "S3_0_C0_C7_7")
 #undef PN_ID
+#else
+        set_sz(c, u"ProcessorNameString", cpu.name);
+        set_sz(c, u"Identifier", cpu.identifier);
+        set_sz(c, u"VendorIdentifier", cpu.vendor);
+        set_dword(c, u"~MHz", 2000);
 #endif
     }
     ensure(sys, u"FloatingPointProcessor", true);
@@ -698,7 +726,8 @@ static const std::map<std::u16string, std::u16string>& regrouped() {
     static const std::map<std::u16string, std::u16string> groups = {
         {u"EVENTSYSTEM", u"LocalService"}, {u"EVENTLOG", u"LocalService"}, {u"DHCP", u"LocalService"},
         {u"SSDPSRV", u"LocalService"}, {u"NETPROFM", u"LocalService"}, {u"WINHTTPAUTOPROXYSVC", u"LocalService"},
-        {u"PROFSVC", u"netsvcs"}, {u"CAMSVC", u"appmodel"}};
+        {u"PROFSVC", u"netsvcs"}, {u"CAMSVC", u"appmodel"},
+        {u"AUDIOSRV", u"DcomLaunch"}, {u"AUDIOENDPOINTBUILDER", u"DcomLaunch"}};  // ours, which only run
     return groups;
 }
 
@@ -736,7 +765,7 @@ static void fix_service(RegNode& n) {
         std::erase_if(n.values, [](auto& v) { return upcase(v.name) == u"GROUP"; });  // one in a group cannot be delayed
     }
     static const std::unordered_set<std::u16string> automatic = {u"RPCSS", u"RPCEPTMAPPER", u"DCOMLAUNCH", u"POWER",
-                                                                 u"DNSCACHE", u"NSI", u"LSM"};
+                                                                 u"DNSCACHE", u"NSI", u"LSM", u"AUDIOSRV", u"AUDIOENDPOINTBUILDER"};
     RegValue *start = nullptr, *account = nullptr;
     u32 type = 0;
     for (auto& v : n.values) {
@@ -835,11 +864,21 @@ void reg_load(RegNode& n) {
     if (n.parent && n.parent->parent && upcase(n.parent->name) == u"SERVICES" &&
         upcase(n.parent->parent->name).compare(0, 10, u"CONTROLSET") == 0)
         fix_service(n);
+    // The services for sound are our own library, as is what programs load (driver/audio/service.cpp).
+    if (n.parent && n.parent->parent && upcase(n.name) == u"PARAMETERS" && upcase(n.parent->parent->name) == u"SERVICES" &&
+        (upcase(n.parent->name) == u"AUDIOSRV" || upcase(n.parent->name) == u"AUDIOENDPOINTBUILDER")) {
+        n.values.clear();
+        set_sz(n, u"ServiceDll", u"%SystemRoot%\\System32\\pntaudio.dll", reg::REG_EXPAND_SZ);
+    }
     if (n.parent && upcase(n.name) == u"CONTROL" && upcase(n.parent->name).compare(0, 10, u"CONTROLSET") == 0) {
         set_dword(n, u"AutostartDelay", 1);  // seconds, for services with DelayedAutostart
         // With this much memory each service would get a process of its own. No phone has 64 GB.
         set_dword(n, u"SvcHostSplitThresholdInKB", 64u << 20);
     }
+    // A Windows that was in use may protect lsass with what only its own kernel and hypervisor can do.
+    if (n.parent && n.parent->parent && upcase(n.name) == u"LSA" && upcase(n.parent->name) == u"CONTROL" &&
+        upcase(n.parent->parent->name).compare(0, 10, u"CONTROLSET") == 0)
+        for (const char16_t* v : {u"RunAsPPL", u"RunAsPPLBoot", u"LsaCfgFlags"}) set_dword(n, v, 0);
     if (n.parent && upcase(n.name) == u"SVCHOST" && upcase(n.parent->name) == u"CURRENTVERSION") fix_groups(n);
     if (flags & nk::SymLink) {
         for (auto& v : n.values) {
@@ -1368,11 +1407,7 @@ void registry_init(const std::string& root, const std::u16string& user_sid) {
     RegNode* vars = system.get();
     for (const std::u16string& k : {widen(set), std::u16string(u"Control"), std::u16string(u"Session Manager"), std::u16string(u"Environment")})
         vars = &ensure(*vars, k, false);
-#if defined(__x86_64__)
-    set_sz(*vars,u"PROCESSOR_ARCHITECTURE",u"AMD64");
-#else
-    set_sz(*vars, u"PROCESSOR_ARCHITECTURE", u"ARM64");
-#endif
+    set_sz(*vars, u"PROCESSOR_ARCHITECTURE", widen(arch::kName));
     set_sz(*vars, u"NUMBER_OF_PROCESSORS", widen(std::to_string(g_config.cpus)));
 
     // The name server that answers with Android's resolver (nt/dns.cpp).

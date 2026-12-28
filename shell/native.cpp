@@ -46,7 +46,12 @@ static DWORD done() {
 }
 
 int run(bool all) {
-    const std::wstring net = framework(L"FrameworkArm64"), ngen = net + L"\\ngen.exe";
+#if defined(__aarch64__)
+    const wchar_t *const kind = L"FrameworkArm64";
+#else
+    const wchar_t *const kind = L"Framework64";
+#endif
+    const std::wstring net = framework(kind), ngen = net + L"\\ngen.exe";
     if ((!all && done() >= kList) || GetFileAttributesW(ngen.c_str()) == INVALID_FILE_ATTRIBUTES) return 0;
     ULARGE_INTEGER room;
     if (!GetDiskFreeSpaceExW(windows().c_str(), &room, nullptr, nullptr) || room.QuadPart < 1ull << 30) return 1;

@@ -1,6 +1,6 @@
 #include "timezone.hpp"
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__)
 #include <sys/system_properties.h>
 #else
 #include <unistd.h>
@@ -169,14 +169,16 @@ constexpr Places kPlaces[] = {
 
 std::string host_zone() {
     if (const char* tz = std::getenv("TZ"); tz && *tz) return tz[0] == ':' ? tz + 1 : tz;
-#ifdef __ANDROID__
+#if defined(__ANDROID__)
     char value[PROP_VALUE_MAX] = "";
     __system_property_get("persist.sys.timezone", value);
     return value;
 #else
-    char target[4096]{};const ssize_t n=readlink("/etc/localtime",target,sizeof(target)-1);
-    if(n>0){std::string path(target,static_cast<size_t>(n));auto i=path.find("zoneinfo/");if(i!=std::string::npos)return path.substr(i+9);}
-    return "UTC";
+    char to[512];  // /etc/localtime leads to .../zoneinfo/Europe/Paris
+    const ssize_t n = readlink("/etc/localtime", to, sizeof to);
+    const std::string path(to, n > 0 ? static_cast<size_t>(n) : 0);
+    const size_t at = path.find("/zoneinfo/");
+    return at == std::string::npos ? "" : path.substr(at + 10);
 #endif
 }
 
@@ -251,6 +253,17 @@ i64 timezone_bias(u32& id) {
     i32 now = minutes_east(time(nullptr));
     id = !g_zone.standard_date[1] ? 0 : now == east(g_zone, false) ? 1 : 2;
     return -static_cast<i64>(now) * 600'000'000;
+}
+
+void timezone_choose(const char* zone) {
+    for (auto& p : kPlaces) {
+        if (strcasecmp(p.zone, zone) != 0) continue;
+        const std::string_view all = p.places;
+        setenv("TZ", std::string(all.substr(0, all.find(' '))).c_str(), 1);
+        tzset();
+        return;
+    }
+    PN_INFO("[time] no such zone: %s", zone);
 }
 
 void timezone_init() {
