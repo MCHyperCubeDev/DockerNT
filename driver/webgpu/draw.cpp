@@ -82,10 +82,12 @@ enum class To : u32 {
 };
 struct Out {
     std::string s;
+    bool draws = false;  // more than decoding, which is quick
     static inline std::atomic<u32> submissions{0};
     static inline std::atomic<u64> traffic[5] = {};  // commands, buffers, textures, all of it as it was sent, and compressed video
     void put(To op, const void* a, size_t n, const void* b = nullptr, size_t m = 0) {
         traffic[op == To::Decode ? 4 : op == To::Upload ? 2 : op == To::Write || op == To::Data ? 1 : 0] += 8 + n + m;
+        draws |= op == To::Begin || op == To::BeginCompute || op == To::Upload || op == To::CopyTexture;
         u32 pad = u32(-(n + m) & 3), head[2] = {u32(op), u32(8 + n + m + pad)};
         s.append(reinterpret_cast<char*>(head), 8);
         s.append(static_cast<const char*>(a), n);
@@ -210,31 +212,39 @@ void all_done();
 // way at once: as much more as is drawn in the shortest time that an answer took lately. All under g_mu.
 struct Ahead {
     using Clock = std::chrono::steady_clock;
-    struct Sent { u32 submission; Clock::time_point when; size_t bytes; bool present; };
+    struct Sent { u32 submission; Clock::time_point when; size_t bytes; bool present, draws; };
     std::deque<Sent> sent;
     size_t bytes = 0;
-    u32 presents = 0;
+    u32 presents = 0, drawn = 0;
+    u32 beats = 0;
+    Clock::time_point beat;
     double quickest[2] = {1e9, 1e9};  // seconds, in this span of time and in the one before
     Clock::time_point since;
 
-    void went(u32 submission, size_t size, bool present) {
-        sent.push_back({submission, Clock::now(), size, present});
-        bytes += size, presents += present;
+    void went(u32 submission, size_t size, bool present, bool draws) {
+        sent.push_back({submission, Clock::now(), size, present, draws});
+        bytes += size, presents += present, drawn += draws;
     }
     void came(u32 submission) {
         const auto now = Clock::now();
         for (; !sent.empty() && int(submission - sent.front().submission) >= 0; sent.pop_front()) {
             const Sent& s = sent.front();
-            bytes -= s.bytes, presents -= s.present;
+            bytes -= s.bytes, presents -= s.present, drawn -= s.draws;
             const double took = std::chrono::duration<double>(now - s.when).count();
             if (now - since > std::chrono::seconds(5)) quickest[1] = quickest[0], quickest[0] = took, since = now;
             quickest[0] = std::min(quickest[0], took);
         }
     }
-    bool too_far() const {
+    bool too_far(u32 times) const {
         const double way = std::min({quickest[0], quickest[1], .3});
         const u32 more = quickest[0] > 1e8 ? 0 : u32(way * 60);
-        return sent.size() > 6 + more * 6 || presents > 2 + more || (bytes > (4u << 20) && sent.size() > 1);
+        return drawn > (6 + more * 6) * times || presents > (2 + more) * times || (bytes > (4u << 20) * times && sent.size() > 1);
+    }
+    // Who waits for the display draws less often when told so, and is stopped only when that does not help.
+    bool hold() {
+        behind(too_far(1));
+        if (g_header->beats != beats) beats = g_header->beats, beat = Clock::now();
+        return too_far(Clock::now() - beat < std::chrono::milliseconds(500) ? 4 : 1);
     }
 } g_ahead;
 bool g_present = false;  // this submission shows something
@@ -1309,7 +1319,8 @@ void submit(u32 serial) {
     // The writes come after the commands: those are only put together until the submission, and buffers have to be made
     // before they are written.
     std::string message = std::move(g_out.s);
-    g_out.s.clear();
+    const bool draws = g_out.draws || all.draws;
+    g_out.s.clear(), g_out.draws = false;
     message += all.s;
     if (g_groups.size() > 8192) {
         for (auto& [k, id] : g_groups) g_drop.push_back(id);
@@ -1327,7 +1338,7 @@ void submit(u32 serial) {
     message += end.s;
     {
         std::lock_guard lk(g_mu);
-        g_ahead.went(g_submission, message.size(), g_present);
+        g_ahead.went(g_submission, message.size(), g_present, draws);
         g_present = false;
     }
     Out::traffic[3] += link::send(message);
@@ -1349,7 +1360,7 @@ void submit(u32 serial) {
     std::unique_lock lk(g_mu);
     if (g_away) return all_done();
     advance();
-    g_cv.wait(lk, [&] { return g_away || !g_ahead.too_far(); });
+    g_cv.wait(lk, [&] { return g_away || !g_ahead.hold(); });
 }
 
 // ---- transfers ----
@@ -1973,6 +1984,7 @@ void take_done(u32 submission) {  // with g_mu
     std::erase_if(g_reads, [&](auto& r) { return r.second.submission <= submission; });
     g_acked = submission;
     g_ahead.came(submission);
+    behind(g_ahead.too_far(1));
     advance();
     g_cv.notify_all();
 }

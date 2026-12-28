@@ -752,7 +752,9 @@ NTSYS(NtGdiDdDDIGetScanLine) {
 }
 
 // D3DKMT_WAITFORVERTICALBLANKEVENT {hAdapter, hDevice, source}: browsers begin a picture when this returns. Where it
-// fails they sleep instead, after the work is done, and miss every other picture.
+// fails they sleep instead, after the work is done, and miss every other picture. Held back here they only draw less often. Held
+// back where they draw, they do nothing else meanwhile: Chrome decodes videos on the same thread, and H.264 stops for ever
+// after it was late a few times, since it then wants to have more pictures ready than its decoder has.
 NTSYS(NtGdiDdDDIWaitForVerticalBlankEvent) {
     u64 p = c.arg(0);
     if (!p || !is_adapter(*gp<u32>(p)) || *gp<u32>(p + 8)) return st::INVALID_PARAMETER;
@@ -760,6 +762,7 @@ NTSYS(NtGdiDdDDIWaitForVerticalBlankEvent) {
     const u64 blank = now / kPicture * kPicture + kPicture * height / all, until = blank > now ? blank : blank + kPicture;
     timespec t{time_t(until / 1'000'000'000), long(until % 1'000'000'000)};
     while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &t, nullptr) == EINTR) {}
+    gpu_beat();
     return st::SUCCESS;
 }
 
