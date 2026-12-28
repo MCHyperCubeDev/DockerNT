@@ -87,7 +87,6 @@ try {
 
   // A page of which a small part moves all the time, seen from far away: the page hears of every picture half a second late.
   const page2 = `data:text/html,<title>Moving</title><body style="margin:0;background:%2300c040"><canvas id=c width=200 height=200 style="position:absolute;left:300px;top:200px"></canvas><script>let n=0;const p=c.getContext('2d');(function f(){p.fillStyle=n++%252?'red':'blue';p.fillRect(0,0,200,200);requestAnimationFrame(f)})()</script>`;
-  const late = async () => {
   await page.evaluate(() => { const now = window.kept; window.kept = numbers => setTimeout(() => now(numbers), 500); });
   result(await start(['--run', chrome + page2, '--title', 'Moving', '--wait', '60', '--settle', '6']) === 0, 'a page that moves opens');
   for (let i = 0; i < 6; ++i) {  // each time all of the window is drawn again
@@ -106,15 +105,7 @@ try {
     for (let i = 0; i < d.length; i += 4) n += d[i] === 0x20 && d[i + 1] === 0x20 && d[i + 2] === 0x20;
     return n / d.length * 400;
   }, shot);
-  return empty;
-  };
-  const empty = await late();
   result(empty < 2, `nothing of the window is empty when the page hears of its pictures late: ${empty.toFixed(1)} %`);
-  // For now: the same when a picture does not wait for the page, as before.
-  await page.route('**/gpu.js', async r => r.fulfill({contentType: 'text/javascript', body: (await (await r.fetch()).text()).replace('static most = 24', 'static most = 1')}));
-  await page.reload();
-  await page.waitForTimeout(8000);
-  console.log(`[before] empty: ${(await late()).toFixed(1)} %`);
 } finally {
   await browser.close();
 }

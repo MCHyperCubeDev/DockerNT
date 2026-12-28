@@ -589,6 +589,7 @@ class Gpu {
     clearTimeout(this.patience);
     for (const d of this.decoders.values()) clearTimeout(d.timer);
     while (this.messages.length) {
+      if (this.unheard()) return;
       const m = this.messages[0];
       m.at = this.run(m.message, m.at);
       if (m.at < m.message.byteLength >> 2) {  // it needs a picture that is still being decoded
@@ -722,6 +723,18 @@ class Gpu {
   // that of a window), and in which canvas a surface is to be seen.
 
   static most = 24;  // pictures of one image that wait for the page
+  // Whether there are that many. Then the program has to wait too, which it does when it hears that nothing is done. Not for ever:
+  // the page may never hear of them.
+  unheard() {
+    clearTimeout(this.deaf);
+    this.deaf = 0;
+    if (this.asked.length || performance.now() < this.goes || ![...this.kept.values()].some(all => all.length >= Gpu.most && !all[0].seen)) return false;
+    this.deaf = setTimeout(() => {
+      this.goes = performance.now() + 1000;
+      this.go();
+    }, 2000);
+    return true;
+  }
   keep([of, layer, width, height, picture, serial]) {
     const from = this.made.get(of), format = from.format.replace('-srgb', '');
     if (!this.kept.has(picture)) this.kept.set(picture, []);
@@ -741,6 +754,7 @@ class Gpu {
   page(message) {
     this.asked.push(message);
     this.look();
+    if (this.deaf) this.go();
   }
   look() {  // not while commands are being gathered: only between submissions
     if (this.encoder) return;

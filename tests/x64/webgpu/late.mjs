@@ -45,17 +45,17 @@ try {
     const color = c => json({k: 'clear', of: 1, mip: 0, first: 0, count: 1, volume: false, format: 'bgra8unorm', color: c});
     const present = serial => put(30, 1, 0, 320, 200, 7, serial);
     submit(json({k: 'texture', id: 1, d: {size: [320, 200], format: 'bgra8unorm', usage: 0x17}}));
-    // All of it red, then ten pictures that are empty but for what they say is new: the program draws nothing else.
+    // All of it red, then 39 pictures that are empty but for what they say is new: the program draws nothing else.
     submit(color([1, 0, 0, 1]), present(1));
-    for (let n = 2; n < 12; ++n) submit(color(n === 11 ? [0, 0, 1, 1] : [0, 0, 0, 0]), present(n));
+    for (let n = 2; n < 41; ++n) submit(color(n === 40 ? [0, 0, 1, 1] : [0, 0, 0, 0]), present(n));
     await new Promise(done => setTimeout(done, 500));  // the page hears of them only now
     const kept = (serial, parts) => worker.postMessage({kept: true, surface: 1, picture: 7, serial, width: 320, height: 200, parts});
     const canvas = document.querySelector('canvas').transferControlToOffscreen();
     kept(1, []);
     worker.postMessage({show: 'a', canvas, surface: 1, x: 0, y: 0, width: 320, height: 200, opaque: false}, [canvas]);
-    for (let n = 2; n < 11; ++n) kept(n, [[0, 0, 1, 1]]);
-    kept(10, [[0, 0, 320, 200]]);  // said again
-    kept(11, [[100, 50, 200, 150]]);
+    for (let n = 2; n < 40; ++n) kept(n, [[0, 0, 1, 1]]);
+    kept(39, [[0, 0, 320, 200]]);  // said again
+    kept(40, [[100, 50, 200, 150]]);
     await new Promise(done => setTimeout(done, 1000));
     return said;
   });
