@@ -838,7 +838,6 @@ NTSYS(NtUserGetActiveProcessesDpis) {  // (count of what follows, *u32): one
 NTSYS(NtUserThreadMessageQueueAttached) { return 0; }
 
 NTSYS(NtUserRegisterTouchHitTestingWindow) { return 1; }
-NTSYS(NtUserSetGestureConfig) { return 1; }
 // (hwnd, POINT*): everything is at one DPI
 NTSYS(NtUserPhysicalToLogicalDpiPointForWindow) { return window(c.arg(0)) != nullptr; }
 NTSYS(NtUserLogicalToPhysicalDpiPointForWindow) { return window(c.arg(0)) != nullptr; }

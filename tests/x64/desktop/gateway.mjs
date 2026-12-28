@@ -69,6 +69,20 @@ try {
   await page.keyboard.insertText('记事本');
   await until('text of an input method', () => told.includes('t 记事本\n'));
 
+  // Two fingers, each by itself; what moves in the same moment is one line. No finger is a mouse.
+  const phone = await context.newCDPSession(page), untouched = told.length;
+  const fingers = (type, ...points) => phone.send('Input.dispatchTouchEvent', {type, touchPoints: points.map(([id, x, y]) => ({id, x, y, radiusX: 5, radiusY: 6, force: 0.5}))});
+  await fingers('touchStart', [1, 100, 100]);
+  await fingers('touchStart', [1, 100, 100], [2, 200, 100]);
+  await fingers('touchMove', [1, 90, 110], [2, 210, 110]);
+  await page.waitForTimeout(100);
+  await fingers('touchEnd', [2, 210, 110]);
+  await fingers('touchCancel');
+  const lines = () => told.slice(untouched).split('\n').filter(l => /^[Fm]/.test(l)).map(l => l.replace(/^F \d+/, 'F'));
+  await until('fingers', () => lines().length >= 5);
+  assert.deepEqual(lines(), ['F 0 100 100 1 10 12 512', 'F 1 200 100 1 10 12 512', 'F 0 90 110 2 10 12 512 1 210 110 2 10 12 512',
+                             'F 0 90 110 3 10 12 0', 'F 1 210 110 4 10 12 0']);
+
   const mixed = page.evaluate(async () => {
     const canvas = document.getElementById('screen'), paint = canvas.getContext('2d');
     const seen = new Set();

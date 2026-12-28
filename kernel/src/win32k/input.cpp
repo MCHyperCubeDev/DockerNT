@@ -292,6 +292,10 @@ NTSYS(NtUserVkKeyScanEx) {
 //   w <delta>           the mouse wheel, in WHEEL_DELTA units of 120; positive is away
 //   h <delta>           the same sideways; positive is to the right
 //   p <utf-8 text>      the clipboard's text, from outside; \\n and \\\\ are escapes
+//   T <count>           the user's screen feels so many fingers
+//   F <ms> {<finger> <x> <y> <state> <width> <height> <pressure>}...   fingers on the screen: when, by any clock, and of each that
+//                       has news: its number, its place and size in screen pixels, how hard it presses (0 to 1024), and
+//                       1 it has come, 2 it is there, 3 it has gone, 4 it was taken away (what it began is not to happen)
 //   a <pid>             brings a process's window to the front
 
 namespace {
@@ -384,7 +388,7 @@ void check_leave(i32 x, i32 y, Window* now) {
     in.over = h;
 }
 
-void pointer(i32 x, i32 y, u32 buttons) {
+void pointer(i32 x, i32 y, u32 buttons, u64 extra = 0) {
     Input& in = input_state();
     set_cursor_pos(x, y);
     u32 old = in.buttons;
@@ -411,7 +415,7 @@ void pointer(i32 x, i32 y, u32 buttons) {
             m.wParam = mouse_keys();
             return;
         }
-        q.input.push_back(Msg{w->hwnd, msg, mouse_keys(), 0, static_cast<u32>(now_ms()), in.x, in.y, true});
+        q.input.push_back(Msg{w->hwnd, msg, mouse_keys(), 0, static_cast<u32>(now_ms()), in.x, in.y, true, extra});
         q.notify(msg == 0x200 ? 0x2 : 0x4);
     };
     static const struct { u32 bit, down; } kButtons[] = {{1, 0x201}, {2, 0x204}, {4, 0x207}};
@@ -444,6 +448,13 @@ void wheel(i32 delta, bool sideways = false) {
 
 }  // namespace
 
+void mouse_input(i32 x, i32 y, u32 buttons, u64 extra) { pointer(x, y, buttons, extra); }
+void wheel_input(i32 delta, bool sideways, bool ctrl) {
+    if (ctrl) key(0xA2, true);
+    wheel(delta, sideways);
+    if (ctrl) key(0xA2, false);
+}
+
 void input_line(const std::string& line) {
     if (line.size() < 2) return;
     const char* a = line.c_str() + 2;
@@ -464,7 +475,10 @@ void input_line(const std::string& line) {
         for (char16_t ch : s) character(ch == u'\n' ? u'\r' : ch);
         break;
     }
+    case 'T': touch_points(static_cast<u32>(std::strtoul(a, nullptr, 10))); break;
+    case 'F': touch_line(a); break;
     case 'w': {
+        touch_stop_rolling();
         int d = 0;
         if (std::sscanf(a, "%d", &d) == 1) wheel(d);
         break;
@@ -477,6 +491,7 @@ void input_line(const std::string& line) {
     case 'm': {
         int x = 0, y = 0;
         unsigned b = 0;
+        touch_stop_rolling();
         if (std::sscanf(a, "%d %d %u", &x, &y, &b) == 3) pointer(x, y, b);
         break;
     }

@@ -192,13 +192,22 @@ void set_window_text(Window* w, const std::u16string& s);
 
 // ---- messages (message.cpp) ---------------------------------------------------------------
 
+// What a message about a finger knows beside its place (touch.cpp).
+struct Finger {
+    u32 frame = 0;  // fingers that were told of together have the same
+    u32 at = 0;     // when, in ms, by the clock of where the screen is
+    u16 wide = 0, high = 0, press = 0;  // how large it is, in pixels, and how hard it presses, up to 1024
+};
+
 struct Msg {
     u64 hwnd = 0;
     u32 message = 0;
     u64 wParam = 0, lParam = 0;
     u32 time = 0;
     i32 x = 0, y = 0;
-    bool raw = false;  // a mouse event whose window part (hit test) is still to be asked
+    bool raw = false;  // a mouse event whose window part (hit test) is still to be asked, or a finger's
+    u64 extra = 0;     // GetMessageExtraInfo
+    Finger finger{};
 };
 
 struct Timer {
@@ -237,6 +246,7 @@ struct Queue {
     Msg last;      // the last message retrieved (GetMessagePos, GetMessageTime)
     u64 focus = 0, active = 0, capture = 0;
     u8 keys[256] = {};  // the keyboard as of the last input retrieved (GetKeyState)
+    svector<Msg> fingers;  // the last message about each that was retrieved (GetPointerInfo)
     sdeque<Msg> events;  // window events for this thread's hooks (events.cpp)
     u64 menu_owner = 0, move_size = 0;  // GUITHREADINFO
     bool paint_pending = false;
@@ -398,6 +408,7 @@ struct Input {
     bool menu_ended = false; // EndMenu
     i32 touch_x = -1, touch_y = -1;  // what a finger that moves does at this place, as last found out:
     u32 touch = 0;                   // 1 scroll, 2 drag
+    u32 touch_points = 0;            // how many fingers the user's screen can tell apart
     // The left button's last press and the last key, in ms, for drawncaret.cpp.
     u64 click = 0, click_in = 0, typed = 0;
     i32 click_at_x = 0, click_at_y = 0;
@@ -412,6 +423,26 @@ void set_cursor_pos(i32 x, i32 y);
 u64 mouse_keys();  // MK_* of the buttons and modifiers
 // One line of input from outside (host.cpp): see the format there.
 void input_line(const std::string& line);
+
+void mouse_input(i32 x, i32 y, u32 buttons, u64 extra = 0);
+void wheel_input(i32 delta, bool sideways, bool ctrl);
+
+// ---- fingers (touch.cpp) ------------------------------------------------------------------
+
+constexpr u32 WM_POINTERUPDATE = 0x245, WM_POINTERDOWN = 0x246, WM_POINTERUP = 0x247, WM_POINTERENTER = 0x249, WM_POINTERLEAVE = 0x24A;
+inline bool pointer_message(u32 msg) { return msg >= WM_POINTERUPDATE && msg <= WM_POINTERLEAVE; }
+void touch_line(const char* rest);      // a line F of the input
+void touch_points(u32 most);            // a line T
+void touch_cancel();                    // who had the fingers has gone
+void touch_stop_rolling();
+bool touch_roll();                      // moves on what was let go in motion; whether it still moves
+void touch_retrieved(Queue& q, const Msg& m);
+// The thread of a window under a finger: which window it is, or that the finger is a mouse. False when there is no message.
+bool resolve_pointer(Call& c, Queue& q, Msg& m);
+u64 default_pointer(Call& c, Window* w, u32 msg, u64 wp, u64 lp);  // what the program leaves to DefWindowProc
+bool drags(Window* w, u64 hit);         // whether a finger that moves there takes hold of something (message.cpp)
+// Asks the windows at a point which of them it is in, and in what part (message.cpp). False: none, or it has gone.
+bool ask_hit(Call& c, Queue& q, Window*& w, i32 x, i32 y, u64& hit);
 
 // ---- window events (events.cpp) -----------------------------------------------------------
 

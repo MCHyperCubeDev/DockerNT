@@ -1150,7 +1150,12 @@ i64 now_us() {
         }
         // At most about 120 frames a second. What composing took is part of the time, but programs always get a moment to draw.
         if (!dirty.empty()) ::usleep(static_cast<useconds_t>(std::clamp<i64>(8000 - (now_us() - began), 1000, 8000)));
-        ev->wait(seen, display().theme == 2 || display().services == 2 || logon > 0 ? 10 : unwritten && path ? 50 : asleep ? 1000 : 250);
+        bool rolling = false;
+        if (session_has(SLOT_TOUCH)) {
+            UserGuard g;
+            rolling = touch_roll();
+        }
+        ev->wait(seen, rolling ? 12 : display().theme == 2 || display().services == 2 || logon > 0 ? 10 : unwritten && path ? 50 : asleep ? 1000 : 250);
     }
 }
 
@@ -1268,7 +1273,7 @@ void take_line(const std::string& line, Client* from = nullptr) {
         return;
     }
     // The input goes where the user is.
-    if (from && std::strchr("fkctmwh", line[0])) {
+    if (from && std::strchr("fkctmwhF", line[0])) {
         UserGuard g;
         if (line[0] == 'f') {
             if (Window* w = window(from->view); w && (w->style() & WS_MINIMIZE)) fit_later(w);
@@ -1339,15 +1344,21 @@ void serve(std::shared_ptr<Client> c) {
     std::string line;
     char buf[4096];
     ssize_t k;
+    bool fingers = false;
     while ((k = ::recv(c->fd, buf, sizeof buf, 0)) > 0)
         for (ssize_t i = 0; i < k; ++i) {
             if (buf[i] == '\n') {
+                fingers = fingers || line[0] == 'F';
                 take_line(line, c.get());
                 line.clear();
             } else {
                 line.push_back(buf[i]);
             }
         }
+    if (fingers) {
+        UserGuard g;
+        touch_cancel();
+    }
     {
         std::lock_guard lk(g_clients_mu);
         c->gone = true;

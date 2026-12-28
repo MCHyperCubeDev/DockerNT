@@ -71,6 +71,8 @@ i32 sys_metric(int i, u32 dpi) {
     case 63: return 3;
     case 71: case 72: return s(15);
     case 92: return s(4);
+    case 94: return input_state().touch_points ? 0xC1 : 0;  // SM_DIGITIZER: a touch screen, for several fingers, ready
+    case 95: return static_cast<i32>(input_state().touch_points);
     default: return 0;
     }
 }

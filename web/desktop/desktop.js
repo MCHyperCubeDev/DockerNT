@@ -387,7 +387,10 @@ socket.onmessage = ({data}) => {
 };
 socket.onclose = () => last.then(() => { say.textContent = ended || text('The connection was lost. Reload the page to connect again.', '连接已断开，刷新页面可重新连接。'); });
 
-socket.onopen = listen;
+socket.onopen = () => {
+  listen();
+  if (navigator.maxTouchPoints) send(`T ${Math.min(10, navigator.maxTouchPoints)}`);
+};
 
 // Programs draw with this computer's GPU when it has one. A browser that only pretends to is slower than the server.
 socket.addEventListener('open', async () => {
@@ -418,13 +421,51 @@ function pointer(event) {
   if (line !== at) send(at = line);
   ahead.pointer(event, x, y);
 }
-for (const type of ['pointermove', 'pointerdown', 'pointerup']) canvas.addEventListener(type, event => {
+// Fingers: each has a number from 0 to 9. What moves is told of once for a picture of the screen, all fingers together.
+const fingers = new Map();  // by the browser's number: ours
+const moves = new Map();
+let moved_at = 0;
+let first = null;           // the finger that came alone: a window goes with it as with the mouse
+const kStates = {pointerdown: 1, pointermove: 2, pointerup: 3, pointercancel: 4};
+function tell_moves(at) {
+  if (moves.size) send(`F ${Math.round(at)} ${[...moves.values()].join(' ')}`);
+  moves.clear();
+}
+function touch(event) {
+  const state = kStates[event.type], id = event.pointerId;
+  if (state === 1) {
+    const free = [...Array(10).keys()].find(n => ![...fingers.values()].includes(n));
+    if (free === undefined) return;
+    if (!fingers.size) first = id;
+    fingers.set(id, free);
+  }
+  if (!fingers.has(id)) return;
+  const on = (n, most) => Math.max(0, Math.min(most, Math.round(n)));
+  const x = on(event.offsetX * scale, canvas.width - 1), y = on(event.offsetY * scale, canvas.height - 1);
+  const told = [fingers.get(id), x, y, state, on(event.width * scale, 9999), on(event.height * scale, 9999), on(event.pressure * 1024, 1024)].join(' ');
+  if (state === 2) {
+    if (!moves.size) requestAnimationFrame(() => tell_moves(moved_at));
+    moved_at = event.timeStamp;
+    moves.set(id, told);
+  } else {
+    tell_moves(moved_at);
+    send(`F ${Math.round(event.timeStamp)} ${told}`);
+  }
+  if (state > 2) fingers.delete(id);
+  if (id !== first) return;
+  held = [x, y];
+  follow();
+  ahead.pointer(state === 4 ? {type: 'pointerup'} : event, x, y);
+  if (state > 2) first = null;
+}
+for (const type of Object.keys(kStates)) canvas.addEventListener(type, event => {
   if (type === 'pointerdown') {
     canvas.setPointerCapture(event.pointerId);
     keys.style.left = event.clientX + 'px';
     keys.style.top = event.clientY + 'px';
   }
-  pointer(event);
+  if (event.pointerType === 'touch') touch(event);
+  else if (type !== 'pointercancel') pointer(event);
 });
 canvas.addEventListener('mousedown', event => {
   event.preventDefault();  // it would take the focus away again

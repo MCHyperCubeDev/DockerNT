@@ -545,11 +545,7 @@ void post_thread_message(u32 tid, u32 msg, u64 wp, u64 lp) {
 
 // ---- input --------------------------------------------------------------------------------
 
-namespace {
-
-u32 g_beeps = 0;
-
-void touch_does(Window* w, u64 hit, i32 x, i32 y) {
+bool drags(Window* w, u64 hit) {
     // A finger that moves scrolls, but not where there is something to take hold of.
     // The last one is PocketNT's viewer of pictures, where a swipe is to the next one.
     static const char16_t* const kHandles[] = {u"msctls_trackbar32", u"SysHeader32", u"ScrollBar", u"SysTabControl32", u"PntPictures"};
@@ -558,11 +554,37 @@ void touch_does(Window* w, u64 hit, i32 x, i32 y) {
     for (auto* k : kHandles) drag = drag || name == k;
     if (w->top()->cls && str(w->top()->cls->name) == u"Progman") drag = true;
     const u32 shape = cursor_shape(input_state().cursor);
-    if (shape >= 32642 && shape <= 32646) drag = true;  // the arrows that size and move
+    return drag || (shape >= 32642 && shape <= 32646);  // the arrows that size and move
+}
+
+bool ask_hit(Call& c, Queue& q, Window*& w, i32 x, i32 y, u64& hit) {
+    const u64 point = u64(u32(x) & 0xFFFF) | (u64(u32(y) & 0xFFFF) << 16);
+    for (int guard = 0; guard < 32; ++guard) {
+        hit = send_message(c, w, 0x84 /*WM_NCHITTEST*/, 0, point);
+        if (w->dead) return false;
+        if (static_cast<i32>(hit) != -1) break;  // HTTRANSPARENT: what is behind it
+        Window* p = w->parent();
+        Window* behind = nullptr;
+        for (Window* k = w->next(); k && !behind; k = k->next()) {
+            const Rect& r = k->rect();
+            if (k->visible() && k->tid == q.tid && x >= r.left && x < r.right && y >= r.top && y < r.bottom) behind = k;
+        }
+        if (!behind && p && p != desktop()) behind = p;
+        if (!behind) return false;
+        w = behind;
+    }
+    return true;
+}
+
+namespace {
+
+u32 g_beeps = 0;
+
+void touch_does(Window* w, u64 hit, i32 x, i32 y) {
     Input& in = input_state();
     in.touch_x = x;
     in.touch_y = y;
-    in.touch = drag ? 2 : 1;
+    in.touch = drags(w, hit) ? 2 : 1;
     display().ev.notify_all();
 }
 
@@ -631,21 +653,7 @@ bool resolve_mouse(Call& c, Queue& q, Msg& m) {
     }
     u64 hit = 1;
     if (!captured) {
-        for (int guard = 0; guard < 32; ++guard) {
-            hit = send_message(c, w, 0x84 /*WM_NCHITTEST*/, 0, point);
-            if (w->dead) return false;
-            if (static_cast<i32>(hit) != -1) break;  // HTTRANSPARENT: what is behind it
-            Window* p = w->parent();
-            Window* behind = nullptr;
-            for (Window* k = w->next(); k && !behind; k = k->next()) {
-                const Rect& r = k->rect();
-                if (k->visible() && k->tid == q.tid && m.x >= r.left && m.x < r.right && m.y >= r.top && m.y < r.bottom)
-                    behind = k;
-            }
-            if (!behind && p && p != desktop()) behind = p;
-            if (!behind) return false;
-            w = behind;
-        }
+        if (!ask_hit(c, q, w, m.x, m.y, hit)) return false;
         // The frame is drawn here, not by the program: its buttons work even where the theme's own layout
         // of them says caption. Where the client area covers the frame, the program decides.
         const Rect& cr = w->client();
@@ -716,19 +724,24 @@ bool resolve_mouse(Call& c, Queue& q, Msg& m) {
 bool take_input(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg& m) {
     for (size_t i = 0; i < q.input.size();) {
         if (q.input[i].raw) {
-            if (!in_range(lo, hi, 0x200, 0x20E) && !in_range(lo, hi, 0xA0, 0xAD)) {
+            const bool finger = pointer_message(q.input[i].message);
+            if (finger ? !in_range(lo, hi, WM_POINTERUPDATE, WM_POINTERLEAVE) : !in_range(lo, hi, 0x200, 0x20E) && !in_range(lo, hi, 0xA0, 0xAD)) {
                 ++i;
                 continue;
             }
             Msg r = q.input[i];
             q.input.erase(q.input.begin() + static_cast<ptrdiff_t>(i));
-            if (!resolve_mouse(c, q, r)) {
+            if (!(finger ? resolve_pointer(c, q, r) : resolve_mouse(c, q, r))) {
                 i = 0;
                 continue;
             }
             // Anything may have come meanwhile; this is still the oldest.
             i = std::min(i, q.input.size());
             q.input.insert(q.input.begin() + static_cast<ptrdiff_t>(i), r);
+            if (r.message == WM_POINTERUP) {
+                r.message = WM_POINTERLEAVE;
+                q.input.insert(q.input.begin() + static_cast<ptrdiff_t>(i) + 1, r);
+            }
         }
         if (!filter_ok(q.input[i], hwnd, lo, hi)) {
             ++i;
@@ -766,6 +779,7 @@ bool take_input(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg& m
                 if ((vk == 0x11 || vk == 0x12) && (m.lParam & (1 << 24))) vk = vk == 0x11 ? 0xA3 : 0xA5;
                 set_key(q.keys, vk, !(m.message & 1));
             }
+            if (pointer_message(m.message)) touch_retrieved(q, m);
             // Nothing more to come: the thread's view of the keyboard is the current one.
             if (q.input.empty()) std::memcpy(q.keys, input_state().keys, sizeof q.keys);
         }
@@ -1164,7 +1178,7 @@ u64 thread_state(Call& c, u32 what) {
     case 1: return q.active;         // active window
     case 2: return q.capture;        // capture window
     case 5: return !q.input.empty(); // GetInputState
-    case 7: return 0;                // GetMessageExtraInfo
+    case 7: return q.last.extra;     // GetMessageExtraInfo
     case 8:                          // InSendMessageEx
         for (auto it = q.handling.rbegin(); it != q.handling.rend(); ++it) {
             if ((*it)->kind == Sent::Send) return (*it)->replied ? 9 : 1;  // ISMEX_SEND, ISMEX_REPLIED

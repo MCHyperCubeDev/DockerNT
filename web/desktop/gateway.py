@@ -96,7 +96,7 @@ def _ours():  # not os.getuid(): kernel/src/hostinfo.hpp, same_user
 OURS = _ours()
 PIECE = 1 << 18         # bytes that go on at a time between pntgpu and the browser
 # What a browser may say to the session. Starting programs (r) is not among it: that is what the desktop is for.
-ALLOWED = re.compile(r'(?:k \d{1,3} [01]|c \d{1,7}|m -?\d{1,5} -?\d{1,5} [0-7]|[wh] -?\d{1,5}|z \d{1,4} \d{1,4}|f|[tp] [^\r\n\0]*)')
+ALLOWED = re.compile(r'(?:k \d{1,3} [01]|c \d{1,7}|m -?\d{1,5} -?\d{1,5} [0-7]|[wh] -?\d{1,5}|z \d{1,4} \d{1,4}|f|T \d{1,2}|F \d{1,10}(?: \d \d{1,5} \d{1,5} [1-4](?: \d{1,4}){3}){1,10}|[tp] [^\r\n\0]*)')
 
 
 PACKERS = ThreadPoolExecutor(STRIPS)
