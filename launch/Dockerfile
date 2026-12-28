@@ -10,7 +10,7 @@ ARG REVISION
 ARG VERSION
 LABEL org.opencontainers.image.title="dockerNT" \
       org.opencontainers.image.description="Runs the programs of a Windows 11 x64 of your own on Linux, and shows its desktop in the browser. No file of Windows is in it." \
-      org.opencontainers.image.source="https://github.com/MCHyperCubeDev/WebNT" \
+      org.opencontainers.image.source="https://github.com/MCHyperCubeDev/DockerNT" \
       org.opencontainers.image.revision="$REVISION" \
       org.opencontainers.image.version="$VERSION" \
       org.opencontainers.image.licenses="GPL-3.0"

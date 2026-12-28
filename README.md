@@ -23,7 +23,7 @@ A user-mode NT kernel answers the system calls of Windows' own DLLs, and unmodif
 
 ## Install
 
-You need an x64 processor, 4 GB of memory and about 15 GB of free space. Get `dockernt-1.0.0-x64.zip` from the [releases](https://github.com/MCHyperCubeDev/WebNT/releases) and unpack it.
+You need an x64 processor, 4 GB of memory and about 15 GB of free space. Get `dockernt-1.0.0-x64.zip` from the [releases](https://github.com/MCHyperCubeDev/DockerNT/releases) and unpack it.
 
 ### Windows
 
@@ -78,6 +78,6 @@ Open the address of the app, log in and choose the download. If the start fails,
 
 ## More
 
-[Build and details](docs/run-x64.md) · [Architecture](docs/architecture.md) · [Roadmap](docs/webnt-roadmap.md) · [Report a problem](https://github.com/MCHyperCubeDev/WebNT/issues)
+[Build and details](docs/run-x64.md) · [Architecture](docs/architecture.md) · [Roadmap](docs/webnt-roadmap.md) · [Report a problem](https://github.com/MCHyperCubeDev/DockerNT/issues)
 
 dockerNT, called WebNT before 1.0, is derived from [PocketNT](docs/pocketnt.md), which runs Windows programs on Android. License: [GPL-3.0](LICENSE). It is not affiliated with Docker, Inc. or Microsoft.

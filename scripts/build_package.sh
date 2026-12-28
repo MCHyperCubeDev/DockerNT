@@ -29,7 +29,7 @@ rm -rf "$app/web/desktop/__pycache__"
 revision=$(git rev-parse HEAD) version=$(cat VERSION)
 cat > "$app/SOURCE.txt" <<END
 dockerNT $version is under the GNU General Public License, version 3: see LICENSE.
-The source of these programs: https://github.com/MCHyperCubeDev/WebNT/tree/$revision
+The source of these programs: https://github.com/MCHyperCubeDev/DockerNT/tree/$revision
 Of others, in the pages: web/desktop/ui/LICENSES.txt
 END
 # shellcheck disable=SC2086  # options for docker, such as a proxy
