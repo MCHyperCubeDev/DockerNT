@@ -136,10 +136,10 @@ async function draw(data) {
     canvas.height = screen[1];
     canvas.style.width = screen[0] / scale + 'px';
     canvas.style.height = screen[1] / scale + 'px';
-    app?.sized(screen[0] / scale, screen[1] / scale);
     say.textContent = '';
     screen = null;
     adopt();
+    app?.sized(canvas.width / scale, canvas.height / scale);
   }
   show();
   if (next.length) {
@@ -504,16 +504,17 @@ const later = () => {
   resizing = setTimeout(size, 150);
 };
 addEventListener('resize', later);
-socket.addEventListener('open', () => {
+function wishes() {
   if (saving) send('l 1');
   size();
-});
+}
+socket.addEventListener('open', wishes);
 // The page may get to a screen with another scale without having another size.
 (function watch() {
   matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener('change', () => { later(); watch(); }, {once: true});
 })();
 
-app?.start({send, listen});
+app?.start({send, listen, wishes});
 
 // ---- the mouse ----
 

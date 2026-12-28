@@ -28,7 +28,7 @@ They show the address and the password of the page. `stop`, `reinstall` and `uni
 
 ## A tab for each program
 
-Point at the upper edge of the desktop and choose *A tab for each program*, or open `/apps`. It lists what the Start menu has; each
+Open `/apps`; the ball over the desktop leads there, too. It lists what the Start menu has; each
 program opens in a tab of the browser, which has its title and icon, with its menus and dialogs inside. The way back is *Whole desktop*:
 the windows are on it as they were. There is either the desktop or the tabs, whichever was opened last.
 
