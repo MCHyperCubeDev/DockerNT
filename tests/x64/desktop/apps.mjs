@@ -106,7 +106,7 @@ try {
 
   await notepad.click('#note button');
   await until('it can be taken back', async () => await pixel(notepad, 400, 300) === '32,64,192,255');
-  const sharp = await (await browser.newContext({viewport: {width: 600, height: 400}, deviceScaleFactor: 2, storageState: await context.storageState()})).newPage();
+  const sharp = await (await browser.newContext({viewport: {width: 600, height: 400}, deviceScaleFactor: 2, locale: 'zh-CN', storageState: await context.storageState()})).newPage();
   await sharp.goto(`${url}app/101`);
   await until('as sharp as the screen is', () => told.includes('v 101 1200 800 192\n') && sharp.evaluate(() => {
     const c = document.getElementById('screen');
@@ -114,6 +114,13 @@ try {
   }));
   await sharp.mouse.click(300, 200);
   await until('and the mouse is where it points', () => told.includes('101: m 600 400 1\n'));
+  // Saving of mobile data, chosen before the program is started, holds for the window that comes later.
+  await sharp.evaluate(() => localStorage.setItem('dockernt-saving', '1'));
+  await sharp.goto(`${url}app/${(await list.locator('.grid a:has-text("记事本")').getAttribute('href')).split('/app/')[1]}`);
+  await until('fewer pixels where data costs money', () => sharp.evaluate(() => document.getElementById('screen').width === 900));
+  await until('and what goes over the line is counted', () => sharp.evaluate(() => window.webntLine?.rate >= 0));
+  await sharp.keyboard.press('F4');
+  await until('it closes', async () => await sharp.isClosed() || (await sharp.locator('#note').textContent()).includes('已关闭'));
   await sharp.context().close();
   await notepad.click('#note button');
   await until('the first tab has it again', async () => await pixel(notepad, 400, 300) === '32,64,192,255');

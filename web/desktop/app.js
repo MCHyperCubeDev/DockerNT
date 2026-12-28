@@ -80,7 +80,7 @@ const app = !location.pathname.startsWith('/app/') ? null : (() => {
         history.replaceState(null, '', `/app/${rest}`);
         note.hidden = true;
         seen();
-        to.size();  // what was said before there was a window is lost
+        to.wishes();  // what was said before there was a window is lost
         to.listen();
         break;
       case 'T':
