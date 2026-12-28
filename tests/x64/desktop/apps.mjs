@@ -51,7 +51,7 @@ try {
   };
   await until('the wallpaper', async () => { const [r, , b] = await seen(796, 300); return r > b; });
   const [r, g, b] = await seen(796, 300);
-  assert.ok(Math.max(r, g, b) < 70, `all of the page is Mica, dark, with a little of the wallpaper: ${[r, g, b]}`);
+  assert.ok(Math.min(r, g, b) > 190, `all of the page is Mica, light, with a little of the wallpaper: ${[r, g, b]}`);
   if (pictures) {
     await list.waitForTimeout(500);
     await list.screenshot({path: path.join(pictures, 'apps-mica.png')});

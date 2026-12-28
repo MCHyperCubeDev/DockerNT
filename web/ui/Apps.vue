@@ -32,10 +32,10 @@ const shut = id => socket.send(`close ${id}`);
 <template>
   <div v-if="wallpaper" id="wallpaper" :style="{backgroundImage: `url(${wallpaper})`}" />
   <!-- Mica. A browser has none for its windows, so this is the library's brush over the wallpaper, with the values that WinUI's
-       MicaController has for the dark theme. -->
+       MicaController has for the light theme. -->
   <Border id="mica">
     <Border.Background>
-      <AcrylicBrush TintColor="#202020" :TintOpacity="0.8" :TintLuminosityOpacity="1" FallbackColor="#202020" />
+      <AcrylicBrush TintColor="#F3F3F3" :TintOpacity="0.5" :TintLuminosityOpacity="1" FallbackColor="#F3F3F3" />
     </Border.Background>
   </Border>
   <main>
@@ -97,11 +97,11 @@ li button { position: absolute; top: 0; right: 0; width: 32px; height: 32px; pad
 li img, li i { width: 48px; height: 48px }
 a { color: inherit; text-decoration: none; border-radius: 4px }
 a:hover, li button:hover { background: var(--SubtleFillColorSecondaryBrush) }
-a:focus-visible, li button:focus-visible { outline: 2px solid #fff; outline-offset: -2px }
+a:focus-visible, li button:focus-visible { outline: 2px solid var(--FocusStrokeColorOuterBrush, #000); outline-offset: -2px }
 .wait { display: flex; align-items: center; gap: 12px; margin-top: 16px }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 4px; margin-top: 12px }
 .grid a { display: grid; justify-items: center; align-content: start; gap: 8px; padding: 14px 6px 10px; text-align: center }
 .grid img, .grid i { width: 40px; height: 40px }
 .grid span { font-size: 12px; line-height: 16px; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden }
-i { border-radius: 4px; background: rgba(255, 255, 255, .1) }
+i { border-radius: 4px; background: var(--ControlFillColorSecondaryBrush) }
 </style>
