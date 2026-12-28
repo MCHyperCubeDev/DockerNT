@@ -487,11 +487,13 @@ class Gpus:
         taken.set_result(True)
         self.open.add(writer)
 
-        async def pump(a, b):
+        async def pump(a, b, counted):
             while data := await a.read(PIECE):
+                if counted:  # the page shows what it downloads, and this is most of it where a program uses the GPU
+                    WebSocket.sent += len(data)
                 b.write(data)
                 await b.drain()
-        tasks = [asyncio.ensure_future(pump(reader, back)), asyncio.ensure_future(pump(there, writer))]
+        tasks = [asyncio.ensure_future(pump(reader, back, False)), asyncio.ensure_future(pump(there, writer, True))]
         try:
             await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         finally:
