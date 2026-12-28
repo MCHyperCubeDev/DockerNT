@@ -100,6 +100,22 @@ function program(number) {
   const address = `${socket.url.replace(/session$/, 'gpu/')}${number}`, worker = new Worker('gpu.js', {name: `gpu ${number}`});
   worker.postMessage({address});
   gpus.set(Number(number), worker);
+  drawing.add(worker);
+  worker.addEventListener('message', ({data}) => {
+    if (data !== 'ended') return;
+    drawing.delete(worker);
+    say_who_draws();
+  });
+  say_who_draws();
+}
+
+// For the bar over the desktop (web/ui/Bar.vue): why the graphics card does not draw, or for how many programs it does.
+let card = 'asking';
+const drawing = new Set();
+function say_who_draws(now = card) {
+  card = now;
+  window.webntCard = {card, programs: drawing.size};
+  dispatchEvent(new Event('webnt-card'));
 }
 
 // The numbers of the system's pointers (IDC_*); 0 is none.
@@ -175,7 +191,9 @@ socket.onopen = listen;
 socket.addEventListener('open', async () => {
   const wanted = new URLSearchParams(location.search).get('gpu');  // 0: never; any: also one that pretends
   const adapter = wanted === '0' ? null : await navigator.gpu?.requestAdapter({powerPreference: 'high-performance'}).catch(() => null);
-  send(adapter && (wanted === 'any' || !adapter.info?.isFallbackAdapter) ? 'g' : 'g 0');
+  const able = adapter && (wanted === 'any' || !adapter.info?.isFallbackAdapter);
+  send(able ? 'g' : 'g 0');
+  say_who_draws(able ? 'ready' : wanted === '0' ? 'off' : !isSecureContext ? 'insecure' : !navigator.gpu ? 'unsupported' : 'none');
 });
 
 let resizing = 0;

@@ -66,7 +66,7 @@ docker run -d --name dockernt -p 127.0.0.1:8080:8080 -v dockernt:/data \
 
 - 其他命令有 `stop`（停止）、`reinstall`（重装）、`uninstall`（删除），例如 `dockernt.cmd stop`。
 - **升级：** 关掉启动窗口，用新版覆盖原目录，再重新启动。云平台上改镜像的版本标签即可。装好的 Windows 会保留。
-- **怎么看有没有用显卡：** 在桌面里的 Edge 打开 `edge://gpu`。`PocketNT Graphics` 表示用了你的显卡，`Microsoft Basic Render Driver` 或 “Software only” 表示用的是处理器。改动后要重开 Edge；在网址末尾加 `?gpu=0` 可以关闭显卡绘制。
+- **怎么看有没有用显卡：** 把鼠标移到页面顶部中间，工具条上会写明。也可以在桌面里的 Edge 打开 `edge://gpu`。`PocketNT Graphics` 表示用了你的显卡，`Microsoft Basic Render Driver` 或 “Software only” 表示用的是处理器。改动后要重开 Edge；在网址末尾加 `?gpu=0` 可以关闭显卡绘制。
 
 [详细说明（英文）](../run-x64.md)
 
