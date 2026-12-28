@@ -300,8 +300,11 @@ const kPointers = {0: 'none', 32513: 'text', 32514: 'wait', 32515: 'crosshair', 
 // How far away the server is, and how busy: for the ball, too. The quickest answer lately, as others wait behind pictures.
 const answers = [];
 setInterval(() => { if (!document.hidden) send(`e ${Math.round(performance.now())}`); }, 2000);
+// What has come is counted here; only what goes to the GPU (/gpu, packed on the way) is counted by the server.
+let here = 0;
 let arrived = null, rate = 0;  // how many bytes there had been at the last answer, and when it came; bytes a second since
-function answered(then, busy, bytes) {
+function answered(then, busy, gpu) {
+  const bytes = here + gpu;
   const now = performance.now();
   if (arrived && now > arrived.at) rate = Math.max(0, bytes - arrived.bytes) * 1000 / (now - arrived.at);
   arrived = {bytes, at: now};
@@ -433,6 +436,7 @@ for (const type of ['pointerdown', 'pointerup', 'keydown']) addEventListener(typ
 // One after the other: a picture that is unpacked later must not go over a newer one.
 let last = Promise.resolve();
 socket.onmessage = ({data}) => {
+  here += data.byteLength ?? data.length;
   if (typeof data !== 'string' && !new Uint16Array(data, 0, 4)[2]) {  // sound does not wait for the pictures
     player?.port.postMessage(data, [data]);
     return;
