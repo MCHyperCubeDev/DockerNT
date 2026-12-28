@@ -72,6 +72,23 @@ const stopped = async (name, gpu, begun, page) => {
   console.log(`[picture ${name}_stopped]\n${jpeg.toString('base64').replace(/.{4000}/g, '$&\n')}\n[end of ${name}_stopped]`);
   result(false, `${name} plays a video`);
 };
+// Something of a program is not to be seen: what the page has of its pictures.
+const unseen = async (name, begun, page) => {
+  const show = (what, lines) => console.log(`--- ${what}\n` + lines.map(l => '  ' + l.slice(0, 400)).join('\n'));
+  show('the GPU', fs.readFileSync(log, 'latin1').slice(begun).split('\n').filter(l => /\[gpu\]/.test(l)).slice(-40));
+  show('the page', await page.evaluate(() => [JSON.stringify(ahead.windows), ...[...layers].map(([name, l]) => {
+    const c = new OffscreenCanvas(8, 8).getContext('2d'), {width, height, parentNode, style} = l.canvas;
+    c.drawImage(l.canvas, 0, 0, 8, 8);
+    return JSON.stringify({name, state: l.state, clip: l.clip, width, height, in: parentNode?.id, style: style.cssText, colors: [...new Uint32Array(c.getImageData(0, 0, 8, 8).data.buffer)].filter((_, i) => i % 9 === 0).map(n => n.toString(16))});
+  })]));
+  for (const worker of page.workers().filter(w => w.url().includes('gpu.js'))) show('its worker', await worker.evaluate(() => {
+    const g = self.gpu;
+    return g ? [`serial ${g.serial}, asked ${JSON.stringify(g.asked.slice(0, 4))} of ${g.asked.length}, failures ${g.failures}`,
+      ...[...g.shown].map(([n, s]) => `${n}: ${JSON.stringify({surface: s.surface, old: s.old, looking: s.looking, still: !!s.still, busy: s.panes?.current?.busy(performance.now())})}`),
+      ...[...g.surfaces].map(([n, s]) => `surface ${n}: ${s.texture.width}x${s.texture.height} ${s.texture.format}`),
+      ...[...g.kept].map(([n, all]) => `picture ${n}: heard ${all.heard}, ${all.map(p => p.serial + (p.seen ? '' : '!')).join(' ')}`)] : ['none'];
+  }));
+};
 try {
   for (const gpu of ['any', '0']) for (const [name, program] of Object.entries(programs)) {
     const context = await browser.newContext({viewport: {width: 1920, height: 1080}});
@@ -126,7 +143,9 @@ try {
         const mixed = await measure('captions', 8), png = await page.screenshot(), around = [[1600, 600], [1800, 900], [300, 900], [1150, 400]].map(([x, y]) => color(png, x, y));
         const shown = (await page.screenshot({type: 'jpeg', quality: 50})).toString('base64').replace(/.{4000}/g, '$&\n');
         console.log(`[picture ${name}_mixed]\n${shown}\n[end of ${name}_mixed]\n${JSON.stringify(around)}`);
-        result(mixed.video > 0 && around.every(c => [0x22, 0xaa, 0x66].every((v, i) => Math.abs(v - c[i]) < 6)), `${name} shows what is around a video with captions`);
+        const right = mixed.video > 0 && around.every(c => [0x22, 0xaa, 0x66].every((v, i) => Math.abs(v - c[i]) < 6));
+        result(right, `${name} shows what is around a video with captions`);
+        if (!right) await unseen(name, begun, page);
       }
       const jpeg = await page.screenshot({type: 'jpeg', quality: 50});
       console.log(`[picture ${name}_${gpu}]\n${jpeg.toString('base64').replace(/.{4000}/g, '$&\n')}\n[end of ${name}_${gpu}]`);

@@ -53,7 +53,7 @@ try {
       for (let y = 0; y < H; ++y) for (let x = 0; x < W; ++x) {
         const n = y + by;  // each row of the page says which it is, from x = 100 on
         pixels[y * W + x] = y < 40 ? 0xFF404040 + (x >> 4) : x < 64 ? 0xFF802000 + (y >> 3) : x >= 100 && x < 110 ? 0xFF000000 + n * 16
-          : (x >> 3) * 7 % 5 && n % 20 < 10 && x > 120 ? 0xFF000000 | Math.imul(n * 64 + (x >> 3), 2654435761) >>> 8 : 0xFFFFFFFF;
+          : (x >> 3) * 7 % 5 && n % 20 < 10 && x > 120 && x < 380 ? 0xFF000000 | Math.imul(n * 64 + (x >> 3), 2654435761) >>> 8 : 0xFFFFFFFF;
       }
       const words = new Uint32Array(13 + pixels.length + 8);
       words.set(put(23, 1, 0, 0, 0, 0, W, H, 1, W * 4, H, W * H * 4));
@@ -66,8 +66,8 @@ try {
     draw();
     const canvas = document.querySelector('canvas').transferControlToOffscreen();
     worker.postMessage({show: 'a', canvas, surface: 1, x: 0, y: 0, width: W, height: H, opaque: true}, [canvas]);
-    window.wheel = (turn, does = true) => {
-      worker.postMessage({turn, show: 'a', x: 300, y: 200, away: AWAY});
+    window.wheel = (turn, does = true, x = 300) => {
+      worker.postMessage({turn, show: 'a', x, y: 200, away: AWAY});
       if (does) for (let n = 0; n < 5; ++n) setTimeout(() => { by -= turn / 6; draw(); }, AWAY + n * 30);
     };
   }, [W, H, AWAY]);
@@ -101,6 +101,16 @@ try {
     for (let i = 1; i < went.length; ++i) assert.ok((went[i][1].row - went[i - 1][1].row) * -turn >= 0, 'it never goes back');
     assert.equal(went.at(-1)[1].row, to);
   }
+  // The pointer is where the page has nothing: there it has to be learnt anew.
+  await page.evaluate(() => wheel(-120, true, 480));
+  await wait(2000);
+  const empty = (await seen()).row;
+  await page.evaluate(() => wheel(-120, true, 480));
+  await wait(330);
+  assert.equal((await seen()).row, empty + 100, 'it moves where the page is empty, too');
+  await wait(1700);
+  await page.evaluate(() => wheel(240, true, 480));
+  await wait(2500);
   // At the end of the page: it goes back, and does not try again.
   await page.evaluate(() => wheel(-120, false));
   await wait(2000);

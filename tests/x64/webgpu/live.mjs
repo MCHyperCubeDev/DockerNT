@@ -157,14 +157,16 @@ try {
       const open = await look(), [l, t] = there.rect;
       await press();
       await page.waitForTimeout(5000);
-      result(!await chromes(), 'Chrome is put away');
+      const its = () => page.evaluate(id => ahead.windows.find(w => w.id === id), window.id);
+      result(!await its(), 'Chrome is put away');
       await press();
       await page.waitForTimeout(300);
       const back = await alike(open, await look(), l + 20, t + 20, 400, 300);
+      console.log('ahead', JSON.stringify(await page.evaluate(() => [...document.querySelectorAll('#ahead canvas')].map(c => [c.width, c.height, c.style.left, c.style.top]))));
       await picture('back');
       result(back > 95, `it is back before the server knows: ${back.toFixed(1)} % as it was`);
       await page.waitForTimeout(5000);
-      result(await chromes() && await page.evaluate(() => !document.querySelector('#ahead canvas')), 'and for the server too');
+      result(await its() && await page.evaluate(() => !document.querySelector('#ahead canvas')), 'and for the server too');
     } else {
       result(false, 'the taskbar says where its buttons are');
     }

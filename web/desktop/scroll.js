@@ -6,6 +6,7 @@
 class Pane {
   static kLate = 700;       // ms longer than a round trip until a turn that has done nothing is given up
   static kSettled = 400;    // ms without a change: that was all of it
+  static kLongest = 3000;   // ms longer than a round trip: what still changes then, a video, is not because of the wheel
 
   gain = 0;                 // pixels for a turn by 1
   area = null;              // left, top, right, bottom of what moves
@@ -25,7 +26,8 @@ class Pane {
   }
   get left() { return this.turns.reduce((all, t) => all + t.left, 0); }
   // Whether pictures have to be looked at for what has moved.
-  busy(now) { return this.turns.length > 0 || Math.abs(this.shown) >= 0.5 || now - this.last < this.away + Pane.kLate || now - this.moved < Pane.kSettled; }
+  busy(now) { return this.turns.length > 0 || Math.abs(this.shown) >= 0.5 || now - this.last < this.away + Pane.kLate ||
+                       now - this.moved < Pane.kSettled && now - this.last < this.away + Pane.kLongest; }
 
   learn(now) {
     if (this.turned && now - this.last > this.away + (this.moved > this.last ? Pane.kSettled : Pane.kLate) && now - this.moved > Pane.kSettled) {
@@ -103,8 +105,9 @@ class Panes {
 // that it is cut into. What moves is where the pointer is, in the strip `at`. Null if nothing has: `changed` says how much is new.
 function found_moved(before, after, rows, at) {
   const strips = after.length / rows, votes = new Map();
-  let all = 0, changed = 0;
-  for (let s = Math.max(0, at - 3); s < Math.min(strips, at + 4); ++s) {
+  let all = 0, changed = 0, looked = 0;
+  const look = s => {
+    ++looked;
     const where = new Map();
     for (let y = 0; y < rows; ++y) {
       const n = before[s * rows + y];
@@ -117,9 +120,13 @@ function found_moved(before, after, rows, at) {
       const from = where.get(n);
       if (from >= 0) votes.set(y - from, (votes.get(y - from) ?? 0) + 1), ++all;
     }
-  }
+  };
+  const first = Math.max(0, at - 3), end = Math.min(strips, at + 4);
+  for (let s = first; s < end; ++s) look(s);
+  // The pointer may be where the page has nothing.
+  if (changed < 24) for (let s = 0; s < strips; ++s) if (s < first || s >= end) look(s);
   const [by, most] = [...votes].reduce((a, b) => b[1] > a[1] ? b : a, [0, 0]);
-  if (most < 12 || most < all * 0.5) return {by: 0, changed: changed / (7 * rows)};
+  if (most < 12 || most < all * 0.5) return {by: 0, changed: changed / (looked * rows)};
   let top = rows, bottom = 0, left = at, right = at + 1;
   const moves = s => {
     let n = 0, t = rows, b = 0;

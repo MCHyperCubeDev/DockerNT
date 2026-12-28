@@ -37,8 +37,30 @@ const ahead = (() => {
     return canvas;
   }
 
+  // The same with what its GPU pictures show, for when it is not on the desktop any more: right before they go.
+  function compose({id, rect: [l, t, r, b]}) {
+    const kept = pictures.get(id);
+    if (!kept) return;
+    const whole = sheet(r - l, b - t), paint = whole.getContext('2d');
+    let any = false;
+    for (const {canvas: picture, place, clip: [x, y, right, bottom], left, top, kx, ky} of [...layers.values()].sort((a, b) => a.canvas.style.zIndex - b.canvas.style.zIndex)) {
+      if (place !== behind || x < l || y < t || right > r || bottom > b || !picture.width || !picture.height) continue;
+      any = true;
+      paint.save();
+      paint.beginPath();
+      paint.rect(x - l, y - t, right - x, bottom - y);
+      paint.clip();
+      paint.drawImage(picture, left - l, top - t, picture.width * kx, picture.height * ky);
+      paint.restore();
+    }
+    if (!any) return;
+    paint.drawImage(kept.picture, 0, 0);
+    Object.assign(kept, {whole, composed: performance.now()});
+  }
+
   function plan([down, count, ...numbers]) {
     lowest = down;
+    const before = shown ? [] : windows;
     windows = [];
     buttons = Array.from({length: count}, (_, i) => ({id: numbers[i * 5], rect: numbers.slice(i * 5 + 1, i * 5 + 5)}));
     for (let i = count * 5; i + 9 <= numbers.length;) {
@@ -50,6 +72,8 @@ const ahead = (() => {
       }
       windows.push(window);
     }
+    // A program may take its pictures away before its window goes.
+    for (const w of before) if (w.layers && !w.mixed && !windows.find(n => n.id === w.id)?.layers) compose(w);
     check();
   }
 
@@ -72,21 +96,8 @@ const ahead = (() => {
           picture.drawImage(canvas, x, y, right - x, bottom - y, ...place);
           mask.fillRect(...place);
         }
-        Object.assign(kept, {rect, shadow, whole: null});
-        if (gpu) {  // with what its GPU pictures show, for when it is not on the desktop any more
-          kept.whole = sheet(width, height);
-          const whole = kept.whole.getContext('2d');
-          for (const {canvas: picture, place, clip: [x, y, right, bottom], left, top, kx, ky} of layers.values()) {
-            if (place !== behind || x < l || y < t || right > r || bottom > b) continue;
-            whole.save();
-            whole.beginPath();
-            whole.rect(x - l, y - t, right - x, bottom - y);
-            whole.clip();
-            whole.drawImage(picture, left - l, top - t, picture.width * kx, picture.height * ky);
-            whole.restore();
-          }
-          whole.drawImage(kept.picture, 0, 0);
-        }
+        Object.assign(kept, {rect, shadow});
+        if (!gpu && performance.now() - kept.composed > 3000) kept.whole = null;  // it does without the GPU now
       }
       covered.push(wider(rect, shadow));
     }
@@ -208,7 +219,7 @@ const ahead = (() => {
     const window = windows.find(w => has(w.rect, x, y));
     if (!window || window.mixed || window.dead) return;
     if (window.layers) {  // the program's GPU pictures are the worker's to move
-      const [name, layer] = [...layers].filter(([, l]) => l.place === behind && has(l.clip, x, y)).at(-1) ?? [];
+      const [name, layer] = [...layers].filter(([, l]) => l.place === behind && has(l.clip, x, y)).sort(([, a], [, b]) => b.canvas.style.zIndex - a.canvas.style.zIndex)[0] ?? [];
       if (layer) gpus.get(layer.gpu)?.postMessage({turn: by, show: name, x: (x - layer.left) / layer.kx, y: (y - layer.top) / layer.ky, away: away()});
       return;
     }

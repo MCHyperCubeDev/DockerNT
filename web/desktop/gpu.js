@@ -943,6 +943,7 @@ self.onmessage = async ({data: {address}}) => {
       self.close();
     };
     gpu = await Gpu.open(m => { if (socket.readyState === WebSocket.OPEN) socket.send(m); }, Number(address.match(/\d+$/)[0]), socket.extensions.includes('permessage-deflate'));
+    self.gpu = gpu;  // to look at from outside: tests/x64/webgpu/traffic.mjs
     gpu.device.lost.then(() => socket.close());
     for (const m of waiting) gpu.take(m);
     for (const m of early) gpu.page(m);
