@@ -1,5 +1,5 @@
-// What windows hear of fingers: one that takes pointers, one that asked for WM_TOUCH, one that takes gestures, and one that knows
-// only the mouse. They are side by side, 200 pixels wide, from (100, 100) on; tests/x64/desktop/touch.py has the fingers.
+// What windows hear of fingers: one that takes pointers, and one that knows only the mouse. They are 200 pixels wide, at (100, 100)
+// and (850, 100); tests/x64/desktop/touch.py has the fingers.
 // Writes into the file it is given.
 #include <windows.h>
 
@@ -47,13 +47,13 @@ static LRESULT CALLBACK pointers(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         }
         return 0;
     }
-    if ((m >= WM_MOUSEFIRST && m <= WM_MOUSELAST) || m == WM_TOUCH || m == WM_GESTURE) say("pointer: message %x\n", m);
+    if ((m >= WM_MOUSEFIRST && m <= WM_MOUSELAST)) say("pointer: message %x\n", m);
     return DefWindowProcW(h, m, wp, lp);
 }
 
 static bool mouse(const char *who, HWND h, UINT m, WPARAM wp, LPARAM lp) {
     const char *name = m == WM_MOUSEMOVE ? "move" : m == WM_LBUTTONDOWN ? "press" : m == WM_LBUTTONUP ? "release" : m == WM_LBUTTONDBLCLK ? "double" : m == WM_RBUTTONDOWN ? "right press" : m == WM_RBUTTONUP ? "right release" : nullptr;
-    if (name) say("%s: %s at %d,%d%s%s\n", who, name, (int)(short)LOWORD(lp), (int)(short)HIWORD(lp), wp & MK_LBUTTON ? " held" : "", (GetMessageExtraInfo() & 0xFFFFFF80) == 0xFF515780 ? " by a finger" : "");
+    if (name) say("%s: %s at %d,%d%s\n", who, name, (int)(short)LOWORD(lp), (int)(short)HIWORD(lp), wp & MK_LBUTTON ? " held" : "");
     static int wheel, zoom, sideways;
     if (m == WM_MOUSEWHEEL) (wp & MK_CONTROL ? zoom : wheel) += GET_WHEEL_DELTA_WPARAM(wp);
     if (m == WM_MOUSEHWHEEL) sideways += GET_WHEEL_DELTA_WPARAM(wp);
@@ -62,38 +62,6 @@ static bool mouse(const char *who, HWND h, UINT m, WPARAM wp, LPARAM lp) {
         wheel = zoom = sideways = 0;
     }
     return name != nullptr;
-}
-
-static LRESULT CALLBACK touches(HWND h, UINT m, WPARAM wp, LPARAM lp) {
-    if (m == WM_TOUCH) {
-        TOUCHINPUT t[8]{};
-        const BOOL got = GetTouchInputInfo(reinterpret_cast<HTOUCHINPUT>(lp), LOWORD(wp), t, sizeof t[0]);
-        for (int i = 0; got && i < LOWORD(wp); ++i)
-            say("touch: %d%s%s%s%s at %ld,%ld\n", nth(t[i].dwID), t[i].dwFlags & TOUCHEVENTF_DOWN ? " down" : "", t[i].dwFlags & TOUCHEVENTF_MOVE ? " move" : "",
-                t[i].dwFlags & TOUCHEVENTF_UP ? " up" : "", t[i].dwFlags & TOUCHEVENTF_PRIMARY ? " primary" : "", TOUCH_COORD_TO_PIXEL(t[i].x), TOUCH_COORD_TO_PIXEL(t[i].y));
-        if (!got) say("touch: nothing (%lu)\n", GetLastError());
-        const BOOL closed = CloseTouchInputHandle(reinterpret_cast<HTOUCHINPUT>(lp)), again = CloseTouchInputHandle(reinterpret_cast<HTOUCHINPUT>(lp));
-        if (!closed || again) say("touch: closed %d %d\n", closed, again);
-        return 0;
-    }
-    mouse("touch", h, m, wp, lp);
-    return DefWindowProcW(h, m, wp, lp);
-}
-
-static LRESULT CALLBACK gestures(HWND h, UINT m, WPARAM wp, LPARAM lp) {
-    if (m == WM_GESTURE) {
-        static const char *const names[] = {"?", "begin", "end", "zoom", "pan", "rotate", "two fingers", "press and tap"};
-        GESTUREINFO g{};
-        g.cbSize = sizeof g;
-        if (!GetGestureInfo(reinterpret_cast<HGESTUREINFO>(lp), &g)) say("gesture: nothing (%lu)\n", GetLastError());
-        else if (g.dwFlags || g.dwID > GID_PAN)
-            say("gesture: %s%s%s at %d,%d, %llu, %d %d\n", names[g.dwID & 7], g.dwFlags & GF_BEGIN ? " begins" : "", g.dwFlags & GF_END ? " ends" : "",
-                g.ptsLocation.x, g.ptsLocation.y, (unsigned long long)g.ullArguments, g.dwID == wp, g.hwndTarget == h);
-        CloseGestureInfoHandle(reinterpret_cast<HGESTUREINFO>(lp));
-        return 0;
-    }
-    mouse("gesture", h, m, wp, lp);
-    return DefWindowProcW(h, m, wp, lp);
 }
 
 static LRESULT CALLBACK plain(HWND h, UINT m, WPARAM wp, LPARAM lp) {
@@ -125,19 +93,17 @@ int wmain(int argc, wchar_t **argv) {
     n = 2;
     if (GetPointerDevices(&n, d) && n) say(", type %d, %d contacts, '%ls'", (int)d[0].pointerDeviceType, d[0].maxActiveContacts, d[0].productString);
     say("\n");
-    const HWND all[] = {make(L"TouchPointers", pointers, 100), make(L"TouchTouches", touches, 350), make(L"TouchGestures", gestures, 600), make(L"TouchPlain", plain, 850)};
-    ULONG flags = 1;
-    const BOOL before = IsTouchWindow(all[1], &flags), asked = RegisterTouchWindow(all[1], 0), after = IsTouchWindow(all[1], &flags);
-    say("touch window: %d %d %d\nready\n", before, asked, after);
+    const HWND all[] = {make(L"TouchPointers", pointers, 100), make(L"TouchPlain", plain, 850)};
+    say("WM_TOUCH: %d\nready\n", RegisterTouchWindow(all[1], 0));
     MSG m;
-    SetTimer(all[3], 1, 1500, nullptr);  // a report each time the wheel has come to rest
+    SetTimer(all[1], 1, 1500, nullptr);  // a report each time the wheel has come to rest
     while (GetMessageW(&m, nullptr, 0, 0) > 0) {
-        if (m.message == WM_MOUSEWHEEL || m.message == WM_MOUSEHWHEEL) SetTimer(all[3], 1, 1500, nullptr);
+        if (m.message == WM_MOUSEWHEEL || m.message == WM_MOUSEHWHEEL) SetTimer(all[1], 1, 1500, nullptr);
         static bool turned;
         turned = turned || m.message == WM_MOUSEWHEEL || m.message == WM_MOUSEHWHEEL;
         if (m.message == WM_TIMER && turned) {
             turned = false;
-            SendMessageW(all[3], WM_APP, 0, 0);
+            SendMessageW(all[1], WM_APP, 0, 0);
         }
         TranslateMessage(&m);
         DispatchMessageW(&m);

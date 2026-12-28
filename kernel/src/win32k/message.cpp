@@ -792,6 +792,7 @@ bool take_input(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg& m
 
 bool next_message(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg& m) {
     receive_sent(c, q);
+    if (const Input& in = input_state(); in.touch_points != in.touch_told) touch_points_told();
     if (!q.events.empty()) deliver_events(c, q);
     if (lo == 0 && hi == 0) looked_at(q, ~0u);
     for (auto it = q.posted.begin(); it != q.posted.end(); ++it) {
@@ -1178,7 +1179,7 @@ u64 thread_state(Call& c, u32 what) {
     case 1: return q.active;         // active window
     case 2: return q.capture;        // capture window
     case 5: return !q.input.empty(); // GetInputState
-    case 7: return q.last.extra;     // GetMessageExtraInfo
+    case 7: return 0;                // GetMessageExtraInfo
     case 8:                          // InSendMessageEx
         for (auto it = q.handling.rbegin(); it != q.handling.rend(); ++it) {
             if ((*it)->kind == Sent::Send) return (*it)->replied ? 9 : 1;  // ISMEX_SEND, ISMEX_REPLIED

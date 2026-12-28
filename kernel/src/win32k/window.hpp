@@ -207,7 +207,6 @@ struct Msg {
     u32 time = 0;
     i32 x = 0, y = 0;
     bool raw = false;  // a mouse event whose window part (hit test) is still to be asked, or a finger's
-    u64 extra = 0;     // GetMessageExtraInfo
     Finger finger{};
 };
 
@@ -409,7 +408,8 @@ struct Input {
     bool menu_ended = false; // EndMenu
     i32 touch_x = -1, touch_y = -1;  // what a finger that moves does at this place, as last found out:
     u32 touch = 0;                   // 1 scroll, 2 drag
-    u32 touch_points = 0;            // how many fingers the user's screen can tell apart
+    u32 touch_points = 0;            // how many fingers the user's screen can tell apart,
+    u32 touch_told = ~0u;             // and what programs know of that
     // The left button's last press and the last key, in ms, for drawncaret.cpp.
     u64 click = 0, click_in = 0, typed = 0;
     i32 click_at_x = 0, click_at_y = 0;
@@ -425,7 +425,7 @@ u64 mouse_keys();  // MK_* of the buttons and modifiers
 // One line of input from outside (host.cpp): see the format there.
 void input_line(const std::string& line);
 
-void mouse_input(i32 x, i32 y, u32 buttons, u64 extra = 0);
+void mouse_input(i32 x, i32 y, u32 buttons);
 void wheel_input(i32 delta, bool sideways, bool ctrl);
 
 // ---- fingers (touch.cpp) ------------------------------------------------------------------
@@ -434,6 +434,7 @@ constexpr u32 WM_POINTERUPDATE = 0x245, WM_POINTERDOWN = 0x246, WM_POINTERUP = 0
 inline bool pointer_message(u32 msg) { return msg >= WM_POINTERUPDATE && msg <= WM_POINTERLEAVE; }
 void touch_line(const char* rest);      // a line F of the input
 void touch_points(u32 most);            // a line T
+void touch_points_told();
 void touch_cancel();                    // who had the fingers has gone
 void touch_stop_rolling();
 bool touch_roll();                      // moves on what was let go in motion; whether it still moves

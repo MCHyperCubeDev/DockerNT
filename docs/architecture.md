@@ -333,11 +333,12 @@ in it, so that nothing is missing or there twice for a moment. A window that is 
 picture, as does everything for a display that has not said that it can do this (`L`).
 
 Each finger on a touch screen goes to the kernel by itself (`win32k/touch.cpp`), and is a pointer to the program under it
-(`WM_POINTER*`). What a program leaves to `DefWindowProc` becomes `WM_TOUCH` for a window that asked for it, else `WM_GESTURE`, and what
-is left of that the mouse: a tap is a click, a finger that is held a right click, one that moves scrolls, two enlarge with Ctrl and the
-wheel, and one that is held first, or is on something to take hold of, drags. On a window's frame and in menus a finger is the mouse
-at once. Programs are told of a touch screen (`SM_DIGITIZER`) from when a browser with one has connected; those that were open before
-may only find out when they start again. There are no `WM_NCPOINTER*` messages, no turning with two fingers in `WM_GESTURE`, and no pens.
+(`WM_POINTER*`). What a program leaves to `DefWindowProc` becomes the mouse: a tap is a click, a finger that is held a right
+click, one that moves scrolls, two enlarge with Ctrl and the wheel, and one that is held first, or is on something to take hold
+of, drags. On a window's frame and in menus a finger is the mouse at once. Programs are told of a touch screen (`SM_DIGITIZER`)
+from when a browser with one has connected; those that were open before may only find out when they start again. There are no
+`WM_NCPOINTER*` messages, no `WM_TOUCH` and `WM_GESTURE` (`RegisterTouchWindow` fails, and such a program goes on with the
+mouse), and no pens.
 
 What the mouse does is shown before the server has done it (`web/desktop/ahead.js`). The host tells the page where the windows are,
 their order, and where each can be dragged by (`W`); for a caption of the program's own it asks the program, with `WM_NCHITTEST`, as

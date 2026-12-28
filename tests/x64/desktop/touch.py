@@ -48,23 +48,6 @@ async def main():
     await fingers((0, 140, 160, 2), (1, 260, 160, 2))
     await fingers((0, 140, 160, 3))
     await fingers((1, 260, 160, 4))
-    # WM_TOUCH, and the mouse for the first.
-    await fingers((0, 400, 150, 1))
-    await fingers((1, 500, 150, 1))
-    await fingers((0, 410, 160, 2))
-    await fingers((1, 500, 150, 3))
-    await fingers((0, 410, 160, 3))
-    # Gestures: apart, along, and a tap with two.
-    for apart in ([(0, 680, 200), (1, 720, 200)], [(0, 660, 200), (1, 740, 200)], [(0, 640, 200), (1, 760, 200)]):
-        state = 1 if apart[0][1] == 680 else 2
-        await fingers(*((*f, state) for f in apart))
-    await fingers((0, 640, 200, 3), (1, 760, 200, 3))
-    await fingers((0, 700, 250, 1), after=1000)
-    await fingers((0, 700, 230, 2))
-    await fingers((0, 700, 200, 2))
-    await fingers((0, 700, 200, 3), after=200)
-    await fingers((0, 680, 200, 1), (1, 720, 200, 1), after=1000)
-    await fingers((0, 680, 200, 3), (1, 720, 200, 3))
     # The mouse: a tap, two, one that is held, one that is held and moves.
     await fingers((0, 900, 150, 1), after=1000)
     await fingers((0, 902, 151, 3))
