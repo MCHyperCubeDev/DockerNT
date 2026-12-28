@@ -7,15 +7,17 @@ RUN apt-get update -q \
  && mkdir /data && chown 1000:1000 /data
 COPY webnt /opt/webnt
 ARG REVISION
-LABEL org.opencontainers.image.title="WebNT" \
+ARG VERSION
+LABEL org.opencontainers.image.title="dockerNT" \
       org.opencontainers.image.description="Runs the programs of a Windows 11 x64 of your own on Linux, and shows its desktop in the browser. No file of Windows is in it." \
       org.opencontainers.image.source="https://github.com/MCHyperCubeDev/WebNT" \
       org.opencontainers.image.revision="$REVISION" \
+      org.opencontainers.image.version="$VERSION" \
       org.opencontainers.image.licenses="GPL-3.0"
 # A new volume gets the owner of this directory.
 VOLUME /data
 # A platform that runs images mounts its own folder there, which may be root's: entry.sh makes it ours, and goes on as user 1000.
-# webnt.sh and webnt.ps1 start it as that user.
+# dockernt.sh and dockernt.ps1 start it as that user.
 EXPOSE 8080
 # Said in full: platforms with a program of their own instead of a container runtime may know neither "#!" nor a missing folder.
 WORKDIR /

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Looks at the desktop that docker/webnt.sh or webnt.ps1 started: opens programs, takes pictures into the folder OUT, and says
+# Looks at the desktop that launch/dockernt.sh or dockernt.ps1 started: opens programs, takes pictures into the folder OUT, and says
 # how much space and memory it takes. Needs Pillow.
 #   scripts/test_docker.sh OUT
 set -uo pipefail

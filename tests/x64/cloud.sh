@@ -10,12 +10,13 @@ out=$1
 mkdir -p "$out"
 folder=$(mktemp -d)
 WEBNT_PASSWORD=$(openssl rand -hex 12)
-export WEBNT_PASSWORD
+DOCKERNT_PASSWORD=$WEBNT_PASSWORD
+export WEBNT_PASSWORD DOCKERNT_PASSWORD  # the page is told the new name, and once the old one; choose.py and windows.mjs read the old
 trap 'docker logs cloud 2>&1 | tail -40; docker rm -f cloud >/dev/null; sudo nginx -c "$folder/nginx.conf" -s stop; sudo umount "$folder/data"' EXIT
 
 deploy() {  # options of docker
     docker rm -f cloud >/dev/null 2>&1 || true
-    docker run -d --name cloud -p 127.0.0.1:9000:3000 --memory 4g --memory-swap 4g --cpus 1.25 -e PORT=3000 -e WEBNT_PASSWORD "$@" webnt
+    docker run -d --name cloud -p 127.0.0.1:9000:3000 --memory 4g --memory-swap 4g --cpus 1.25 -e PORT=3000 -e DOCKERNT_PASSWORD "$@" webnt
     for _ in $(seq 60); do curl -sfo /dev/null http://127.0.0.1:9000/ && return; sleep 1; done
     echo "nobody answers"
     return 1
@@ -49,13 +50,13 @@ N
 sudo nginx -c "$folder/nginx.conf"
 
 for easy in short 123456789012 aaaaaaaaaaaaaaaa; do
-    docker run -d --name cloud -p 127.0.0.1:9000:8080 -e WEBNT_PASSWORD=$easy webnt >/dev/null
+    docker run -d --name cloud -p 127.0.0.1:9000:8080 -e DOCKERNT_PASSWORD=$easy webnt >/dev/null
     sleep 3
-    docker logs cloud 2>&1 | grep -q '^failed: WEBNT_PASSWORD is too easy' || { echo "the password $easy was taken"; exit 1; }
+    docker logs cloud 2>&1 | grep -q '^failed: DOCKERNT_PASSWORD is too easy' || { echo "the password $easy was taken"; exit 1; }
     for what in "" session state login; do
         [[ $(curl -s -o "$folder/said" -w '%{http_code}' "http://127.0.0.1:9000/$what") == 503 ]] || { echo "/$what answers with the password $easy"; exit 1; }
     done
-    grep -q 'WEBNT_PASSWORD 太容易' "$folder/said" || { echo "the page does not say why"; exit 1; }
+    grep -q 'DOCKERNT_PASSWORD 太容易' "$folder/said" || { echo "the page does not say why"; exit 1; }
     docker rm -f cloud >/dev/null
 done
 docker run -d --name cloud webnt >/dev/null

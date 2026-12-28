@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Shows why WebNT did not start, in the browser: some platforms do not show what an image writes to its log.
+"""Shows why dockerNT did not start, in the browser: some platforms do not show what an image writes to its log.
 
     web/desktop/notice.py PORT TEXT...       each TEXT is a paragraph. Everybody can read them, so nothing secret may be in them
 """
@@ -9,7 +9,7 @@ import sys
 
 
 class Notice(http.server.BaseHTTPRequestHandler):
-    PAGE = ('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>WebNT</title>'
+    PAGE = ('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>dockerNT</title>'
             '<body style="font:16px/1.6 system-ui,sans-serif;max-width:40em;margin:3em auto;padding:0 1em">'
             + ''.join(f'<p>{html.escape(text)}</p>' for text in sys.argv[2:])).encode()
 

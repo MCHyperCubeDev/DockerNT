@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Installs Windows and runs the desktop: what the container does, and what webnt.sh starts where there is none. WEBNT_DATA is the
+# Installs Windows and runs the desktop: what the container does, and what dockernt.sh starts where there is none. WEBNT_DATA is the
 # folder for the root filesystem, the password of the page and the logs; in the container it is a volume, /data.
-#   serve              what a platform that runs images needs: setup until there is a root, then run. Settings, all optional:
+#   serve              what a platform that runs images needs: setup until there is a root, then run. Settings, all optional
+#                      (for each WEBNT_NAME also DOCKERNT_NAME, which is what people are told):
 #                      WEBNT_PASSWORD, or else one is made up and written to the log; PORT, 8080; WEBNT_DATA, /data
 #   run                shows the desktop at port WEBNT_PORT, 8080 in the container
 #   local LANGUAGE     makes the root from the Windows below WEBNT_HOST (setup/live.hpp)
@@ -13,6 +14,10 @@
 # With WEBNT_RAW, for setup.py, the progress is written as it comes: "step NAME", "total N", "done N", "error TEXT".
 # A root that is there is replaced when the new one is complete.
 set -euo pipefail
+for its in PASSWORD DATA GPU ADDRESS; do  # the settings had another name before 1.0, which stays good
+    its_name=DOCKERNT_$its
+    [[ ! ${!its_name:-} ]] || export "WEBNT_$its=${!its_name}"
+done
 # Some platforms only have their log to look at, and some lose what is written there: it always says that we were started and why
 # we end, and so does start.txt in the data folder. Before anything else, and with nothing but the shell.
 note() {
@@ -21,7 +26,7 @@ note() {
 }
 if [[ ${1:-serve} == serve ]]; then
     { : > "${WEBNT_DATA:-/data}/start.txt"; } 2>/dev/null || true
-    note "WebNT starts as user $UID, port ${PORT:-8080}, data in ${WEBNT_DATA:-/data}"
+    note "dockerNT starts as user $UID, port ${PORT:-8080}, data in ${WEBNT_DATA:-/data}"
 fi
 here=$(cd "$(dirname "$0")" && pwd)
 data=${WEBNT_DATA:-/data}
@@ -85,7 +90,7 @@ from_image() {  # FILE
 # For the log, and for the page: it stays there, since the log may not be shown and a platform would only start this again.
 cannot_start() {  # ENGLISH CHINESE
     note "failed: $1"
-    exec python3 "$here/web/desktop/notice.py" "${PORT:-8080}" "WebNT cannot start. $1" "WebNT 无法启动。$2"
+    exec python3 "$here/web/desktop/notice.py" "${PORT:-8080}" "dockerNT cannot start. $1" "dockerNT 无法启动。$2"
 }
 
 command=${1:-serve}
@@ -109,8 +114,8 @@ serve)
     [[ -w $data ]] || cannot_start "$data cannot be written by user $(id -u). Mount the platform's storage there." "用户 $(id -u) 不能写入 $data，请把平台的存储挂载到那里。"
     # The page can be reached from everywhere, and one can try a password a second.
     if [[ ${WEBNT_PASSWORD:-} ]] && ! python3 -c 'import os; p = os.environ["WEBNT_PASSWORD"]; exit(len(p) < 12 or len(set(p)) < 6 or p.isdigit())'; then
-        cannot_start "WEBNT_PASSWORD is too easy to guess. It has to have 12 characters or more, not only digits, and 6 different ones. Change it and deploy again." \
-            "WEBNT_PASSWORD 太容易被猜到。它至少要有 12 个字符，不能全是数字，并且至少有 6 种不同的字符。请修改后重新部署。"
+        cannot_start "DOCKERNT_PASSWORD is too easy to guess. It has to have 12 characters or more, not only digits, and 6 different ones. Change it and deploy again." \
+            "DOCKERNT_PASSWORD 太容易被猜到。它至少要有 12 个字符，不能全是数字，并且至少有 6 种不同的字符。请修改后重新部署。"
     fi
     export HOME=$data WEBNT_SERVED=1
     if [[ ! ${WEBNT_PASSWORD:-} ]]; then
@@ -123,7 +128,7 @@ serve)
     taken=0
     flock -n -E 75 9 || taken=$?
     if ((taken == 75)); then
-        echo "Another WebNT uses this storage. Waiting until it ends."
+        echo "Another dockerNT uses this storage. Waiting until it ends."
         flock 9
     fi
     if [[ -d $root ]]; then

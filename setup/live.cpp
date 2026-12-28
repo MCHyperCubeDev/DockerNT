@@ -106,7 +106,7 @@ struct Reader {
             if (name.empty()) return;
             path += "/" + name;
             const bool last = b == part.size();
-            if (!last) {  // the way there may be a link: webnt.sh makes such a folder
+            if (!last) {  // the way there may be a link: dockernt.sh makes such a folder
                 char real[PATH_MAX];
                 if (!realpath(path.c_str(), real)) return;
                 path = real;

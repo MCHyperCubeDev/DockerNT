@@ -465,7 +465,7 @@ class Gateway:
         # in a header that no page can set for a WebSocket. For one that does not say so there is WEBNT_ADDRESS.
         if origin not in (headers.get('host'), headers.get('x-forwarded-host'), os.environ.get('WEBNT_ADDRESS') or None):
             print(f'failed: a page of {origin!r} asked for the desktop of {headers.get("host")!r}. If that is the address of this page, '
-                  'set WEBNT_ADDRESS to it.', file=sys.stderr, flush=True)
+                  'set DOCKERNT_ADDRESS to it.', file=sys.stderr, flush=True)
             await self.answer(writer, 403)
             return False
         accept = base64.b64encode(hashlib.sha1((key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()

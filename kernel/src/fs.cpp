@@ -24,7 +24,7 @@ void fs_init(const std::string& root) {
 #if defined(__x86_64__)
     // Cloud host: never expose the host root as the convenience Z: drive.
     g_volumes.back().host = g_root;
-    g_volumes.back().label = u"WebNT root";
+    g_volumes.back().label = u"dockerNT root";
     g_volumes.back().listed = false;
 #else
     if (access("/", R_OK) != 0) g_volumes.back().listed = false;  // an app may not look there

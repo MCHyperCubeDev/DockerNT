@@ -1,11 +1,11 @@
 ﻿# Runs the desktop in Docker, or without it in WSL 2.
-#   webnt [start|stop|edge|reinstall|uninstall] [-Docker|-Direct] [-Source local|download|FILE] [-Port 8080] [-NoBrowser]
+#   dockernt [start|stop|edge|reinstall|uninstall] [-Docker|-Direct] [-Source local|download|FILE] [-Port 8080] [-NoBrowser]
 # Without -Docker or -Direct it takes Docker if that is installed. -Direct takes the default distribution of WSL, or -Distro NAME.
 # Where Windows comes from is asked in the browser the first time, or said with -Source: "local" takes the files of the Windows this computer runs, "download"
 # is 6 GB from Microsoft, FILE is an ISO, ESD or WIM file. Nothing of this computer's Windows is changed: the containers see its folders
 # read-only, and only while the files are copied into a volume of Docker's or into WSL.
 # "edge" adds the Edge of this Windows to a Windows that was installed without.
-# "hives -Folder DIR" is for webnt.sh in WSL: only writes the copy of the registry.
+# "hives -Folder DIR" is for dockernt.sh in WSL: only writes the copy of the registry.
 param([string]$Command = 'start', [string]$Source = '', [int]$Port = 8080, [switch]$NoBrowser, [switch]$Docker, [switch]$Direct,
       [string]$Distro = '', [string]$Folder)
 $ErrorActionPreference = 'Stop'
@@ -146,7 +146,7 @@ function Get-Windows { if ($Source) { Install-Windows } else { Install-InBrowser
 function Start-Container([string]$What, [string[]]$Options = @()) {
     Docker-Quietly rm -f $name | Out-Null
     & docker run -d --init --name $name @limits -p "127.0.0.1:${Port}:8080" @Options -v "${volume}:/data" $image $What | Out-Null
-    if ($LASTEXITCODE) { Stop-With "WebNT did not start. Is port $Port in use? Try: webnt start -Port 8090" "WebNT 没有启动。端口 $Port 可能被占用，可以试试：webnt start -Port 8090" }
+    if ($LASTEXITCODE) { Stop-With "dockerNT did not start. Is port $Port in use? Try: dockernt start -Port 8090" "dockerNT 没有启动。端口 $Port 可能被占用，可以试试：dockernt start -Port 8090" }
     $url = "http://127.0.0.1:$Port/"
     for ($i = 0; ; ++$i) {
         try { Invoke-WebRequest -UseBasicParsing $url | Out-Null; break }
@@ -161,7 +161,7 @@ function Start-Container([string]$What, [string[]]$Options = @()) {
 function Add-Edge {
     $edge = Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application'
     if (-not (Test-Path "$edge\msedge.exe")) { Stop-With 'This Windows has no Edge.' '本机没有安装 Edge。' }
-    if (-not (Test-Installed)) { Stop-With 'Install Windows first: webnt start' '请先安装 Windows：webnt start' }
+    if (-not (Test-Installed)) { Stop-With 'Install Windows first: dockernt start' '请先安装 Windows：dockernt start' }
     Docker-Quietly rm -f $name | Out-Null
     Say 'Copying Edge.' '正在复制 Edge。'
     & docker run --rm @limits --network none -v "${volume}:/data" --mount "type=bind,source=$edge,target=/host/Program Files (x86)/Microsoft/Edge/Application,readonly" $image edge
@@ -173,16 +173,16 @@ function Start-Desktop {
     $dpi = (Get-ItemProperty 'HKCU:\Control Panel\Desktop\WindowMetrics' -ErrorAction SilentlyContinue).AppliedDPI
     if (-not $dpi) { $dpi = 96 }
     Start-Container 'run' @('-e', "POCKETNT_DPI=$dpi", '-e', "POCKETNT_ZONE=$([TimeZoneInfo]::Local.Id)")
-    Say 'The first start takes a minute longer. To end it: webnt stop' '第一次启动会多花一分钟左右。结束运行：webnt stop'
+    Say 'The first start takes a minute longer. To end it: dockernt stop' '第一次启动会多花一分钟左右。结束运行：dockernt stop'
 }
 
 function Confirm-Loss {
-    $answer = Read-Host $(if ($zh) { 'WebNT 里的 Windows 和其中的所有文件会被删除（不影响本机）。输入 yes 继续' }
-                          else { 'The Windows of WebNT and all files in it will be deleted; this computer keeps its own. Type yes to go on' })
+    $answer = Read-Host $(if ($zh) { 'dockerNT 里的 Windows 和其中的所有文件会被删除（不影响本机）。输入 yes 继续' }
+                          else { 'The Windows of dockerNT and all files in it will be deleted; this computer keeps its own. Type yes to go on' })
     if ($answer -ne 'yes') { exit 0 }
 }
 
-# Everything happens in webnt.sh, in WSL. This only starts it, and the browser.
+# Everything happens in dockernt.sh, in WSL. This only starts it, and the browser.
 function Start-Direct {
     if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) {
         Stop-With 'This needs WSL 2 or Docker. As an administrator run: wsl --install -d Ubuntu-24.04' '需要 WSL 2 或 Docker。请用管理员身份运行：wsl --install -d Ubuntu-24.04'
@@ -195,17 +195,17 @@ function Start-Direct {
     }
     $starting = $Command -in 'start', 'edge', 'reinstall'
     if ($starting -and -not $NoBrowser) {
-        # When the page is there. It may ask where Windows comes from, for which webnt.sh waits.
+        # When the page is there. It may ask where Windows comes from, for which dockernt.sh waits.
         $wait = "for (`$i = 0; `$i -lt 600; ++`$i) { try { Invoke-WebRequest -UseBasicParsing 'http://127.0.0.1:$Port/' | Out-Null; Start-Process 'http://127.0.0.1:$Port/'; break } catch { Start-Sleep 1 } }"
         $opening = Start-Process powershell.exe -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile', '-EncodedCommand', ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($wait)))
     }
-    & wsl.exe @in --cd $PSScriptRoot --exec bash ./webnt.sh $Command @options
+    & wsl.exe @in --cd $PSScriptRoot --exec bash ./dockernt.sh $Command @options
     if ($LASTEXITCODE) {
         if ($opening -and -not $opening.HasExited) { Stop-Process -Id $opening.Id }
         exit $LASTEXITCODE
     }
     # WSL ends when nothing of Windows uses it: this does, for as long as the desktop runs.
-    if ($starting) { Start-Process wsl.exe -WindowStyle Hidden -ArgumentList ($in + ('--cd', "`"$PSScriptRoot`"", '--exec', 'bash', './webnt.sh', 'wait', '--direct')) }
+    if ($starting) { Start-Process wsl.exe -WindowStyle Hidden -ArgumentList ($in + ('--cd', "`"$PSScriptRoot`"", '--exec', 'bash', './dockernt.sh', 'wait', '--direct')) }
 }
 
 if ($Command -in 'start', 'stop', 'edge', 'reinstall', 'uninstall' -and
@@ -245,6 +245,6 @@ switch ($Command) {
         Docker-Quietly image rm $image | Out-Null
     }
     default {
-        Say 'webnt [start|stop|edge|reinstall|uninstall] [-Docker|-Direct] [-Source local|download|FILE] [-Port 8080] [-NoBrowser]' 'webnt [start 启动|stop 停止|edge 补装本机的 Edge|reinstall 重新安装|uninstall 删除] [-Docker|-Direct 不用 Docker] [-Source local|download|文件] [-Port 8080] [-NoBrowser]'
+        Say 'dockernt [start|stop|edge|reinstall|uninstall] [-Docker|-Direct] [-Source local|download|FILE] [-Port 8080] [-NoBrowser]' 'dockernt [start 启动|stop 停止|edge 补装本机的 Edge|reinstall 重新安装|uninstall 删除] [-Docker|-Direct 不用 Docker] [-Source local|download|文件] [-Port 8080] [-NoBrowser]'
     }
 }

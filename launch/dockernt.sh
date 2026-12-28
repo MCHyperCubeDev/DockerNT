@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs the desktop on x64 Linux or in WSL, in Docker or directly.
-#   ./webnt.sh [start|stop|edge|reinstall|uninstall] [--docker|--direct] [--source download|local|FILE] [--port 8080] [--language zh-CN]
-# Without --docker or --direct it takes Docker if that runs. Directly, everything is in ~/.local/share/webnt (WEBNT_DATA).
+#   ./dockernt.sh [start|stop|edge|reinstall|uninstall] [--docker|--direct] [--source download|local|FILE] [--port 8080] [--language zh-CN]
+# Without --docker or --direct it takes Docker if that runs. Directly, everything is in ~/.local/share/webnt (DOCKERNT_DATA).
 # Where Windows comes from is asked in the browser the first time, or said with --source: download is 6 GB from Microsoft; local,
 # in WSL, takes the files of the Windows around it, read-only; FILE is an ISO, ESD or WIM file.
 # edge, in WSL, adds the Edge of the Windows around it to a Windows that was installed without.
@@ -10,7 +10,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 image=webnt volume=webnt-data name=webnt
 # Nothing the containers do needs a privilege. Docker's own filter of system calls stays on.
 limits=(--user 1000:1000 --cap-drop ALL --security-opt no-new-privileges)
-data=${WEBNT_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/webnt}
+data=${DOCKERNT_DATA:-${WEBNT_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/webnt}}
 command=start how='' source='' port=8080 language=${LC_ALL:-${LC_MESSAGES:-${LANG:-en_US}}}
 usage() { sed -n '3,7s/^# *//p' "$0"; exit "$1"; }
 while (($#)); do
@@ -85,7 +85,7 @@ stop() {
 
 confirm_loss() {
     local answer
-    say 'The Windows of WebNT and all files in it will be deleted. Type yes to go on:' 'WebNT 里的 Windows 和其中的所有文件会被删除。输入 yes 继续：'
+    say 'The Windows of dockerNT and all files in it will be deleted. Type yes to go on:' 'dockerNT 里的 Windows 和其中的所有文件会被删除。输入 yes 继续：'
     read -r answer
     [[ $answer == yes ]] || exit 0
 }
@@ -125,7 +125,7 @@ forget_windows() {
     rm -rf "${hives:-/nonexistent}" "${host:-/nonexistent}"
 }
 
-save_hives() { windows -File "$(wslpath -w "$here/webnt.ps1")" hives -Folder "$(wslpath -w "$hives")"; }
+save_hives() { windows -File "$(wslpath -w "$here/dockernt.ps1")" hives -Folder "$(wslpath -w "$hives")"; }
 
 install() {
     stop  # not while it uses the old files
@@ -200,7 +200,7 @@ launch() {
     stop
     if [[ $how == docker ]]; then
         docker run -d --init --name "$name" "${limits[@]}" -p "127.0.0.1:$port:8080" "$@" -v "$volume:/data" "$image" "$what" >/dev/null ||
-            die "WebNT did not start. Is port $port in use? Try --port 8090" "WebNT 没有启动。端口 $port 可能被占用，可以试试 --port 8090"
+            die "dockerNT did not start. Is port $port in use? Try --port 8090" "dockerNT 没有启动。端口 $port 可能被占用，可以试试 --port 8090"
     else
         # Not of this terminal: it goes on when that is closed.
         WEBNT_DATA=$data WEBNT_PORT=$port setsid "$data/app/entry.sh" "$what" > "$data/desktop.txt" 2>&1 < /dev/null &
@@ -268,7 +268,7 @@ edge)
     forget_windows
     start
     ;;
-wait) while [[ $how == direct ]] && running; do sleep 2; done ;;  # for webnt.ps1: keeps WSL up
+wait) while [[ $how == direct ]] && running; do sleep 2; done ;;  # for dockernt.ps1: keeps WSL up
 uninstall)
     confirm_loss
     stop

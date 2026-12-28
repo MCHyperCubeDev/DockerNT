@@ -84,7 +84,7 @@ class LiveTests(unittest.TestCase):
         self.assertEqual((self.out / 'Windows/System32/comctl32.dll').read_bytes(), b'26100.4202')
         self.assertEqual((self.out / 'Windows/System32/zh-CN/comctl32.dll.mui').read_bytes(), b'26100.4202')
 
-    def test_a_folder_of_links(self):  # what webnt.sh makes in WSL
+    def test_a_folder_of_links(self):  # what dockernt.sh makes in WSL
         self.file(MENU + 'Paint.lnk', b'L\0C:\\Windows\\system32\\mspaint.exe\0')
         self.file('Program Files (x86)/Microsoft/Edge/Application/msedge.exe')
         self.file(CONTROLS + '26100.1_none_0/comctl32.dll', b'6')

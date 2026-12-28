@@ -10,7 +10,7 @@
 
 // Who has the real devices: this library is built for x64 for the desktop in the browser.
 #if defined(__x86_64__) && !defined(__arm64ec__)
-#define PNT_HOST L"WebNT"
+#define PNT_HOST L"dockerNT"
 #else
 #define PNT_HOST L"Android"
 #endif

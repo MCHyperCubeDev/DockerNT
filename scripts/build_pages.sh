@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds WebNT's own pages, web/ui, into web/desktop/ui. Needs Node.js 22 or later and npm. The pages use WinUIonWeb, whose
+# Builds dockerNT's own pages, web/ui, into web/desktop/ui. Needs Node.js 22 or later and npm. The pages use WinUIonWeb, whose
 # license goes along.
 set -euo pipefail
 cd "$(dirname "$0")/../web/ui"

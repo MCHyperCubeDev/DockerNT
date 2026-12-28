@@ -63,8 +63,8 @@ const why = computed(() => {
   if (error.value !== 'space') return ERRORS[error.value] ?? error.value;
   const {free, needs} = state.value, gb = n => (n / 1e9).toFixed(1);
   const needed = gb(needs[source.value] + (source.value === 'image' ? file.value?.size ?? 0 : 0));
-  return text(`There is not enough space where WebNT keeps its files: ${needed} GB are needed, ${gb(free)} GB are free.`,
-              `WebNT 存放文件的磁盘空间不足：需要 ${needed} GB，只剩 ${gb(free)} GB。`);
+  return text(`There is not enough space where dockerNT keeps its files: ${needed} GB are needed, ${gb(free)} GB are free.`,
+              `dockerNT 存放文件的磁盘空间不足：需要 ${needed} GB，只剩 ${gb(free)} GB。`);
 });
 const steps = computed(() => {
   const list = STEPS[source.value || {permission: 'local', copy: 'local', upload: 'image'}[step.value] || 'download'];
@@ -124,7 +124,7 @@ onMounted(look);
   <main class="page">
     <section v-if="choosing" id="choose">
       <h1>{{ text('Where should Windows come from?', 'Windows 系统文件从哪里来？') }}</h1>
-      <p class="soft">{{ text("You choose this once. WebNT itself has none of Microsoft's files.", '只需要选一次。WebNT 自己不带微软的文件。') }}</p>
+      <p class="soft">{{ text("You choose this once. dockerNT itself has none of Microsoft's files.", '只需要选一次。dockerNT 自己不带微软的文件。') }}</p>
       <div v-if="state.check?.length" id="check">
         <InfoBar v-if="missing.length" :IsOpen="true" :IsClosable="false" Severity="Error" :Title="text('Windows programs cannot run here.', '这里运行不了 Windows 程序。')"
                  :Message="text('This system does not allow: ', '这个系统不允许：') + missing.join(text('; ', '；'))" />

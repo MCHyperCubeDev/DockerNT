@@ -4,7 +4,7 @@
     web/desktop/setup.py DATA --entry entry.sh [--host-folder DIR] [--port 8080] [--container]
 
 entry.sh does the work; what it writes is the progress. With --host-folder the files of the Windows around this can be taken.
-Its registry is locked, and only a program of that Windows gets a copy: webnt.ps1 and webnt.sh wait for the file hives/request in
+Its registry is locked, and only a program of that Windows gets a copy: dockernt.ps1 and dockernt.sh wait for the file hives/request in
 the folder, and answer with hives/answer: "ok" and the language of that Windows, or something else.
 """
 import argparse
@@ -84,7 +84,7 @@ class Setup(Gateway):
         await super().request(reader, writer, method, path, headers)
 
     def failed(self, text):
-        print(f'failed: {text}', file=sys.stderr, flush=True)  # webnt.sh and webnt.ps1 show these lines
+        print(f'failed: {text}', file=sys.stderr, flush=True)  # dockernt.sh and dockernt.ps1 show these lines
         self.state.update(phase='choose', error=text)
 
     def step(self, name, total=0):

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the container image webnt, and build/package/webnt-x64.zip: the image, the same programs to run without Docker (app/),
+# Builds the container image webnt, and build/package/dockernt-VERSION-x64.zip: the image, the same programs to run without Docker (app/),
 # and the scripts that start them on Linux and Windows.
 # Needs what build_kernel_x64.sh, build_shell.sh and build_pages.sh need, docker and zip.
 set -euo pipefail
@@ -26,18 +26,18 @@ cp build/guest/pntd3d64.dll "$app/pntd3d.dll"
 cp scripts/run_desktop_x64.sh "$app/scripts/"
 cp -r web/desktop "$app/web/"
 rm -rf "$app/web/desktop/__pycache__"
-revision=$(git rev-parse HEAD)
+revision=$(git rev-parse HEAD) version=$(cat VERSION)
 cat > "$app/SOURCE.txt" <<END
-WebNT is under the GNU General Public License, version 3: see LICENSE.
+dockerNT $version is under the GNU General Public License, version 3: see LICENSE.
 The source of these programs: https://github.com/MCHyperCubeDev/WebNT/tree/$revision
 Of others, in the pages: web/desktop/ui/LICENSES.txt
 END
 # shellcheck disable=SC2086  # options for docker, such as a proxy
-docker build ${DOCKER_BUILD_OPTIONS:-} --build-arg REVISION="$revision" -t webnt "$out/context"
-mkdir "$out/webnt"
+docker build ${DOCKER_BUILD_OPTIONS:-} --build-arg REVISION="$revision" --build-arg VERSION="$version" -t webnt "$out/context"
+mkdir "$out/dockernt"
 docker save webnt | python3 scripts/check_image.py "$app"
-docker save webnt | gzip -9 > "$out/webnt/webnt-image.tar.gz"
-cp -r "$app" "$out/webnt/app"
-cp launch/webnt.cmd launch/webnt.ps1 launch/webnt.sh launch/README.txt LICENSE "$out/webnt/"
-(cd "$out" && zip -qr webnt-x64.zip webnt)
-ls -l "$out/webnt" "$out/webnt-x64.zip"
+docker save webnt | gzip -9 > "$out/dockernt/webnt-image.tar.gz"
+cp -r "$app" "$out/dockernt/app"
+cp launch/dockernt.cmd launch/dockernt.ps1 launch/dockernt.sh launch/README.txt LICENSE "$out/dockernt/"
+(cd "$out" && zip -qr "dockernt-$version-x64.zip" dockernt)
+ls -l "$out/dockernt" "$out/dockernt-$version-x64.zip"
