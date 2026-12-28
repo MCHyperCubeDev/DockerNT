@@ -1399,15 +1399,56 @@ Vp9Frame look_at_vp9(const u8* p, u32 size) {
     return {false, kept ? u32(__builtin_ctz(kept)) + 1 : 0};
 }
 
+// H.264. A program takes the headers of the video apart and gives what they say; the browser needs headers and gets new ones, which
+// it makes itself: only there is it known how long pictures may be held back (web/desktop/gpu.js).
+#pragma pack(push, 1)
+struct H264Params {  // DXVA_PicParams_H264, as far as it is needed
+    u16 width, height;
+    u8 current, references;
+    u16 bits;
+    u8 luma_depth, chroma_depth;
+    u16 reserved;
+    u32 number;
+    u8 frames[16];
+    int32_t order[2], orders[16][2];
+    int8_t qs, chroma_qp, second_chroma_qp;
+    u8 more;
+    int8_t qp;
+    u8 list0, list1, reserved2;
+    u16 numbers[16];
+    u32 used;
+    u16 missing, frame;
+    u8 frame_bits, order_type, order_bits, no_order_delta, direct_8x8, cabac, order_present, groups, group_type, deblocking, redundant;
+};
+#pragma pack(pop)
+constexpr u32 kMatrices = 224;
+
+bool h264_headers(const u8* p, u32 size, std::string& to) {
+    H264Params h;
+    if (size < sizeof h + kMatrices) return false;
+    memcpy(&h, p, sizeof h);
+    if (!(h.bits >> 12 & 1) || (h.bits & 1)) once("interlaced H.264");
+    if (h.order_type == 1) once("H.264 with an order of pictures that is not told");
+    const int32_t all[20] = {h.width, h.height, h.references, h.bits, h.frame_bits, h.order_type, h.order_bits, h.no_order_delta, h.direct_8x8, h.cabac,
+                             h.order_present, h.deblocking, h.redundant, h.qp, h.qs, h.chroma_qp, h.second_chroma_qp, h.list0, h.list1, std::min(h.order[0], h.order[1])};
+    to.append(reinterpret_cast<const char*>(all), sizeof all);
+    to.append(reinterpret_cast<const char*>(p + size - kMatrices), kMatrices);
+    return true;
+}
+
 void decode(const DecodeCmd& k) {
     Image *y = g_images.get(k.image[0]), *color = g_images.get(k.image[1]);
     if (!y || !color || !y->id || !color->id) return;
     outside();
     const u8* data = at(k.at) + k.params;
+    std::string all;
+    if (k.codec == Codec::H264 && !h264_headers(at(k.at), k.params, all)) return;
+    const u32 params = u32(all.size());
+    all.append(reinterpret_cast<const char*>(data), k.bytes);
     static u32 stamp = 0;
-    const Vp9Frame f = look_at_vp9(data, k.bytes);
-    const u32 head[10] = {k.decoder, u32(k.codec), y->id, color->id, k.layer, k.width, k.height, ++stamp, f.again << 1 | u32(f.key), k.bytes};
-    g_out.put(To::Decode, head, sizeof head, data, k.bytes);
+    const Vp9Frame f = k.codec == Codec::Vp9 ? look_at_vp9(data, k.bytes) : Vp9Frame{};
+    const u32 head[11] = {k.decoder, u32(k.codec), y->id, color->id, k.layer, k.width, k.height, ++stamp, f.again << 1 | u32(f.key), k.bytes, params};
+    g_out.put(To::Decode, head, sizeof head, all.data(), all.size());
 }
 
 void convert_video(const ConvertVideoCmd& k) {
@@ -2011,7 +2052,7 @@ void describe() {
         g_header->formats[i] = r;
     }
     g_header->max_samples = 4;
-    g_header->decodes = can("decodes-vp9") ? 1u << u32(Codec::Vp9) : 0;
+    g_header->decodes = (can("decodes-vp9") ? 1u << u32(Codec::Vp9) : 0) | (can("decodes-h264") ? 1u << u32(Codec::H264) : 0);
     g_header->timestamp_frequency = 1000000000;
 }
 

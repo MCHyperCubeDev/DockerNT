@@ -1125,9 +1125,11 @@ SIZE_T small(Handle, const void*) { return 64; }
 HRESULT no_protection(Handle, const GUID*, const GUID*, void*) { return HRESULT(0x8876087A); }
 
 constexpr GUID kNoEncryption = {0x1b81bed0, 0xa0c7, 0x11d3, {0xb9, 0x84, 0x00, 0xc0, 0x4f, 0x2e, 0x73, 0xc5}};  // DXVA_NoEncrypt
-constexpr GUID kProfiles[] = {{0x463707f8, 0xa1d0, 0x4585, {0x87, 0x6d, 0x83, 0xaa, 0x6d, 0x60, 0xb8, 0x9e}}};  // of each Codec
-enum { PictureParameters = 1, SliceControl = 6, Bitstream = 7 };
-constexpr UINT kDecoderBuffers[] = {PictureParameters, SliceControl, Bitstream};
+constexpr GUID kProfiles[] = {{0x463707f8, 0xa1d0, 0x4585, {0x87, 0x6d, 0x83, 0xaa, 0x6d, 0x60, 0xb8, 0x9e}},
+                             {0x1b81be68, 0xa0c7, 0x11d3, {0xb9, 0x84, 0x00, 0xc0, 0x4f, 0x2e, 0x73, 0xc5}}};  // of each Codec
+enum { PictureParameters = 1, Matrices = 5, SliceControl = 6, Bitstream = 7 };
+constexpr UINT kDecoderBuffers[] = {PictureParameters, SliceControl, Bitstream, Matrices};  // the last only with H.264
+constexpr u32 kMatrices = 224;                                                              // DXVA_Qmatrix_H264
 
 int codec_of(Handle h, const GUID& profile) {
     for (u32 i = 0; i < ARRAYSIZE(kProfiles); ++i)
@@ -1148,13 +1150,13 @@ void decoder_profile(Handle h, UINT i, GUID* to) {
 }
 void decoder_format(Handle h, const GUID* p, UINT format, BOOL* yes) { *yes = codec_of(h, *p) >= 0 && format == kNv12; }
 void decoder_configs(Handle h, const DecoderDesc* d, UINT* n) { *n = can_decode(h, *d); }
-void decoder_config(Handle, const DecoderDesc*, UINT, DecoderConfig* c) {
+void decoder_config(Handle h, const DecoderDesc* d, UINT, DecoderConfig* c) {
     memset(c, 0, sizeof *c);
     for (GUID& g : c->encryption) g = kNoEncryption;
-    c->raw = 1;
+    c->raw = codec_of(h, d->profile) == int(Codec::H264) ? 2 : 1;  // with slices told of in short
     c->min_targets = 1;
 }
-void decoder_buffers(Handle h, const DecoderDesc* d, UINT* n) { *n = can_decode(h, *d) ? ARRAYSIZE(kDecoderBuffers) : 0; }
+void decoder_buffers(Handle h, const DecoderDesc* d, UINT* n) { *n = can_decode(h, *d) ? ARRAYSIZE(kDecoderBuffers) - (codec_of(h, d->profile) != int(Codec::H264)) : 0; }
 void decoder_buffer(Handle, const DecoderDesc* d, UINT i, DecoderBufferInfo* b) {
     b->type = kDecoderBuffers[i];
     b->size = b->type == Bitstream ? max_u(1 << 20, d->width * d->height * 3 / 2) : b->type == SliceControl ? 65536 : 4096;
@@ -1165,13 +1167,13 @@ struct Decoder {
     u32 id, width, height;
     Codec codec;
     ViewObject* to;           // of the frame that is being put together
-    std::vector<u8>*params, *bytes;
+    std::vector<u8>*params, *matrices, *bytes;
 };
 SIZE_T size_decoder(Handle, const void*) { return sizeof(Decoder); }
 HRESULT create_decoder(Handle h, const DecoderDesc* a, Handle to, Handle) {
     if (!can_decode(h, *a)) return E_INVALIDARG;
     Use u(h);
-    *static_cast<Decoder*>(to.p) = {u.c.new_id(Decoders), a->width, a->height, Codec(codec_of(h, a->profile)), nullptr, new std::vector<u8>, new std::vector<u8>};
+    *static_cast<Decoder*>(to.p) = {u.c.new_id(Decoders), a->width, a->height, Codec(codec_of(h, a->profile)), nullptr, new std::vector<u8>, new std::vector<u8>, new std::vector<u8>};
     return S_OK;
 }
 void destroy_decoder(Handle h, Handle o) {
@@ -1180,12 +1182,13 @@ void destroy_decoder(Handle h, Handle o) {
     u.object(Op::DestroyDecoder, d.id);
     u.c.free_id(Decoders, d.id);
     delete d.params;
+    delete d.matrices;
     delete d.bytes;
 }
 HRESULT begin_frame(Handle, Handle o, const BeginFrameArgs* a) {
     auto& d = *static_cast<Decoder*>(o.p);
     d.to = static_cast<ViewObject*>(a->view.p);
-    d.params->clear(), d.bytes->clear();
+    d.params->clear(), d.matrices->clear(), d.bytes->clear();
     return S_OK;
 }
 // A frame can come in several goes, when it is larger than the buffer.
@@ -1199,6 +1202,7 @@ HRESULT submit_buffers(Handle h, Handle o, UINT count, const DecoderBuffer* b) {
         if (b[i].offset > r.bytes || b[i].size > r.bytes - b[i].offset) return E_INVALIDARG;
         const u8* p = u.c.at(r.memory) + b[i].offset;
         if (b[i].type == PictureParameters) d.params->assign(p, p + b[i].size);
+        if (b[i].type == Matrices) d.matrices->assign(p, p + b[i].size);
         if (b[i].type == SliceControl) slices = p, slice_bytes = b[i].size;
         if (b[i].type == Bitstream) bits = p, room = b[i].size;
     }
@@ -1217,6 +1221,10 @@ void end_frame(Handle h, Handle o) {
     auto& d = *static_cast<Decoder*>(o.p);
     if (!d.to || d.bytes->empty()) return;
     const Resource& r = *d.to->of;
+    if (d.codec == Codec::H264) {
+        d.matrices->resize(kMatrices, 16);  // 16 is what changes nothing
+        d.params->insert(d.params->end(), d.matrices->begin(), d.matrices->end());
+    }
     const u32 params = u32(d.params->size()), bytes = u32(d.bytes->size());
     Slice s = u.c.take(params + bytes, Upload);
     if (!s) return u.d.error(E_OUTOFMEMORY);

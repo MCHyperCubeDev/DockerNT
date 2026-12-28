@@ -11,7 +11,147 @@ const LIMITS = ['maxTextureDimension1D', 'maxTextureDimension2D', 'maxTextureDim
   'maxColorAttachmentBytesPerSample', 'maxStorageBuffersPerShaderStage', 'maxStorageTexturesPerShaderStage', 'maxSampledTexturesPerShaderStage',
   'maxSamplersPerShaderStage', 'maxUniformBuffersPerShaderStage', 'maxDynamicUniformBuffersPerPipelineLayout', 'maxBindingsPerBindGroup',
   'maxComputeWorkgroupStorageSize', 'maxComputeInvocationsPerWorkgroup', 'maxComputeWorkgroupSizeX', 'maxComputeWorkgroupSizeY', 'maxComputeWorkgroupSizeZ'];
-const VIDEO = ['vp09.00.51.08'];  // of each Codec (driver/common/protocol.hpp)
+const VIDEO = ['vp09.00.51.08', 'avc1.640033'];  // of each Codec (driver/common/protocol.hpp)
+
+// The bits of H.264's headers.
+class Bits {
+  constructor() { this.bytes = []; this.count = 0; }
+  put(value, bits) {
+    while (bits--) {
+      if (!(this.count & 7)) this.bytes.push(0);
+      this.bytes[this.count >> 3] |= (value >>> bits & 1) << (7 - (this.count++ & 7));
+    }
+    return this;
+  }
+  flags(...all) { for (const v of all) this.put(v ? 1 : 0, 1); return this; }
+  ue(...all) {
+    for (const v of all) { const n = 31 - Math.clz32(v + 1); this.put(0, n).put(v + 1, n + 1); }
+    return this;
+  }
+  se(v) { return this.ue(v > 0 ? v * 2 - 1 : -v * 2); }
+  // With its beginning, and without anything within that looks like one.
+  unit(kind) {
+    this.put(1, 1);
+    const out = [0, 0, 0, 1, kind];
+    let zeros = 0;
+    for (const b of this.bytes) {
+      if (zeros >= 2 && b < 4) out.push(3), zeros = 0;
+      out.push(b);
+      zeros = b ? 0 : zeros + 1;
+    }
+    return out;
+  }
+}
+
+// H.264, whose pictures come out in the order in which they are to be seen. How many a decoder holds back for that is in the
+// headers, but not in what Direct3D's drivers are told. Too many, and a program waits for a picture that never comes; too few, and
+// some are lost. So it begins with none, and learns from the video: then it starts over from the last frame that needs no other.
+class H264 {
+  constructor(output, error, wanted) {
+    this.output = output;
+    this.error = error;
+    this.wanted = wanted;  // whether the picture with this stamp has yet to come
+    this.frames = [];      // since then: {stamp, first, params, data, order}
+    this.held = 0;
+    this.pause = 150;
+    this.open();
+  }
+  get state() { return this.decoder.state; }
+  open() {
+    if (this.decoder && this.decoder.state !== 'closed') this.decoder.reset();
+    else this.decoder = new VideoDecoder({output: this.output, error: this.error});
+    this.decoder.configure({codec: VIDEO[1], optimizeForLatency: true});
+    this.emptied = false;
+  }
+  decode(stamp, params, data) {
+    const units = H264.units(data);
+    const frame = {stamp, params, data, first: units.some(u => u.kind === 5), sets: new Set(units.filter(u => u.kind === 1 || u.kind === 5).map(u => u.set)), order: params[19]};
+    if (!frame.first && !this.frames.length) throw new Error('it begins in the middle');
+    if (frame.first && !this.frames.some(f => this.wanted(f.stamp))) this.frames = [];
+    if (frame.first) this.pause = 150;
+    this.frames.push(frame);
+    let after = 0;  // of the pictures before it, those to be seen after it
+    if (!frame.first) for (let i = this.frames.length - 2; i >= 0; --i) {
+      if (this.frames[i].order > frame.order) ++after;
+      if (this.frames[i].first) break;
+    }
+    if (after > this.held && after <= 16) this.held = after, this.again();
+    else if (this.emptied && !frame.first) this.again();
+    else this.emptied = false, this.give(frame);
+    clearTimeout(this.timer);
+  }
+  again() {
+    this.open();
+    for (const f of this.frames) this.give(f);
+  }
+  give(f) {
+    const headers = f.first ? this.sequence(f.params) : [];
+    for (const set of f.sets) headers.push(...H264.picture(f.params, set));
+    const data = new Uint8Array(headers.length + f.data.length);
+    data.set(headers);
+    data.set(f.data, headers.length);
+    this.decoder.decode(new EncodedVideoChunk({type: f.first ? 'key' : 'delta', timestamp: f.stamp, data}));
+  }
+  // Somebody waits. When nothing more comes, the video has ended or stands still: all pictures are to come out. After that the
+  // decoder has forgotten what it had.
+  hurry() {
+    clearTimeout(this.timer);
+    if (this.emptied) return;
+    this.timer = setTimeout(() => {
+      if (this.state !== 'configured' || !this.frames.some(f => this.wanted(f.stamp))) return;
+      this.emptied = true;
+      this.pause = Math.min(this.pause * 2, 1200);
+      this.decoder.flush().catch(() => {});
+    }, this.held ? this.pause : 1200);
+  }
+  flush() { return this.decoder.flush(); }
+  close() { clearTimeout(this.timer); this.decoder.close(); }
+
+  static units(data) {
+    const all = [];
+    for (let i = 0; i + 4 < data.length; ++i) {
+      if (data[i] || data[i + 1] || data[i + 2] !== 1) continue;
+      const kind = data[i + 3] & 31;
+      let at = (i + 4) * 8, set = 0;
+      const bit = () => { const v = data[at >> 3] >> (7 - (at & 7)) & 1; ++at; return v; };
+      const ue = () => { let n = 0, v = 1; while (n < 31 && at < data.length * 8 && !bit()) ++n; for (let k = 0; k < n; ++k) v = v * 2 + bit(); return v - 1; };
+      if (kind === 1 || kind === 5) ue(), ue(), set = ue();  // the first block, and the kind of slice
+      all.push({kind, set});
+      i += 3;
+    }
+    return all;
+  }
+  sequence(p) {
+    const [width, height, references, bits, frameBits, orderType, orderBits, noDelta, direct] = p;
+    const kept = Math.max(references, this.held, 1), blocks = (width + 1) * (height + 1) * kept;
+    const level = [[30, 8100], [31, 18000], [40, 32768], [50, 110400]].find(l => blocks <= l[1])?.[0] ?? 51;
+    const b = new Bits().put(100, 8).put(0, 8).put(level, 8);  // High, which has all of the others that is used
+    b.ue(0, bits >> 4 & 3, 0, 0).flags(0, 0);
+    b.ue(frameBits, orderType);
+    if (orderType === 0) b.ue(orderBits);
+    if (orderType === 1) b.flags(noDelta).ue(0, 0, 0);
+    b.ue(references).flags(1).ue(width, height).flags(bits >> 12 & 1);
+    if (!(bits >> 12 & 1)) b.flags(bits >> 1 & 1);
+    b.flags(direct, 0, 1);
+    b.flags(0, 0, 0, 0, 0, 0, 0, 0, 1);            // of all that could be said about showing it, only this:
+    b.flags(1).ue(0, 0, 16, 16, this.held, kept);  // how many are held back, and kept
+    return b.unit(0x67);
+  }
+  static picture(p, set) {
+    const [, , , bits, , , , , , cabac, orderPresent, deblocking, redundant, qp, qs, chroma, chroma2, list0, list1] = p;
+    const eight = bits >> 13 & 1, lists = new Uint8Array(p.buffer, p.byteOffset + 80, 224);
+    const b = new Bits().ue(set, 0).flags(cabac, orderPresent).ue(0, list0, list1).flags(bits >> 8 & 1).put(bits >> 9 & 3, 2);
+    b.se(qp).se(qs).se(chroma).flags(deblocking, bits >> 7 & 1, redundant).flags(eight);
+    const plain = lists.every(v => v === 16);
+    b.flags(!plain);
+    for (let i = 0; !plain && i < (eight ? 8 : 6); ++i) {
+      const at = i < 6 ? i * 16 : 96 + (i - 6) * 64, size = i < 6 ? 16 : 64;
+      b.flags(1);
+      for (let k = 0, last = 8; k < size; last = lists[at + k++]) b.se((lists[at + k] - last) << 24 >> 24);
+    }
+    return b.se(chroma2).unit(0x68);
+  }
+}
 
 class Gpu {
   constructor(device, send) {
@@ -47,6 +187,7 @@ class Gpu {
     const gpu = new Gpu(device, send);
     const features = [...device.features];
     if (await Gpu.decodes(VIDEO[0])) features.push('decodes-vp9');
+    if (await Gpu.decodes(VIDEO[1])) features.push('decodes-h264');
     if (device.features.has('texture-formats-tier1') && await gpu.filters('r16unorm')) features.push('norm16-filterable');
     send('webgpu\n' + features.join('\n') + (packed ? '\npacked' : '') + `\nnumber ${number}\n` + LIMITS.map(l => `${l} ${device.limits[l]}`).join('\n') + '\n');
     return gpu;
@@ -207,12 +348,22 @@ class Gpu {
       try {
         let d = this.decoders.get(id);
         if (!d || d.state === 'closed') {
-          if (!key) throw new Error('it begins in the middle');
-          d = new VideoDecoder({output: f => this.decoded(f), error: e => this.undecoded(e.message)});
-          d.configure({codec: VIDEO[codec], optimizeForLatency: true});
+          const output = f => this.decoded(f), error = e => this.undecoded(e.message);
+          if (codec === 1) {
+            d = new H264(output, error, stamp => this.pictures.get(stamp) === null);
+          } else {
+            if (!key) throw new Error('it begins in the middle');
+            d = new VideoDecoder({output, error});
+            d.configure({codec: VIDEO[codec], optimizeForLatency: true});
+          }
           this.decoders.set(id, d);
         }
-        d.decode(new EncodedVideoChunk({type: key ? 'key' : 'delta', timestamp: stamp, data: new Uint8Array(message, i * 4 + 40, w[i + 9])}));
+        const params = w[i + 10], data = new Uint8Array(message, i * 4 + 44 + params, w[i + 9]);
+        if (codec === 1) {
+          d.decode(stamp, new Int32Array(message, i * 4 + 44, params >> 2), data);
+          continue;
+        }
+        d.decode(new EncodedVideoChunk({type: key ? 'key' : 'delta', timestamp: stamp, data}));
         // "Show what is kept in this place."
         if (again) d.decode(new EncodedVideoChunk({type: 'delta', timestamp: stamp, data: new Uint8Array([0x88 | again - 1])}));
       } catch (e) {
@@ -234,6 +385,7 @@ class Gpu {
   }
   async decoded(frame) {
     const stamp = frame.timestamp;
+    if (this.pictures.get(stamp) !== null) return frame.close();  // it has come before, or nobody wants it any more
     try {
       // As it was decoded, so that nothing is lost on the way through RGB.
       const {width, height} = frame.visibleRect, both = frame.format === 'NV12';
@@ -433,6 +585,7 @@ class Gpu {
   }
   go() {
     clearTimeout(this.patience);
+    for (const d of this.decoders.values()) clearTimeout(d.timer);
     while (this.messages.length) {
       const m = this.messages[0];
       m.at = this.run(m.message, m.at);
@@ -442,6 +595,7 @@ class Gpu {
           if (this.failures++ < 50) this.tell('video: a picture did not come');
           this.go();
         }, 2000);
+        for (const d of this.decoders.values()) d.hurry?.();
         return;
       }
       this.messages.shift();

@@ -30,8 +30,8 @@ fs.writeFileSync(path.join(pages, 'video.html'), '<!doctype html><title>Moving v
 const ffmpeg = (...a) => execFileSync('ffmpeg', ['-loglevel', 'error', '-y', ...a]);
 for (const seed of [7, 11]) for (let i = 0; i < 10; ++i)
   ffmpeg('-f', 'lavfi', '-i', `mandelbrot=s=800x450:start_scale=${3 / (1 + i * 3)}:start_x=${-0.74 - seed / 1000}`, '-frames:v', '1', path.join(pages, `${seed}-${i}.jpg`));
-ffmpeg('-f', 'lavfi', '-i', 'mandelbrot=s=1920x1080:r=30', '-t', '8', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-g', '30', path.join(pages, 'video.mp4'));
-// The same as VP9, which the browser decodes for them (web/desktop/gpu.js).
+ffmpeg('-f', 'lavfi', '-i', 'mandelbrot=s=1920x1080:r=30', '-t', '8', '-c:v', 'libx264', '-preset', 'veryfast', '-bf', '3', '-b:v', '4M', '-pix_fmt', 'yuv420p', '-g', '30', path.join(pages, 'video.mp4'));
+// The same as VP9. The browser decodes both for them (web/desktop/gpu.js).
 fs.writeFileSync(path.join(pages, 'vp9.html'), fs.readFileSync(path.join(pages, 'video.html'), 'utf8').replace('Moving video', 'Moving VP9').replace('video.mp4', 'video.webm'));
 ffmpeg('-i', path.join(pages, 'video.mp4'), '-c:v', 'libvpx-vp9', '-b:v', '4M', '-deadline', 'realtime', '-cpu-used', '8', '-row-mt', '1', '-auto-alt-ref', '1', '-lag-in-frames', '16', '-pix_fmt', 'yuv420p', path.join(pages, 'video.webm'));
 const server = spawn('python3', ['-m', 'http.server', '8099', '--bind', '127.0.0.1', '--directory', pages], {stdio: 'ignore'});
@@ -89,10 +89,10 @@ try {
       await measure('scrolling', 8, async () => { for (let i = 0; i < 32; ++i) await page.mouse.wheel(0, 100), await wait(200); });
       await measure('new page', 6, async () => { open('two.html', 'Second article'); });
       await measure('to video', 6, async () => { open('video.html', 'Moving video'); });
-      await measure('video', 10);
+      const avc = await measure('H.264', 10);
       await measure('to VP9', 8, async () => { open('vp9.html', 'Moving VP9'); });
-      const {video} = await measure('VP9', 10);
-      if (gpu !== '0') result(video > 0, `${name} leaves decoding VP9 to the browser, ${(video / 1e6).toFixed(1)} MB in 10 seconds`);
+      const vp9 = await measure('VP9', 10);
+      if (gpu !== '0') for (const [codec, {video}] of [['H.264', avc], ['VP9', vp9]]) result(video > 0, `${name} leaves decoding ${codec} to the browser, ${(video / 1e6).toFixed(1)} MB in 10 seconds`);
       const jpeg = await page.screenshot({type: 'jpeg', quality: 50});
       console.log(`[picture ${name}_${gpu}]\n${jpeg.toString('base64').replace(/.{4000}/g, '$&\n')}\n[end of ${name}_${gpu}]`);
       result((await page.evaluate(() => document.querySelectorAll('#behind canvas').length) > 0) === (gpu !== '0'), `${name} is drawn ${gpu === '0' ? 'by the processor' : 'by the browser\'s GPU'}`);

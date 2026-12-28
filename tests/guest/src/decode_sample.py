@@ -1,11 +1,13 @@
-"""Makes decode_sample.h: a second of VP9 as a program gives it to a video decoder of Direct3D, frame by frame, and what has to
-come out. Half of the frames are not shown when they are decoded but later, as in the videos of YouTube. Needs ffmpeg.
+"""Makes decode_sample.h: a second of VP9, and one of H.264, as a program gives them to a video decoder of Direct3D, frame by
+frame, and what has to come out. Half of the frames are not shown when they are decoded but later. Needs ffmpeg.
     python3 tests/guest/src/decode_sample.py > tests/guest/src/decode_sample.h"""
 import base64
 import pathlib
 import struct
 import subprocess
 import tempfile
+
+import h264
 
 W, H, LAYERS = 128, 72, 12
 
@@ -19,7 +21,9 @@ def made():
         run('-i', 's.y4m', *to_vp9, '-pass', '1', '-f', 'null', '-')
         run('-i', 's.y4m', *to_vp9, '-pass', '2', 's.ivf')
         run('-i', 's.ivf', '-f', 'rawvideo', '-pix_fmt', 'nv12', 's.nv12')
-        return [(pathlib.Path(folder) / n).read_bytes() for n in ('s.ivf', 's.nv12')]
+        run('-i', 's.y4m', *'-c:v libx264 -preset slow -bf 3 -b:v 40k -g 14 -x264-params slices=2:cqm=jvt:info=0'.split(), 's.h264')
+        run('-i', 's.h264', '-f', 'rawvideo', '-pix_fmt', 'nv12', 't.nv12')
+        return [(pathlib.Path(folder) / n).read_bytes() for n in ('s.ivf', 's.nv12', 's.h264', 't.nv12')]
 
 
 def frames(ivf):
@@ -66,26 +70,65 @@ def checksum(data):
     return h
 
 
-ivf, nv12 = made()
-places, steps, stream, seen = {}, [], b'', 0
-for f in frames(ivf):
-    again, shown, kept = header(f)
-    if again is None:
-        layer = min(set(range(LAYERS)) - set(places.values()))
-        steps.append((layer, len(f), 0))
-        stream += f
-        places.update({i: layer for i in range(8) if kept >> i & 1})
-    else:
-        layer = places[again]
-    if shown:
-        size = W * H * 3 // 2
-        steps.append((layer, 0, checksum(nv12[seen * size:seen * size + size])))
-        seen += 1
-text = base64.b64encode(stream).decode()
+def vp9(ivf, nv12):
+    places, steps, stream = {}, [], b''
+    look = looks(nv12)
+    for f in frames(ivf):
+        again, shown, kept = header(f)
+        if again is None:
+            layer = min(set(range(LAYERS)) - set(places.values()))
+            steps.append((layer, len(f), 0))
+            stream += f
+            places.update({i: layer for i in range(8) if kept >> i & 1})
+        else:
+            layer = places[again]
+        if shown:
+            steps.append((layer, 0, next(look)))
+    return steps, stream
+
+
+def looks(nv12):
+    size = W * H * 3 // 2
+    for at in range(0, len(nv12), size):
+        yield checksum(nv12[at:at + size])
+
+
+def avc(video, nv12):
+    """Before each frame come its parameters, and before the first the matrices, which are the same for all."""
+    steps, waiting, used = [], [], []
+    look = looks(nv12)
+    all = h264.frames(video)
+    stream = all[0]['matrices']
+
+    def show(before):
+        for w in sorted(w for w in waiting if w[:2] < before):
+            waiting.remove(w)
+            steps.append((w[2], 0, next(look)))
+            used.append(w[2])
+    for i, f in enumerate(all):
+        assert f['matrices'] == all[0]['matrices']
+        layer = min(set(range(LAYERS)) - {w[2] for w in waiting} - set(used[-4:]))
+        data = b''.join(b'\0\0\1' + u for u in f['slices'])
+        steps.append((layer, len(data), 0))
+        stream += f['params'] + data
+        waiting.append((f['group'], f['order'], layer))
+        # All is looked at that comes before the rest: also at the end of a group of B-frames, when a decoder may still hold some back.
+        show(min(((g['group'], g['order']) for g in all[i + 1:]), default=(len(all), 0)))
+    return steps, stream
+
+
+def put(name, steps, stream):
+    text = base64.b64encode(stream).decode()
+    print(f'static const Step k{name}Steps[] = {{')
+    for i in range(0, len(steps), 6):
+        print('    ' + ' '.join(f'{{{l}, {n}, {s:#x}}},' for l, n, s in steps[i:i + 6]))
+    print(f'}};\nstatic const char k{name}Stream[] =')
+    print('\n'.join(f'    "{text[i:i + 150]}"' for i in range(0, len(text), 150)) + ';')
+
+
+ivf, nv12, video, nv12_2 = made()
 print('// Made by decode_sample.py.')
 print(f'enum {{ W = {W}, H = {H}, LAYERS = {LAYERS} }};')
-print('static const struct { int layer, bytes; unsigned sum; } kSteps[] = {  // to decode so many bytes, or to look at what is there')
-for i in range(0, len(steps), 6):
-    print('    ' + ' '.join(f'{{{l}, {n}, {s:#x}}},' for l, n, s in steps[i:i + 6]))
-print('};\nstatic const char kStream[] =')
-print('\n'.join(f'    "{text[i:i + 150]}"' for i in range(0, len(text), 150)) + ';')
+print('struct Step { int layer, bytes; unsigned sum; };  // to decode so many bytes, or to look at what is there')
+put('Vp9', *vp9(ivf, nv12))
+put('H264', *avc(video, nv12_2))
