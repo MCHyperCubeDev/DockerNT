@@ -82,6 +82,12 @@ from_image() {  # FILE
     "$here/pntsetup" install "$1" "$edition" "$data/new" --edge | progress
 }
 
+# For the log, and for the page: it stays there, since the log may not be shown and a platform would only start this again.
+cannot_start() {  # ENGLISH CHINESE
+    note "failed: $1"
+    exec python3 "$here/web/desktop/notice.py" "${PORT:-8080}" "WebNT cannot start. $1" "WebNT 无法启动。$2"
+}
+
 command=${1:-serve}
 case $command in
 serve)
@@ -100,11 +106,11 @@ serve)
             exec setpriv --reuid 1000 --regid 1000 --clear-groups --no-new-privs "$0" serve
         fi
     fi
-    [[ -w $data ]] || { echo "failed: $data cannot be written by user $(id -u). Mount the platform's storage there." >&2; exit 1; }
+    [[ -w $data ]] || cannot_start "$data cannot be written by user $(id -u). Mount the platform's storage there." "用户 $(id -u) 不能写入 $data，请把平台的存储挂载到那里。"
     # The page can be reached from everywhere, and one can try a password a second.
     if [[ ${WEBNT_PASSWORD:-} ]] && ! python3 -c 'import os; p = os.environ["WEBNT_PASSWORD"]; exit(len(p) < 12 or len(set(p)) < 6 or p.isdigit())'; then
-        echo "failed: WEBNT_PASSWORD is too easy to guess. It has to have 12 characters or more, not only digits, and 6 different ones." >&2
-        exit 1
+        cannot_start "WEBNT_PASSWORD is too easy to guess. It has to have 12 characters or more, not only digits, and 6 different ones. Change it and deploy again." \
+            "WEBNT_PASSWORD 太容易被猜到。它至少要有 12 个字符，不能全是数字，并且至少有 6 种不同的字符。请修改后重新部署。"
     fi
     export HOME=$data WEBNT_SERVED=1
     if [[ ! ${WEBNT_PASSWORD:-} ]]; then
