@@ -36,7 +36,8 @@ try {
 
   const context = await browser.newContext({viewport: {width: 640, height: 480}});
   await ears(context);
-  const page = await context.newPage(), sockets = [];
+  const page = await context.newPage(), sockets = [], scripts = [];
+  context.on('request', r => { if (/\.(js|css)(\?|$)/.test(r.url())) scripts.push(r.url()); });
   page.on('websocket', s => sockets.push(s));
   page.on('pageerror', e => { throw e; });
   await page.goto(url);
@@ -168,6 +169,14 @@ try {
   await until('who comes last has the desktop', async () => (await page.textContent('#say')).includes('another window'));
   await second.mouse.move(320, 1);
   await until('the bar says who draws', async () => /^Graphics card: |^显卡：/.test(await second.textContent('#card')));
+  const [worker] = await Promise.all([second.waitForEvent('worker'), second.evaluate(() => program('999'))]);
+  scripts.push(worker.url());
+  for (const what of ['text.js', 'desktop.js', 'ui/desktop.js', 'ui/login.js', 'ui/style.css', 'gpu.js'])  // Playwright does not see an audio worklet's
+    assert(scripts.some(s => s.startsWith(`${url}${what}?v=`)), what);
+  // The bundler has a hash in the names of the others.
+  assert.deepEqual(scripts.filter(s => !/\?v=[0-9a-f]{12}$/.test(s) && !/-[\w-]{8}\.js$/.test(s)), []);
+  console.log('ok      scripts have another address in each version');
+
   await second.click('#logout');
   await second.waitForSelector('input[type=password]');
   assert.deepEqual(await context.cookies(), []);

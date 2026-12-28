@@ -57,10 +57,17 @@ SCRIPT = 'text/javascript; charset=utf-8'
 PUBLIC = {'/text.js': ('text.js', SCRIPT)} | {
     f'/ui/{f.name}': (f'ui/{f.name}', SCRIPT if f.suffix == '.js' else 'text/css; charset=utf-8')
     for f in (HERE / 'ui').glob('*') if f.suffix in ('.js', '.css')}
+# In the addresses of scripts and styles, another one whenever any of them changes. Some proxies (Cloudflare's, for one) let
+# browsers keep these for hours, whatever we say: a script of the last version would not understand this one's pictures.
+VERSION = hashlib.sha256(b''.join(f.read_bytes() for f in sorted([*HERE.glob('*.js'), *(HERE / 'ui').glob('*.[jc]s*')]))).hexdigest()[:12]
 STAY = 30 * 24 * 3600     # seconds until the password is asked for again
 QUIET = 0.25            # seconds without a new picture until rough ones are made better, a few at a time
 MOST = 1 << 20          # bytes in one message from the browser: the clipboard's text is the longest
 STRIPS = max(1, min(4, os.cpu_count() or 1))  # of a large picture, packed at the same time
+
+
+def page(name):
+    return re.sub(rb'((?:src|href)="/[^"?]+\.(?:js|css))"', rb'\1?v=' + VERSION.encode() + b'"', (HERE / name).read_bytes())
 
 
 def user_of(sock):
@@ -545,7 +552,7 @@ class Gateway:
         if not self.known(headers):
             if path != '/':
                 return await self.answer(writer, 401)
-            return await self.answer(writer, 200, (HERE / 'login.html').read_bytes(), self.PAGES['/'][1])
+            return await self.answer(writer, 200, page('login.html'), self.PAGES['/'][1])
         if path == '/state':
             return await self.answer(writer, 200, json.dumps(self.told()).encode(), 'application/json')
         if path == '/session' and self.name:
@@ -555,7 +562,7 @@ class Gateway:
         if path not in self.PAGES:
             return await self.answer(writer, 404)
         name, kind = self.PAGES[path]
-        await self.answer(writer, 200, (HERE / name).read_bytes(), kind)
+        await self.answer(writer, 200, page(name) if name.endswith('.html') else (HERE / name).read_bytes(), kind)
 
     async def login(self, reader, writer, headers):
         length = int(headers.get('content-length', '0'))

@@ -1,6 +1,7 @@
 // The desktop in the browser: gateway.py has what goes over the wire.
 'use strict';
 
+const version = new URL(document.currentScript.src).search;  // for the scripts that this one loads: gateway.py, VERSION
 const canvas = document.getElementById('screen');
 const keys = document.getElementById('keys');
 const say = document.getElementById('say');
@@ -213,7 +214,7 @@ function follow() {
 }
 
 function program(number) {
-  const address = `${socket.url.replace(/session$/, 'gpu/')}${number}`, worker = new Worker('gpu.js', {name: `gpu ${number}`});
+  const address = `${socket.url.replace(/session$/, 'gpu/')}${number}`, worker = new Worker(`gpu.js${version}`, {name: `gpu ${number}`});
   worker.postMessage({address});
   gpus.set(Number(number), worker);
   drawing.add(worker);
@@ -308,7 +309,7 @@ function told(line) {
 // Browsers play nothing before the user has pressed something. Until then no sound is asked for.
 let player = null;
 const audio = new AudioContext({sampleRate: 48000});
-audio.audioWorklet.addModule('/sound.js').then(() => {
+audio.audioWorklet.addModule(`/sound.js${version}`).then(() => {
   player = new AudioWorkletNode(audio, 'player', {numberOfInputs: 0, outputChannelCount: [2]});
   player.connect(audio.destination);
   listen();
