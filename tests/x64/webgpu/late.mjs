@@ -31,7 +31,7 @@ try {
   await page.goto('http://127.0.0.1/');
   const said = await page.evaluate(async () => {
     const worker = new Worker('gpu.js'), said = [];
-    const ready = new Promise(done => { worker.onmessage = ({data}) => data === 'ready' ? done() : said.push(data); });
+    const ready = new Promise(done => { worker.onmessage = ({data}) => data === 'ready' ? done() : data.ways || said.push(data); });
     worker.postMessage({address: 'ws://127.0.0.1/gpu/1'});
     await ready;
     const program = new BroadcastChannel('pntgpu'), text = new TextEncoder();
