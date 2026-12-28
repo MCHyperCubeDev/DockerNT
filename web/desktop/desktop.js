@@ -371,8 +371,17 @@ function sharpest() {
 function adopt() {
   window.webntScreen = `${canvas.width} × ${canvas.height}, ${Math.round(sharp * 100)}%`;
   dispatchEvent(new Event('webnt-screen'));
-  if (scale === sharp) return;
-  scale = sharp;
+  // Where a sharper screen was asked for and one with no more pixels than the page's own came, it is shown as large as
+  // the page: at the scale that was asked for, it would be a small picture in a corner.
+  const small = sharp > 1.2 && canvas.width <= innerWidth * 1.02 && canvas.height <= innerHeight * 1.02;
+  const next = small ? Math.max(canvas.width / innerWidth, canvas.height / innerHeight) : sharp;
+  if (small && again < 5) {  // and asked for again, should the line that did have been lost
+    again++;
+    setTimeout(size, 2000);
+  }
+  if (!small) again = 0;
+  if (scale === next) return;
+  scale = next;
   canvas.style.width = canvas.width / scale + 'px';
   canvas.style.height = canvas.height / scale + 'px';
   arrange();
@@ -526,7 +535,8 @@ function count_pictures() {
 function say_hertz() {
   const busy = window.webntLine?.busy ?? 0;
   busy_for = busy > 90 ? Math.min(busy_for + 1, 15) : Math.max(busy_for - (busy < 60 ? 0.5 : 0), 0);  // up to 2 seconds each, half a minute
-  const slow = saving || (told_hertz > kUsual ? busy_for >= 3 : busy_for > 0);
+  const costs = saving || navigator.connection?.type === 'cellular' || navigator.connection?.saveData;
+  const slow = costs || (told_hertz > kUsual ? busy_for >= 3 : busy_for > 0);
   const now = slow || hertz < 66 ? kUsual : Math.min(kFast, Math.round(hertz / 5) * 5);
   if (hertz && now !== told_hertz) send(`H ${told_hertz = now}`);
 }
@@ -534,7 +544,7 @@ socket.addEventListener('open', () => setTimeout(count_pictures, 1500));
 setInterval(count_pictures, 30000);
 addEventListener('webnt-line', say_hertz);
 
-let resizing = 0;
+let resizing = 0, again = 0;
 function size() {
   sharp = sharpest();
   const [width, height] = [innerWidth, innerHeight].map(n => Math.max(200, Math.round(n * sharp)));

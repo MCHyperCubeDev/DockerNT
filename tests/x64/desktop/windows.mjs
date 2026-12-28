@@ -192,6 +192,20 @@ try {
   await pocket.close();
   await page.reload();
   await looks_right(page, 'computer', 1);
+  // And a taller, sharper one with no computer looking: the screen is all the phone's, and fills it.
+  await page.goto('about:blank');
+  const taller = await browser.newContext({viewport: {width: 412, height: 762}, deviceScaleFactor: 3.5, hasTouch: true, isMobile: true,
+                                           ignoreHTTPSErrors: true, storageState: await context.storageState()});
+  const tall = await taller.newPage();
+  await tall.goto(url);
+  await looks_right(tall, 'tall phone', 3.5);
+  const size = await tall.evaluate(() => [document.getElementById('screen').width, document.getElementById('screen').height]);
+  console.log(`tall phone: a screen of ${size[0]} x ${size[1]}`);
+  if (Math.abs(size[0] - 1442) > 2 || Math.abs(size[1] - 2667) > 2) throw new Error('the screen is not that of the tall phone');
+  await taller.close();
+  await page.goto(url);
+  await looks_right(page, 'computer again', 1);
+  await page.mouse.click(1, 1);  // the page was loaded anew: a browser plays only after a click
   if (session) {
     const until = async (what, test) => {
       let heard;
