@@ -67,6 +67,12 @@ async function changes(data) {
       paint.globalCompositeOperation = 'copy';
       paint.drawImage(canvas, 0, places[4] - places[1]);
       paint.restore();
+      let [l, t, r, b] = [1e9, 1e9, 0, 0];
+      for (let i = 0; i < moves * 5; i += 5) {
+        const [x, y, width, height, to] = places.subarray(i, i + 5);
+        l = Math.min(l, x), t = Math.min(t, y, to), r = Math.max(r, x + width), b = Math.max(b, Math.max(y, to) + height);
+      }
+      ahead.moved(places[4] - places[1], [l, t, r, b]);
     }
     for (let i = 0; i < photos; ++i) {
       const x = places[moves * 5 + i * 2] * kTile, y = places[moves * 5 + i * 2 + 1] * kTile;
@@ -74,6 +80,8 @@ async function changes(data) {
     }
     photo?.close();
     for (const [image, x, y] of tiles) paint.putImageData(image, x, y);
+    if (!moves) ahead.redrawn([...tiles.map(([image, x, y]) => [x, y, image.width * image.height]),
+                               ...Array.from({length: photos}, (_, i) => [places[i * 2] * kTile, places[i * 2 + 1] * kTile, kTile * kTile])]);
   };
 }
 
@@ -114,6 +122,7 @@ async function draw(data) {
     next = [];
     arrange();
   }
+  ahead.drawn();
   document.documentElement.dataset.pictures = Number(document.documentElement.dataset.pictures || 0) + 1;
   send('a');
 }
@@ -158,6 +167,7 @@ function arrange() {
     style.left = left / scale + 'px';
     style.top = top / scale + 'px';
     style.clipPath = `inset(${(t - top) / scale}px ${(left + width * kx - r) / scale}px ${(top + height * ky - b) / scale}px ${(l - left) / scale}px)`;
+    Object.assign(layer, {place, clip: [l, t, r, b], left, top, kx, ky});
     there.add(name);
   }
   for (const [name, layer] of layers) if (!there.has(name)) drop(name, layer);
@@ -397,6 +407,7 @@ canvas.addEventListener('wheel', event => {
     const whole = Math.trunc(turned[line]);
     turned[line] -= whole;
     if (whole) send(`${line} ${Math.max(-9999, Math.min(9999, whole))}`);
+    if (whole && line === 'w' && !event.ctrlKey && !event.shiftKey) ahead.turn(whole, Math.round(event.offsetX * scale), Math.round(event.offsetY * scale));
   }
 }, {passive: false});
 

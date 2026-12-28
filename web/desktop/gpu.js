@@ -752,6 +752,7 @@ class Gpu {
   }
 
   page(message) {
+    if (message.turn) return this.turn(message);
     this.asked.push(message);
     this.look();
     if (this.deaf) this.go();
@@ -763,7 +764,7 @@ class Gpu {
       const m = this.asked.shift();
       if (m.kept) this.put(m), changed.add(m.surface);
       else if (m.gone) this.surfaces.get(m.gone)?.texture.destroy(), this.surfaces.delete(m.gone);
-      else if (m.hide) this.shown.delete(m.hide);
+      else if (m.hide) this.forget(this.shown.get(m.hide)), this.shown.delete(m.hide);
       else this.show(m), changed.add(m.surface);
     }
     if (changed.size) for (const s of this.shown.values()) if (changed.has(s.surface)) s.old = true;
@@ -774,9 +775,89 @@ class Gpu {
   // Once for each of the display's pictures: what came in between nobody would have seen.
   refresh() {
     this.soon = 0;
-    const e = this.device.createCommandEncoder();
-    for (const s of this.shown.values()) if (s.old) s.old = false, this.paint(e, s);
+    const e = this.device.createCommandEncoder(), now = performance.now(), looks = [];
+    let rolls = false;
+    for (const s of this.shown.values()) {
+      const pane = s.panes?.current, busy = this.surfaces.has(s.surface) && pane?.busy(now);
+      if (busy) rolls = true;
+      else if (s.still) this.forget(s), s.old = true;
+      if (busy && !s.looking && (s.old || !s.rows)) looks.push([s, this.look_at_rows(e, s)]), s.old = false;
+      else if (busy && s.still && !s.looking) this.paint(e, s, pane.step(now));
+      else if (s.old && !busy) s.old = false, this.paint(e, s);
+    }
     this.device.queue.submit([e.finish()]);
+    for (const [s, buffer] of looks) this.compare(s, buffer);
+    if (rolls && !this.soon) this.soon = frame(() => this.refresh());
+  }
+
+  // ---- the wheel (scroll.js) ----
+  // While it turns, each picture is compared with the one before, by numbers for 32 pixels in a row at a time. It is shown when
+  // that is known, so a copy is made: another one may have come by then.
+  turn({turn, show, x, y, away}) {
+    const s = this.shown.get(show);
+    if (!s || !this.surfaces.has(s.surface)) return;
+    s.panes ??= new Panes();
+    s.panes.at(x + s.x, y + s.y).turn(turn, performance.now(), away);
+    s.pointer = Math.floor((x + s.x) / 32);
+    if (!this.soon) this.soon = frame(() => this.refresh());
+  }
+  forget(s) {
+    s?.still?.destroy();
+    if (s) s.still = s.rows = null;
+  }
+  look_at_rows(encoder, s) {
+    const {texture} = this.surfaces.get(s.surface), {width, height, format} = texture, strips = Math.ceil(width / 32), bytes = strips * height * 4;
+    if (s.still?.width !== width || s.still.height !== height || s.still.format !== format) {
+      this.forget(s);
+      s.still = this.device.createTexture({size: [width, height], format, usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING});
+    }
+    s.looking = true;
+    encoder.copyTextureToTexture({texture}, {texture: s.still}, [width, height]);
+    const pipeline = this.helper('rows', () => this.device.createComputePipeline({layout: 'auto', compute: {module: this.shader(`
+@group(0) @binding(0) var t: texture_2d<f32>;
+@group(0) @binding(1) var<storage, read_write> rows: array<u32>;
+@compute @workgroup_size(4, 16) fn main(@builtin(global_invocation_id) at: vec3<u32>) {
+    let size = textureDimensions(t);
+    if (at.x * 32 >= size.x || at.y >= size.y) { return; }
+    var n = 2166136261u;
+    for (var x = at.x * 32; x < min(at.x * 32 + 32, size.x); x++) {
+        n = (n ^ pack4x8unorm(textureLoad(t, vec2(x, at.y), 0))) * 16777619u;
+        n ^= n >> 15;
+    }
+    rows[at.x * size.y + at.y] = n;
+}
+`)}}));
+    const between = this.device.createBuffer({size: bytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC});
+    const buffer = this.device.createBuffer({size: bytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST});
+    const pass = encoder.beginComputePass();
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, this.device.createBindGroup({layout: pipeline.getBindGroupLayout(0), entries: [{binding: 0, resource: s.still.createView()}, {binding: 1, resource: {buffer: between}}]}));
+    pass.dispatchWorkgroups(Math.ceil(strips / 4), Math.ceil(height / 16));
+    pass.end();
+    encoder.copyBufferToBuffer(between, 0, buffer, 0, bytes);
+    return {buffer, between, height, still: s.still};
+  }
+  async compare(s, {buffer, between, height, still}) {
+    try {
+      await buffer.mapAsync(GPUMapMode.READ);
+      const rows = new Uint32Array(buffer.getMappedRange()).slice(), pane = s.panes.current, now = performance.now();
+      if (s.still !== still) return;  // it is not shown any more, or has another size
+      if (s.rows?.length === rows.length) {
+        const {by, left, right, top, bottom, changed} = found_moved(s.rows, rows, height, Math.min(s.pointer, rows.length / height - 1));
+        if (by) pane.went_by(by, [left * 32, top, Math.min(right * 32, still.width), bottom], now);
+        else if (changed > 0.3) pane.redrawn(now);
+      }
+      s.rows = rows;
+      const e = this.device.createCommandEncoder();
+      this.paint(e, s, pane.step(now));
+      this.device.queue.submit([e.finish()]);
+    } catch (e) {
+      this.tell(`rows: ${e.message}`);
+    } finally {
+      s.looking = false;
+      buffer.destroy();
+      between.destroy();
+    }
   }
   put({surface, picture, serial, width, height, parts}) {
     const all = this.kept.get(picture) ?? [];
@@ -791,7 +872,7 @@ class Gpu {
     let s = this.surfaces.get(surface);
     if (!s || s.texture.width !== width || s.texture.height !== height || s.texture.format !== p.format) {
       s?.texture.destroy();
-      s = {texture: this.device.createTexture({size: [width, height], format: p.format, usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING})};
+      s = {texture: this.device.createTexture({size: [width, height], format: p.format, usage: GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING})};
       this.surfaces.set(surface, s);
       parts = [];
     }
@@ -805,23 +886,32 @@ class Gpu {
     if (canvas) this.shown.set(show, s = {canvas, context: canvas.getContext('webgpu')});
     if (s) Object.assign(s, {surface, x, y, width, height, opaque});
   }
-  paint(encoder, seen) {
-    const {canvas, context, surface, x, y, width, height, opaque} = seen, s = this.surfaces.get(surface), d = this.device;
+  // moved: by how many pixels the part of it that scrolls is moved down.
+  paint(encoder, seen, moved = 0) {
+    const {canvas, context, surface, x, y, width, height, opaque} = seen, s = seen.still ? {texture: seen.still} : this.surfaces.get(surface), d = this.device;
     if (!s) return;
+    const area = moved && seen.panes.current.area || [0, 0, 0, 0];
     const format = navigator.gpu.getPreferredCanvasFormat();
     if (seen.configured !== opaque) context.configure({device: d, format, alphaMode: opaque ? 'opaque' : 'premultiplied'}), seen.configured = opaque;
     if (canvas.width !== width || canvas.height !== height) canvas.width = width, canvas.height = height;
     const pipeline = this.helper('show', () => {
       const module = this.shader(Gpu.whole + `@group(0) @binding(0) var t: texture_2d<f32>;
-@group(0) @binding(1) var<uniform> at: vec4<i32>;
+struct Place { at: vec4<i32>, area: vec4<i32> }
+@group(0) @binding(1) var<uniform> place: Place;
 @fragment fn fragment(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
-    return textureLoad(t, vec2<i32>(p.xy) + at.xy, 0);
+    var spot = vec2<i32>(p.xy) + place.at.xy;
+    let area = place.area;
+    if (all(spot >= area.xy) && all(spot < area.zw)) {
+        spot.y -= place.at.z;
+        if (spot.y < area.y || spot.y >= area.w) { spot = vec2(area.x + 1, clamp(spot.y, area.y, area.w - 1)); }
+    }
+    return textureLoad(t, spot, 0);
 }
 `);
       return d.createRenderPipeline({layout: 'auto', vertex: {module}, fragment: {module, targets: [{format}]}});
     });
-    const at = this.temporary(16, GPUBufferUsage.UNIFORM, true);
-    new Int32Array(at.getMappedRange()).set([x, y, 0, 0]);
+    const at = this.temporary(32, GPUBufferUsage.UNIFORM, true);
+    new Int32Array(at.getMappedRange()).set([x, y, moved, 0, ...area]);
     at.unmap();
     const pass = encoder.beginRenderPass({colorAttachments: [{view: context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store'}]});
     pass.setPipeline(pipeline);
@@ -832,6 +922,8 @@ class Gpu {
 
   short = [];  // numbers for this submission only
 }
+
+importScripts(`scroll.js${self.location.search}`);  // what the wheel moves
 
 // The page starts one of these for each program that draws, with the address to get the lists from. What it says after that is
 // what is to be seen of the program's pictures.

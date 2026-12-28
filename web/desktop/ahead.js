@@ -99,6 +99,7 @@ const ahead = (() => {
   }
 
   function begin(window) {
+    stop();
     remember();
     const kept = pictures.get(window.id);
     if (!kept) return;
@@ -168,6 +169,74 @@ const ahead = (() => {
     }
   }
 
+  // ---- the wheel ----
+  const over_all = document.getElementById('scrolled');
+  const panes = new Map();  // by the window's number, for the windows that are in the desktop's own picture
+  let pane = null;          // the one that moves, its window and what shows it
+  const away = () => globalThis.webntLine?.away ?? 500;
+
+  function turn(by, x, y) {
+    if (guess || shown) return;
+    const window = windows.find(w => has(w.rect, x, y));
+    if (!window || window.mixed || window.dead) return;
+    if (window.layers) {  // the program's GPU pictures are the worker's to move
+      const [name, layer] = [...layers].filter(([, l]) => l.place === behind && has(l.clip, x, y)).at(-1) ?? [];
+      if (layer) gpus.get(layer.gpu)?.postMessage({turn: by, show: name, x: (x - layer.left) / layer.kx, y: (y - layer.top) / layer.ky, away: away()});
+      return;
+    }
+    const [l, t, r, b] = window.rect, size = `${r - l} ${b - t}`;
+    let mine = panes.get(window.id);
+    if (mine?.size !== size) panes.set(window.id, mine = Object.assign(new Panes(), {size}));
+    const now = performance.now(), last = pane, next = mine.at(x - l, y - t);
+    if (last?.pane !== next) stop(), pane = {pane: next, window: window.id, picture: sheet(1, 1)};
+    next.turn(by, now, away());
+    pane.timer ??= requestAnimationFrame(roll);
+  }
+  function stop() {
+    if (pane?.timer) cancelAnimationFrame(pane.timer);
+    if (pane) pane.pane.turns = [], pane.pane.shown = 0;
+    pane = null;
+    over_all.replaceChildren();
+  }
+  function roll() {
+    pane.timer = null;
+    show_moved();
+    if (pane.pane.busy(performance.now())) pane.timer = requestAnimationFrame(roll);
+  }
+  // The pane, moved by what the server has not done yet, over what it has.
+  function show_moved() {
+    const by = pane.pane.step(performance.now()), window = windows.find(w => w.id === pane.window);
+    if (!by || !window || !pane.pane.area) return over_all.replaceChildren();
+    const {picture} = pane, [x, y] = window.rect, [l, t, r, b] = pane.pane.area, width = r - l, height = b - t;
+    if (picture.width !== width || picture.height !== height) picture.width = width, picture.height = height;
+    const paint = picture.getContext('2d');
+    paint.clearRect(0, 0, width, height);
+    const edge = by > 0 ? 0 : height - 1;
+    paint.drawImage(canvas, x + l + 1, y + t + edge, 1, 1, 0, 0, width, height);
+    paint.clearRect(0, by, width, height);
+    paint.drawImage(canvas, x + l, y + t, width, height, 0, by, width, height);
+    // Not over the windows in front of it.
+    let seen = [[0, 0, width, height]];
+    for (const w of windows.slice(0, windows.indexOf(window))) seen = without(seen, w.rect.map((n, i) => n - (i % 2 ? y + t : x + l)));
+    picture.style.clipPath = `path("${seen.map(all => all.map(n => n / scale)).map(([l, t, r, b]) => `M${l} ${t}H${r}V${b}H${l}Z`).join('') || 'M0 0'}")`;
+    put(picture, x + l, y + t);
+    if (picture.parentNode !== over_all) over_all.replaceChildren(picture);
+  }
+  function moved(by, [l, t, r, b]) {
+    const window = pane && windows.find(w => w.id === pane.window), now = performance.now();
+    if (!window || !pane.pane.busy(now) || !by) return;
+    const [x, y, right, bottom] = window.rect, area = [Math.max(l, x) - x, Math.max(t, y) - y, Math.min(r, right) - x, Math.min(b, bottom) - y];
+    if (area[0] < area[2] && area[1] < area[3]) pane.pane.went_by(by, area, now);
+  }
+  function redrawn(parts) {
+    const window = pane && windows.find(w => w.id === pane.window), area = pane?.pane.area;
+    if (!window || !area) return;
+    const [x, y] = window.rect;
+    let much = 0;
+    for (const [l, t, size] of parts) if (pane.pane.has(l - x + 1, t - y + 1)) much += size;
+    if (much > (area[2] - area[0]) * (area[3] - area[1]) / 2) pane.pane.redrawn(performance.now());
+  }
+
   // Where the picture with this number in "b" goes, if it is in the window that is shown: the windows' are there from the back to the front.
   function holder(number) {
     if (!guess) return null;
@@ -179,7 +248,8 @@ const ahead = (() => {
     return null;
   }
 
-  return {plan, remember, pointer, holder, end,
+  return {get windows() { return windows; }, plan, remember, pointer, holder, end, turn, moved, redrawn,
+          drawn: () => { if (pane) show_moved(); },
           confirmed: () => { if (guess) guess.sure = true; },
-          arrived: end};
+          arrived: () => { stop(), end(); }};
 })();

@@ -494,7 +494,7 @@ class Gpus:
 
 class Gateway:
     PAGES = {'/': ('index.html', 'text/html; charset=utf-8'), '/desktop.js': ('desktop.js', SCRIPT), '/gpu.js': ('gpu.js', SCRIPT),
-             '/sound.js': ('sound.js', SCRIPT), '/ahead.js': ('ahead.js', SCRIPT)}
+             '/sound.js': ('sound.js', SCRIPT), '/ahead.js': ('ahead.js', SCRIPT), '/scroll.js': ('scroll.js', SCRIPT)}
 
     def __init__(self, name, password, secure, cookie=None):
         self.name, self.password, self.secure = name, password, secure

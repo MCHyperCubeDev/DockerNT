@@ -171,7 +171,7 @@ class Windows:
         return l <= x < r and t <= y < b
 
 
-windows = None
+windows = wheel = None
 fill(0, 0, W, H, 0x204060)
 while True:
     c, _ = listener.accept()
@@ -183,6 +183,13 @@ while True:
             if windows and line.startswith(b'm '):
                 windows.lines.put((time.monotonic(), *map(int, line.split()[1:])))
                 continue
+            if wheel is not None and line.startswith(b'w '):  # half a second late
+                wheel -= int(line[2:]) * 5 // 6
+                threading.Timer(0.5, page, (wheel,)).start()
+            if line == b't wheel':  # a window over all of it, whose page can be scrolled
+                wheel = 2000
+                c.sendall(b'W 0 456 5 0 0 640 480 0 0 0 0\n')
+                page(wheel)
             if line == b't windows':
                 windows = Windows(c)
             if line == b't no windows':

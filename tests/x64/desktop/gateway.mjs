@@ -206,6 +206,38 @@ try {
   await page.keyboard.insertText('no windows');
   console.log('ok      windows move and come to the front before the session does it');
 
+  // The wheel, too: how far a turn of it goes is known after the first one. What is not there yet is one row's colour.
+  if (packed) {
+    const shot = async () => (await page.screenshot({type: 'png'})).toString('base64');
+    const alike = (a, b, top, bottom) => page.evaluate(async ([a, b, top, bottom]) => {
+      const [one, other] = await Promise.all([a, b].map(async data => {
+        const image = await createImageBitmap(new Blob([Uint8Array.from(atob(data), c => c.charCodeAt(0))]));
+        const paint = new OffscreenCanvas(image.width, image.height).getContext('2d');
+        paint.drawImage(image, 0, 0);
+        return paint.getImageData(0, top, 440, bottom - top).data;  // without what is seen through: there gpu.js does this
+      }));
+      return one.every((n, i) => n === other[i]);
+    }, [a, b, top, bottom]);
+    await page.mouse.move(300, 250);
+    await page.keyboard.insertText('wheel');
+    await until('a page to scroll', async () => await wrong(2000) === 0);
+    await page.mouse.wheel(0, 100);
+    await until('the first turn of the wheel', async () => await wrong(2100) === 0);
+    await page.waitForTimeout(1500);
+    const before = await shot();
+    await page.mouse.wheel(0, 100);
+    await page.waitForTimeout(250);
+    assert.equal(await wrong(2100), 0, 'the session has done nothing yet');
+    const early = await shot();
+    await until('the second one', async () => await wrong(2200) === 0);
+    await page.waitForTimeout(300);
+    const after = await shot();
+    assert.ok(!await alike(early, before, 40, 340) && await alike(early, after, 40, 340), 'the page has moved before the session says so');
+    assert.ok(await alike(early, before, 0, 40) && await alike(early, before, 440, 480), 'and nothing else has');
+    assert.equal(await page.evaluate(() => document.querySelectorAll('#scrolled canvas').length), 0);
+    console.log('ok      the wheel moves the page before the session does it');
+  }
+
   const cookie = (await context.cookies())[0];
   assert.ok(cookie.httpOnly && cookie.sameSite === 'Strict');
   const headers = {cookie: `webnt=${cookie.value}`, 'sec-websocket-key': 'x', upgrade: 'websocket', connection: 'Upgrade', origin: 'http://elsewhere.example'};
