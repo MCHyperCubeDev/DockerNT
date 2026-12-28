@@ -37,6 +37,7 @@ import base64
 import collections
 import contextlib
 import fcntl
+import gzip
 import hashlib
 import hmac
 import http
@@ -620,11 +621,12 @@ class Gateway:
         self.viewer = None     # the task that serves who looks at the moment
         self.gpus = None       # and what can be drawn with there
         self.sounds = None     # what is played, for the connections that are for that
+        self.zipped = {}       # our files, by name
         self.wrong = 0.0       # until when no password is tried
 
-    async def answer(self, writer, status, body=b'', kind='text/plain; charset=utf-8', more=()):
+    async def answer(self, writer, status, body=b'', kind='text/plain; charset=utf-8', more=(), cache='no-store'):
         head = [f'HTTP/1.1 {status} {http.HTTPStatus(status).phrase}', f'Content-Type: {kind}', f'Content-Length: {len(body)}',
-                'Connection: close', 'Cache-Control: no-store', 'X-Content-Type-Options: nosniff', 'X-Frame-Options: DENY',
+                'Connection: close', f'Cache-Control: {cache}', 'X-Content-Type-Options: nosniff', 'X-Frame-Options: DENY',
                 'Referrer-Policy: no-referrer',
                 "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src data:; img-src data:; connect-src 'self'; "
                 "form-action 'self'; base-uri 'none'; frame-ancestors 'none'", *more]
@@ -644,12 +646,23 @@ class Gateway:
                 return True
         return False
 
+    async def script(self, writer, name, kind, query, headers):
+        """A file of ours. Under the address with its version the browser may keep it: from far away the page is there much sooner."""
+        body, more = (HERE / name).read_bytes(), ['Vary: Accept-Encoding']
+        if len(body) > 1024 and re.search(r'\bgzip\b', headers.get('accept-encoding', '')):
+            if name not in self.zipped:
+                self.zipped[name] = await asyncio.get_running_loop().run_in_executor(None, gzip.compress, body, 6)
+            body = self.zipped[name]
+            more.append('Content-Encoding: gzip')
+        await self.answer(writer, 200, body, kind, more, 'private, max-age=31536000, immutable' if query == 'v=' + VERSION else 'no-store')
+
     async def connected(self, reader, writer):
         try:
             head = (await asyncio.wait_for(reader.readuntil(b'\r\n\r\n'), 10)).decode('latin-1').split('\r\n')
             method, path, _ = head[0].split(' ', 2)
             headers = {k.strip().lower(): v.strip() for k, _, v in (line.partition(':') for line in head[1:] if line)}
-            await self.request(reader, writer, method, path.partition('?')[0], headers)
+            path, _, headers['?'] = path.partition('?')
+            await self.request(reader, writer, method, path, headers)
         except (ValueError, OSError, asyncio.IncompleteReadError, asyncio.LimitOverrunError, asyncio.TimeoutError):
             pass
         finally:
@@ -668,7 +681,7 @@ class Gateway:
             return await self.answer(writer, 405)
         if path in PUBLIC:
             name, kind = PUBLIC[path]
-            return await self.answer(writer, 200, (HERE / name).read_bytes(), kind)
+            return await self.script(writer, name, kind, headers['?'], headers)
         if not self.known(headers):
             if path != '/':
                 return await self.answer(writer, 401)
@@ -687,7 +700,9 @@ class Gateway:
         if path not in self.PAGES:
             return await self.answer(writer, 404)
         name, kind = self.PAGES[path]
-        await self.answer(writer, 200, page(name) if name.endswith('.html') else (HERE / name).read_bytes(), kind)
+        if name.endswith('.html'):
+            return await self.answer(writer, 200, page(name), kind)
+        await self.script(writer, name, kind, headers['?'], headers)
 
     async def login(self, reader, writer, headers):
         length = int(headers.get('content-length', '0'))
