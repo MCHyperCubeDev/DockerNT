@@ -25,7 +25,7 @@ echo "-- the system"
 echo "user $(id -u), linux $(uname -r), $(grep -c ^processor /proc/cpuinfo) processors"
 grep -E '^(Name|Uid|Gid|TracerPid|NoNewPrivs|Seccomp|Seccomp_filters|CapEff|CapBnd):' /proc/self/status | tr '\t\n' ' ;'; echo
 echo "variables: $(env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' | tr '\n' ' ')"  # their names only: one is the password
-echo "WEBNT_PASSWORD: $(printf %s "${WEBNT_PASSWORD:-}" | awk '{ n = split($0, c, ""); for (i in c) if (!s[c[i]]++) k++ } END { print !n ? "not set" : n < 12 || k < 6 || $0 ~ /^[0-9]+$/ ? "webnt does not take it" : "good" }')"
+echo "WEBNT_PASSWORD: $(echo "${WEBNT_PASSWORD:-}" | awk '{ n = length($0); for (i = 1; i <= n; i++) if (!seen[substr($0, i, 1)]++) k++; print !n ? "not set" : n < 12 || k < 6 || $0 ~ /^[0-9]+$/ ? "webnt does not take it" : "good" }')"
 echo "preloaded: ${LD_PRELOAD:-nothing}, libraries: ${LD_LIBRARY_PATH:-as usual}"
 echo "first process: $(tr '\0' ' ' < /proc/1/cmdline 2>/dev/null | cut -c1-100)"
 grep -E ' (/|/data|/tmp|/proc|/dev/shm|/home/container) ' /proc/mounts | cut -c1-160
