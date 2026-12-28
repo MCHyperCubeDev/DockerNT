@@ -72,4 +72,14 @@ if(NOT ANDROID AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
     target_compile_definitions(pntgpu PRIVATE WEBNT_ZLIB)
     target_link_libraries(pntgpu PRIVATE ${ZLIB_STATIC})
   endif()
+
+  # Packs the desktop's pictures for the browser: only what is new. Without these two the gateway sends them as they are.
+  find_library(JPEG_STATIC libjpeg.a)        # libjpeg-turbo8-dev
+  find_library(DEFLATE_STATIC libdeflate.a)  # libdeflate-dev
+  if(JPEG_STATIC AND DEFLATE_STATIC)
+    add_executable(pntpicture ../web/native/pictures.cpp)
+    target_compile_options(pntpicture PRIVATE -O2 -Wall -Wextra)
+    target_link_options(pntpicture PRIVATE -static)
+    target_link_libraries(pntpicture PRIVATE ${JPEG_STATIC} ${DEFLATE_STATIC})
+  endif()
 endif()

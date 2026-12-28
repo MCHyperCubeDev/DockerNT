@@ -77,6 +77,23 @@ def film(c):
         c.sendall(b'd 0 100 160 120\n')
 
 
+def page(by):
+    """Something to scroll, all in one place, as the test knows it too: rows that differ, a photograph, and a part to see through."""
+    fcntl.lockf(memory, fcntl.LOCK_EX, 1)
+    for y in range(40, 440):
+        n = y + by
+        row = array.array('I', [(n * 2654435761 >> 8 & 0xFFFFFF) if (x // 8 + n) % 5 == 0 else 0xF0F0F0 for x in range(640)])
+        if 100 <= n % 300 < 200:
+            for x in range(200, 400):
+                row[x] = (x + n) % 256 << 16 | (x * 3 + n) % 256 << 8 | (x + n * 5) % 256
+        if 220 <= n % 300 < 240:
+            for x in range(450, 500):
+                row[x] = 0x80000000 | (x - 450) << 8 | n % 128 if x % 2 else 0xFF000000
+        frame[HEADER + y * W * 4:HEADER + (y + 1) * W * 4] = row.tobytes()
+    fcntl.lockf(memory, fcntl.LOCK_UN, 1)
+    c.sendall(b'd 0 40 640 400\n')
+
+
 def drag(c):
     """A window of 100 x 80 is taken at (200, 200), where it is from (150, 180) on. The picture is without it as soon as it is
     said to be apart; that is said late, so that whoever does not look at the frame's number shows neither for a moment."""
@@ -129,6 +146,8 @@ while True:
             if line == b'm 400 300 0':  # let go
                 time.sleep(0.3)
                 drop(c, 350, 280)
+            if line.startswith(b't page '):
+                page(int(line[7:]))
             if line == b'k 120 0':  # F9
                 flicker(c)
             if line == b'k 121 0':  # F10
