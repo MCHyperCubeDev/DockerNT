@@ -19,6 +19,7 @@ import {act} from './Taskbar.vue';
 
 const keys = document.getElementById('keys');  // Windows has the keyboard again when Start goes
 const props = defineProps({programs: {type: Array, default: null}, pins: {type: Array, default: () => []}, at: {type: Function, required: true}});
+const emit = defineEmits(['open']);
 const flyout = ref(), wanted = ref(''), more = ref(false), chosen = ref(0), body = ref();
 
 const words = computed(() => wanted.value.trim().toLowerCase());
@@ -91,7 +92,7 @@ function end(how) {
 </script>
 
 <template>
-  <Flyout ref="flyout" Placement="Top" @Closing="keys.focus({preventScroll: true})" :AllowFocusOnInteraction="!touched"
+  <Flyout ref="flyout" Placement="Top" @Opening="emit('open', true)" @Closing="emit('open', false), keys.focus({preventScroll: true})" :AllowFocusOnInteraction="!touched"
           :FlyoutPresenterStyle="{Padding: 0, Width: wide ? 834 : 642, MaxWidth: 834, MaxHeight: 900, Background: '{ThemeResource AcrylicBackgroundFillColorBaseBrush}', BorderBrush: 'var(--SurfaceStrokeColorDefaultBrush)', CornerRadius: 8, 'ScrollViewer.VerticalScrollMode': 'Disabled', 'ScrollViewer.VerticalScrollBarVisibility': 'Disabled'}">
     <div id="start-menu" @keydown="key" @contextmenu.prevent>
       <div class="search">

@@ -161,6 +161,7 @@ try {
     '.program.front i': [row + 550, 760, 16, 3], '#notes': [984, 724, 24, 40], '#show-desktop': [1012, 720, 12, 48], '#start-menu': [192, 49, 640, 659],
     '#start-menu .search': [192, 49, 640, 64], '#start-menu .win-textbox-border': [224, 65, 576, 32], '#pinned button img': [256, 189, 32, 32],
     '.foot': [192, 643, 640, 65], '#power': [740, 655, 40, 40]};
+  await shot('real-size');
   const off = [];
   for (const [what, place] of Object.entries(real)) {
     const by = (await at(what)).map((n, i) => Math.round((n - place[i]) * 10) / 10);

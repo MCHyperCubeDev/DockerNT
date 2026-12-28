@@ -15,7 +15,7 @@ import Start from './Start.vue';
 
 const now = shallowReactive({windows: shell.windows, programs: shell.programs, pins: shell.pins, tray: shell.tray, unread: shell.unread, front: shell.front, icons: new Map(shell.icons)});
 const keys = document.getElementById('keys');
-const covered = ref(shell.covered()), start = ref(), above = ref();
+const covered = ref(shell.covered()), start = ref(), above = ref(), started = ref(false);
 addEventListener('webnt-shell', ({detail}) => {
   for (const name of ['windows', 'programs', 'pins', 'tray', 'unread', 'front']) if (name in detail) now[name] = shell[name];
   if (detail.icon || detail.windows) now.icons = new Map(shell.icons);
@@ -131,7 +131,7 @@ tick();
     <Border Background="{ThemeResource AcrylicBackgroundFillColorBaseBrush}" Height="48">
       <div class="row">
         <div class="programs">
-          <div class="item" @contextmenu.prevent="of_start">
+          <div class="item" :class="{started}" @contextmenu.prevent="of_start">
             <s class="over" />
             <Button id="start" Style="SubtleButtonStyle" Width="40" Height="40" Padding="0" :ToolTipService.ToolTip="text('Start', '开始')" :aria-label="text('Start', '开始')" @Click="hide(), start.toggle()">
               <svg class="logo" viewBox="0 0 24 24" aria-hidden="true">
@@ -176,7 +176,7 @@ tick();
         <MenuFlyoutSeparator v-else />
       </template>
     </MenuFlyout>
-    <Start ref="start" :programs="now.programs" :pins="now.pins" :at="() => above" />
+    <Start ref="start" :programs="now.programs" :pins="now.pins" :at="() => above" @open="started = $event" />
     <ToolTipService />
   </div>
 </template>
@@ -195,6 +195,7 @@ tick();
 .program u { position: absolute; inset: 0; border-radius: 4px; box-sizing: border-box; border: 1px solid transparent; pointer-events: none }
 .program.many u { width: 35px }
 .program.many u + u { left: 37px; width: 3px; border-radius: 0 4px 4px 0; border-left: 0 }
+.started :deep(.win-btn) { background: var(--SubtleFillColorSecondaryBrush) }
 .program.front u, .program:hover u { background: var(--SubtleFillColorSecondaryBrush); border-color: #ffffff12 #ffffff08 #ffffff08 }
 .program.front:hover u { background: var(--ControlFillColorSecondaryBrush, #ffffff15) }
 .program:active u { background: var(--SubtleFillColorTertiaryBrush) }
