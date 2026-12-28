@@ -36,6 +36,7 @@ if [[ $out ]]; then
     python3 "$here/../choose.py" http://127.0.0.1:9100 download
     echo "installed after $SECONDS s"
     node "$here/../desktop/windows.mjs" http://127.0.0.1:9100/ "$out" build/browser-tool || {
+        docker exec unpacked grep -aE '\[session\]|pntshell' /home/container/data/out/desktop.log | tail -20 | cut -c1-250
         docker exec unpacked tail -40 /home/container/data/out/desktop.log | cut -c1-250
         exit 1
     }
