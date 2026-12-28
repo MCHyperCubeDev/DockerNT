@@ -73,7 +73,14 @@ try {
   assert.equal(await explorer.title(), '文档');
   assert.equal(await pixel(notepad, 400, 300), '32,64,192,255');
   await until('both are in the list', async () => await list.locator('#windows li:has-text("在标签页中")').count() === 2);
+  const cards = await list.locator('#windows li').evaluateAll(all => all.map(e => e.getBoundingClientRect()).map(({x, y}) => ({x, y})));
+  assert.ok(cards.every((c, i) => c.y === cards[0].y && (!i || c.x > cards[i - 1].x)), 'they are side by side');
   if (pictures) await list.screenshot({path: path.join(pictures, 'apps-list.png')});
+  if (pictures) {
+    await list.setViewportSize({width: 390, height: 800});
+    await list.screenshot({path: path.join(pictures, 'apps-phone.png')});
+    await list.setViewportSize({width: 800, height: 600});
+  }
 
   await notepad.bringToFront();
   await notepad.mouse.click(100, 50);

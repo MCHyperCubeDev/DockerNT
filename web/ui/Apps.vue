@@ -56,7 +56,7 @@ const shut = id => socket.send(`close ${id}`);
             <a :href="`/app/${w.id}`" target="_blank" rel="opener" :title="w.title">
               <img v-if="w.icon" :src="w.icon" alt=""><i v-else />
               <span>{{ w.title }}</span>
-              <span v-if="w.open" class="soft small">{{ text('in a tab', '在标签页中') }}</span>
+              <span v-if="w.open" class="soft">{{ text('in a tab', '在标签页中') }}</span>
             </a>
             <button type="button" :aria-label="text(`Close ${w.title}`, `关闭 ${w.title}`)" @click="shut(w.id)"><FontIcon Glyph="&#xE711;" FontSize="12" /></button>
           </li>
@@ -90,13 +90,12 @@ form { display: flex; gap: 8px }
 h2 { margin: 0; font-size: 14px; line-height: 20px; font-weight: 600 }
 section { margin-top: 28px }
 #ended { display: grid; gap: 8px; justify-items: start; margin-top: 20px }
-ul { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 4px }
-/* As the cards of WinUI's settings pages. */
-li { display: flex; border-radius: 4px; background: var(--CardBackgroundFillColorDefaultBrush) }
-li a { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 10px 16px }
-li a span:first-of-type { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
-li button { width: 44px; border: 0; border-radius: 4px; background: none; color: inherit; font: inherit; cursor: pointer }
-li img, li i { width: 24px; height: 24px }
+ul { list-style: none; margin: 12px 0 0; padding: 0 0 8px; display: flex; gap: 8px; overflow-x: auto; scrollbar-width: thin }
+li { position: relative; flex: none; width: 136px; border-radius: 4px; box-sizing: border-box; border: 1px solid var(--CardStrokeColorDefaultBrush); background: var(--CardBackgroundFillColorDefaultBrush) }
+li a { display: grid; justify-items: center; align-content: start; gap: 8px; height: 100%; box-sizing: border-box; padding: 24px 8px 12px; text-align: center }
+li a span { max-width: 100%; font-size: 12px; line-height: 16px; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden }
+li button { position: absolute; top: 0; right: 0; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 4px; background: none; color: inherit; cursor: pointer }
+li img, li i { width: 48px; height: 48px }
 a { color: inherit; text-decoration: none; border-radius: 4px }
 a:hover, li button:hover { background: var(--SubtleFillColorSecondaryBrush) }
 a:focus-visible, li button:focus-visible { outline: 2px solid #fff; outline-offset: -2px }
