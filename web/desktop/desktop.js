@@ -138,6 +138,7 @@ async function draw(data) {
     canvas.style.height = screen[1] / scale + 'px';
     say.textContent = '';
     screen = null;
+    adopt();
   }
   show();
   if (next.length) {
@@ -146,6 +147,7 @@ async function draw(data) {
     arrange();
   }
   ahead.drawn();
+  counted('desktop');
   document.documentElement.dataset.pictures = Number(document.documentElement.dataset.pictures || 0) + 1;
   send('a');
 }
@@ -259,12 +261,15 @@ function follow() {
   shown.box.style.transform = `translate(${left / scale}px, ${high / scale}px)`;
 }
 
+let ways;  // to get pictures of videos (gpu.js): the first worker has found out for all
 function program(number) {
   const address = `${socket.url.replace(/session$/, 'gpu/')}${number}`, worker = new Worker(`gpu.js${version}`, {name: `gpu ${number}`});
-  worker.postMessage({address});
+  worker.postMessage({address, ways});
   gpus.set(Number(number), worker);
   drawing.add(worker);
   worker.addEventListener('message', ({data}) => {
+    if (data === 'shown') counted(number);
+    if (data.ways) ways = data.ways;
     if (data !== 'ended') return;
     drawing.delete(worker);
     say_who_draws();
@@ -272,7 +277,7 @@ function program(number) {
   say_who_draws();
 }
 
-// For the bar over the desktop (web/ui/Bar.vue): why the graphics card does not draw, or for how many programs it does.
+// For the ball over the desktop (web/ui/Ball.vue): why the graphics card does not draw, or for how many programs it does.
 let card = 'asking';
 const drawing = new Set();
 function say_who_draws(now = card) {
@@ -281,31 +286,71 @@ function say_who_draws(now = card) {
   dispatchEvent(new Event('webnt-card'));
 }
 
+// How many pictures there were in the last second, of the desktop or of the program that had the most.
+const pictures = new Map();
+const counted = who => pictures.set(who, (pictures.get(who) ?? 0) + 1);
+setInterval(() => {
+  dispatchEvent(new CustomEvent('webnt-fps', {detail: Math.max(0, ...pictures.values())}));
+  pictures.clear();
+}, 1000);
+
 // The numbers of the system's pointers (IDC_*); 0 is none.
 const kPointers = {0: 'none', 32513: 'text', 32514: 'wait', 32515: 'crosshair', 32642: 'nwse-resize', 32643: 'nesw-resize', 32644: 'ew-resize',
                    32645: 'ns-resize', 32646: 'move', 32648: 'not-allowed', 32649: 'pointer', 32650: 'progress', 32651: 'help'};
-// How far away the server is, and how busy: for the bar, too. The quickest answer lately, as others wait behind pictures.
+// How far away the server is, and how busy: for the ball, too. The quickest answer lately, as others wait behind pictures.
 const answers = [];
 setInterval(() => { if (!document.hidden) send(`e ${Math.round(performance.now())}`); }, 2000);
-function answered(then, busy) {
+let arrived = null, rate = 0;  // how many bytes there had been at the last answer, and when it came; bytes a second since
+function answered(then, busy, bytes) {
+  const now = performance.now();
+  if (arrived && now > arrived.at) rate = Math.max(0, bytes - arrived.bytes) * 1000 / (now - arrived.at);
+  arrived = {bytes, at: now};
   answers.push(Math.round(performance.now()) - then);
   if (answers.length > 5) answers.shift();
-  window.webntLine = {away: Math.min(...answers), busy};
+  window.webntLine = {away: Math.min(...answers), busy, rate};
   dispatchEvent(new Event('webnt-line'));
 }
 
 let ended = '';
-let scale = 1;  // pixels of Windows in one of the page's: sharp where that is the screen's scale too
+
+// Windows draws each pixel of this screen, whatever that is: a phone's, a monitor's, one that the window was moved to. What it is
+// asked for is `sharp`; `scale` is that of the picture that is seen, how many of its pixels are in one of the page's.
+const kMost = 3840, kMostPixels = 3840 * 2160;  // more is enlarged by the browser; as in host.hpp
+const asked_scale = Number(new URLSearchParams(location.search).get('scale')) / 100;  // for a slow server: 100 is a pixel for each of the page's
+let scale = 1, sharp = 1;
+// Where data costs money: fewer pixels on screens that have many, and fewer pictures a second (gateway.py). Kept in this browser.
+let saving = false;
+try { saving = localStorage.getItem('dockernt-saving') === '1'; } catch { /* there is no storage */ }
+const kSavingScale = 1.5;
+window.webntSaving = {
+  get on() { return saving; },
+  turn(on) {
+    saving = on;
+    try { localStorage.setItem('dockernt-saving', on ? '1' : '0'); } catch { /* there is no storage */ }
+    send(`l ${on ? 1 : 0}`);
+    size();
+  },
+};
+function sharpest() {
+  const wanted = asked_scale >= 0.5 && asked_scale <= 5 ? asked_scale : devicePixelRatio || 1;
+  return Math.min(wanted, saving ? kSavingScale : Infinity, kMost / innerWidth, kMost / innerHeight, Math.sqrt(kMostPixels / (innerWidth * innerHeight)));
+}
+function adopt() {
+  window.webntScreen = `${canvas.width} × ${canvas.height}, ${Math.round(sharp * 100)}%`;
+  dispatchEvent(new Event('webnt-screen'));
+  if (scale === sharp) return;
+  scale = sharp;
+  canvas.style.width = canvas.width / scale + 'px';
+  canvas.style.height = canvas.height / scale + 'px';
+  arrange();
+  ahead.forget();
+}
 
 function told(line) {
   const rest = line.slice(2);
   switch (line[0]) {
   case 'e':
     answered(...rest.split(' ').map(Number));
-    break;
-  case 's':
-    scale = Number(rest) / 100;
-    size();
     break;
   case 'f':
     screen = rest.split(' ').map(Number);
@@ -402,11 +447,26 @@ socket.addEventListener('open', async () => {
 });
 
 let resizing = 0;
-const size = () => send(`z ${Math.max(200, Math.round(innerWidth * scale))} ${Math.max(200, Math.round(innerHeight * scale))}`);
-addEventListener('resize', () => {
+function size() {
+  sharp = sharpest();
+  const [width, height] = [innerWidth, innerHeight].map(n => Math.max(200, Math.round(n * sharp)));
+  // Its DPI goes in steps of a quarter, as in Windows' settings.
+  send(`z ${width} ${height} ${Math.max(96, Math.min(480, Math.round(sharp * 4) * 24))}`);
+  if (!canvas.width || width === canvas.width && height === canvas.height) adopt();  // no picture of another size will come
+}
+const later = () => {
   clearTimeout(resizing);
   resizing = setTimeout(size, 150);
+};
+addEventListener('resize', later);
+socket.addEventListener('open', () => {
+  if (saving) send('l 1');
+  size();
 });
+// The page may get to a screen with another scale without having another size.
+(function watch() {
+  matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener('change', () => { later(); watch(); }, {once: true});
+})();
 
 // ---- the mouse ----
 
@@ -466,6 +526,28 @@ for (const type of Object.keys(kStates)) canvas.addEventListener(type, event => 
   }
   if (event.pointerType === 'touch') touch(event);
   else if (type !== 'pointercancel') pointer(event);
+});
+// A finger does not bring up the keyboard of a phone: that is turned on in the ball (web/ui/Ball.vue), and stays until it is put away.
+let typing = false, seen_high = 0;
+const quietly = touch => { keys.inputMode = touch && !typing ? 'none' : ''; };
+quietly(matchMedia('(pointer: coarse)').matches);
+canvas.addEventListener('pointerdown', event => quietly(event.pointerType !== 'mouse'), true);
+window.webntTyping = {
+  get on() { return typing; },
+  turn(on) {
+    typing = on;
+    seen_high = 0;
+    keys.blur();  // browsers look at inputMode when it gets the focus
+    quietly(true);
+    keys.focus({preventScroll: true});
+    dispatchEvent(new Event('webnt-typing'));
+  },
+};
+window.visualViewport?.addEventListener('resize', () => {  // put away with the phone's own button
+  if (!typing) return;
+  const high = visualViewport.height * visualViewport.scale, there = innerHeight - high > 100;
+  if (there) seen_high = high;
+  else if (seen_high) window.webntTyping.turn(false);
 });
 canvas.addEventListener('mousedown', event => {
   event.preventDefault();  // it would take the focus away again

@@ -14,12 +14,12 @@
 
 namespace pn::win32k {
 
-NTSYS(NtUserGetDpiForCurrentProcess) { return system_dpi(); }
+NTSYS(NtUserGetDpiForCurrentProcess) { return process_dpi(); }
 
 // NtUserGetDpiForMonitor(hmonitor, type, *dpiX, *dpiY)
 NTSYS(NtUserGetDpiForMonitor) {
-    if (c.arg(2)) *gp<u32>(c.arg(2)) = system_dpi();
-    if (c.arg(3)) *gp<u32>(c.arg(3)) = system_dpi();
+    if (c.arg(2)) *gp<u32>(c.arg(2)) = process_dpi();
+    if (c.arg(3)) *gp<u32>(c.arg(3)) = process_dpi();
     return 1;
 }
 
@@ -803,7 +803,7 @@ NTSYS(NtUserChangeWindowMessageFilterEx) { return 1; }  // every process has the
 NTSYS(NtUserTraceLoggingSendMixedModeTelemetry) { return 0; }
 
 
-// Every window is at the DPI of the session and nothing changes that.
+// A window is at the DPI of its process (process_dpi).
 NTSYS(NtUserIsWindowBroadcastingDpiToChildren) { return 0; }
 NTSYS(NtUserIsChildWindowDpiMessageEnabled) { return 0; }
 // What the process says about DPI: 0 unaware, 1 of the system, 2 per monitor, 3 the same, version 2; 0x10; and from
@@ -812,12 +812,20 @@ NTSYS(NtUserIsChildWindowDpiMessageEnabled) { return 0; }
 // and nearly all scale by the size of the font.
 static u32 g_dpi_context = 0;
 static bool g_dpi_set = false;
+static u32 first_dpi() {
+    static const u32 dpi = system_dpi();
+    return dpi;
+}
 static u32 aware_context(u32 v) {
-    const u32 dpi = system_dpi();
+    const u32 dpi = first_dpi();
     if (dpi != 96 && (v & 0xF) == 0) v |= 1;
     return (v & 0xF) == 2 || (v & 0xF) == 3 ? v : (v & 0xFF) | dpi << 8;
 }
 u32 process_dpi_context() { return aware_context(g_dpi_context ? g_dpi_context : 0x6010); }
+u32 process_dpi() {
+    const u32 first = first_dpi();
+    return (process_dpi_context() & 0xF) >= 2 ? system_dpi() : first;
+}
 NTSYS(NtUserGetProcessDpiAwarenessContext) { return process_dpi_context(); }
 
 // NtUserSetProcessDpiAwarenessContext(context, flags): once per process

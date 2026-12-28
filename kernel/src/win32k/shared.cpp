@@ -160,6 +160,7 @@ void screen_in_monitor() {
     Shared& s = shared();
     const u64 m = *gp<u64>(s.disp_info + 8);
     for (u64 at : {m + 0x1c, s.disp_info + 0x18}) *gp<Rect>(at) = Rect{0, 0, screen_w(), screen_h()};
+    *gp<u16>(m + 0x3c) = *gp<u16>(m + 0x3e) = static_cast<u16>(system_dpi());
 }
 
 Rect& work_area() {

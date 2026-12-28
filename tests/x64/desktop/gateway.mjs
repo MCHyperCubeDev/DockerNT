@@ -48,7 +48,7 @@ try {
   await page.keyboard.press('Enter');
   const pixel = (x, y) => page.evaluate(([x, y]) => [...document.getElementById('screen').getContext('2d').getImageData(x, y, 1, 1).data], [x, y]);
   await until('the picture, with its colours', async () => String(await pixel(300, 200).catch(() => '')) === '32,64,96,255');
-  await until('the size of the page', () => told.includes('z 640 480\n'));
+  await until('the size of the page', () => told.includes('z 640 480 96\n'));
   await until('the pointer', () => page.evaluate(() => document.getElementById('screen').style.cursor === 'text'));
 
   await page.mouse.move(100, 50);
@@ -304,8 +304,8 @@ try {
   const second = await context.newPage();
   await second.goto(url);
   await until('who comes last has the desktop', async () => (await page.textContent('#say')).includes('another window'));
-  await second.mouse.move(320, 1);
-  await until('the bar says who draws', async () => /^Graphics card: |^显卡：/.test(await second.textContent('#card')));
+  await second.click('#ball');
+  await until('the ball says who draws', async () => (await second.textContent('#card')).length > 3);
   const [worker] = await Promise.all([second.waitForEvent('worker'), second.evaluate(() => program('999'))]);
   scripts.push(worker.url());
   for (const what of ['text.js', 'desktop.js', 'ui/desktop.js', 'ui/login.js', 'ui/style.css', 'gpu.js'])  // Playwright does not see an audio worklet's
@@ -313,6 +313,57 @@ try {
   // The bundler has a hash in the names of the others.
   assert.deepEqual(scripts.filter(s => !/\?v=[0-9a-f]{12}$/.test(s) && !/-[\w-]{8}\.js$/.test(s)), []);
   console.log('ok      scripts have another address in each version');
+
+  // A phone: Windows draws all of its pixels, and a finger does not bring up the keyboard.
+  const pocket = await browser.newContext({viewport: {width: 412, height: 750}, deviceScaleFactor: 2.75, hasTouch: true, isMobile: true, storageState: await context.storageState()});
+  const phone = await pocket.newPage();
+  await phone.goto(url);
+  await until("the phone's pixels", () => told.includes('z 1133 2063 264\n'));
+  await until('its picture, as sharp as the screen', () => phone.evaluate(() => {
+    const c = document.getElementById('screen');
+    return c.width > 0 && Math.abs(c.getBoundingClientRect().width * devicePixelRatio - c.width) < 1;
+  }));
+  const typing = () => phone.evaluate(() => [document.activeElement.id, document.getElementById('keys').inputMode].join());
+  await phone.touchscreen.tap(100, 60);
+  await until('a finger, at the right pixel', () => told.includes('m 275 165 1\n'));
+  assert.equal(await typing(), 'keys,none');
+  const ball = () => phone.locator('#ball').boundingBox();
+  assert.equal(Math.round((await ball()).x), 412 - 52 - 6);
+  const {x, y} = await ball();
+  await phone.mouse.move(x + 26, y + 26);
+  await phone.mouse.down();
+  await phone.mouse.move(120, 200, {steps: 5});
+  await phone.mouse.up();
+  await until('the ball goes to the nearer side', async () => Math.abs((await ball()).x - 6) < 0.5);
+  assert(!await phone.locator('#panel').count() || !await phone.locator('#panel').isVisible());
+  await phone.locator('#ball').tap();
+  await phone.waitForSelector('#panel');
+  if (process.env.SHOTS) await phone.screenshot({path: path.join(process.env.SHOTS, 'ball.png')});
+  const panel = await phone.locator('#panel').boundingBox();
+  assert(panel.x >= 0 && panel.x + panel.width <= 412 && panel.y >= 0 && panel.y + panel.height <= 750, JSON.stringify(panel));
+  await until('what comes in a second', async () => /B\/s/.test(await phone.textContent('#rate')));
+  const turn = what => phone.locator(`${what} [role=switch], ${what}[role=switch]`).first().tap();
+  await turn('#saving');
+  await until('fewer pixels where data costs money', () => told.includes('z 618 1125 144\n'));
+  await turn('#saving');
+  await until('all of them again', () => told.trimEnd().split('\n').findLast(l => l.startsWith('z ')) === 'z 1133 2063 264');
+  await turn('#typing');
+  await until('the keyboard on the screen', async () => await typing() === 'keys,');
+  await until('the panel has gone', async () => await phone.locator('#panel').count() === 0 || !await phone.locator('#panel').isVisible());
+  await phone.locator('#ball').tap();
+  await turn('#typing');
+  await until('and away', async () => await typing() === 'keys,none');
+  const sent = told.length;
+  await phone.locator('#ball').tap();
+  await phone.touchscreen.tap(380, 700);
+  await until('a tap beside it closes it', async () => await phone.locator('#panel').count() === 0 || !await phone.locator('#panel').isVisible());
+  assert(!told.slice(sent).includes(' 1\n'), 'that tap went to Windows');
+  await phone.setViewportSize({width: 750, height: 412});
+  await until('the phone is turned', () => told.includes('z 2063 1133 264\n'));
+  await pocket.close();
+  await second.reload();
+  await until("the computer's again", () => told.trimEnd().split('\n').findLast(l => l.startsWith('z ')) === 'z 640 480 96');
+  await second.click('#ball');
 
   await second.click('#logout');
   await second.waitForSelector('input[type=password]');

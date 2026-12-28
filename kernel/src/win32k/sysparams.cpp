@@ -86,12 +86,11 @@ void fill_screen_metrics(u64 psi) {
 
 static u32 step_dpi(u32 k) { return k ? 96 + 24 * (k - 1) : system_dpi(); }
 
-void fill_server_metrics(u64 psi) {
+void fill_dpi_metrics(u64 psi) {
     for (int i = 0; i < 0x60; ++i) *gp<i32>(psi + srv::aiSysMet + 4u * i) = sys_metric(i);
     for (u32 k = 0; k < srv::dpiSteps; ++k)
         for (auto& m : kDpiMetric)
             *gp<i32>(psi + srv::aiSysMetDpi + u64(k) * srv::dpiMetrics * 4 + 4u * m[1]) = sys_metric(m[0], step_dpi(k));
-    for (int i = 0; i < 31; ++i) *gp<u32>(psi + srv::argbSystem + 4u * i) = kColors[i];
     *gp<u16>(psi + srv::dpiSystem) = static_cast<u16>(system_dpi());
     *gp<u16>(psi + srv::dpiSystem2) = static_cast<u16>(system_dpi());
     for (u32 k = 0; k < srv::dpiSteps; ++k) {
@@ -105,6 +104,11 @@ void fill_server_metrics(u64 psi) {
         const i32 metrics[11] = {all, up, all - up, inner, 0, at_dpi(7, dpi), at_dpi(14, dpi), 700, 0, aspect, aspect};
         std::memcpy(gp<void>(e + srv::dpiInfo_tmSysFont), metrics, sizeof metrics);
     }
+}
+
+void fill_server_metrics(u64 psi) {
+    fill_dpi_metrics(psi);
+    for (int i = 0; i < 31; ++i) *gp<u32>(psi + srv::argbSystem + 4u * i) = kColors[i];
     fill_message_box_strings(psi);
 }
 
@@ -288,12 +292,12 @@ static u64 parameters(Call& c, u32 dpi) {
     return 1;
 }
 
-NTSYS(NtUserSystemParametersInfo) { return parameters(c, system_dpi()); }
+NTSYS(NtUserSystemParametersInfo) { return parameters(c, process_dpi()); }
 
 // NtUserSystemParametersInfoForDpi(action, uiParam, pvParam, fWinIni, dpi)
 NTSYS(NtUserSystemParametersInfoForDpi) {
     const u32 dpi = c.arg32(4);
-    return parameters(c, dpi >= 48 && dpi <= 960 ? dpi : system_dpi());
+    return parameters(c, dpi >= 48 && dpi <= 960 ? dpi : process_dpi());
 }
 
 }  // namespace pn::win32k

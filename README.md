@@ -66,7 +66,7 @@ Open the address of the app, log in and choose the download. If the start fails,
 
 - `stop`, `reinstall` and `uninstall` are the other commands, for example `dockernt.cmd stop`.
 - **Update:** close the starting window, unpack the new version over the old folder and start it again. On a platform, change the image's tag. Your Windows stays.
-- **Is the GPU used?** Move the pointer to the middle of the upper edge: the bar there says it. Or open `edge://gpu` in the desktop's Edge: `PocketNT Graphics` is your card, `Microsoft Basic Render Driver` or "Software only" the processor. Restart Edge after a change; `?gpu=0` at the end of the address turns it off.
+- **Is the GPU used?** Click the ball at the side of the page: what it opens says it. Or open `edge://gpu` in the desktop's Edge: `PocketNT Graphics` is your card, `Microsoft Basic Render Driver` or "Software only" the processor. Restart Edge after a change; `?gpu=0` at the end of the address turns it off.
 
 [All the details](docs/run-x64.md)
 

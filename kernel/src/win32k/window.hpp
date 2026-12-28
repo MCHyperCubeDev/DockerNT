@@ -108,6 +108,7 @@ struct Window {
     bool have_normal = false, was_maximized = false;
     // The size of the view that shows this window alone (view.cpp), 0 without one.
     i32 view_w = 0, view_h = 0;
+    u32 dpi_told = 0;                       // the screen's DPI that its program knows of
     bool viewed = false, was_free = false;  // it was put there; it was not maximized before
     sstring program;                        // of a top-level window: the path of its process's image
     // The surface.
@@ -498,7 +499,7 @@ struct DisplayRequest {
 
 struct Display {
     i32 w = 0, h = 0;  // the screen
-    u32 dpi = 96;      // of the whole session: every program is told that it draws at it
+    u32 dpi = 96;      // of the screen, which is that of the display that came last (resize_screen)
     Rect dirty;
     ShmEvent ev;
     u64 background = 0, background_size = 0;  // the desktop's own pixels
@@ -561,8 +562,11 @@ void accels_gone(u32 pid);
 i32 screen_w();
 i32 screen_h();
 u32 system_dpi();
-i32 dp(i32 v);  // a length at 96 DPI, at the DPI of the session
-void resize_screen(i32 w, i32 h);
+i32 dp(i32 v);  // a length at 96 DPI, at that of the screen
+// The DPI that this process draws at: the screen's if it said that it follows that, otherwise what that was when it began.
+u32 process_dpi();
+void tell_dpi(Call& c, Window* w);  // on the window's own thread, after the screen's has changed
+void resize_screen(i32 w, i32 h, u32 dpi = 0);  // 0: as it is
 void fill_screen_metrics(u64 psi);  // sysparams.cpp
 void screen_in_monitor();           // shared.cpp
 bool main_window(Window* w);        // one a taskbar would list

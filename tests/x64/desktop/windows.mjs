@@ -57,7 +57,7 @@ try {
     await page.waitForTimeout(4000);
     await picture(page, `desktop_${width}x${height}`);
   }
-  await page.mouse.move(960, 2);
+  await page.click('#ball');
   await page.click('#full');
   await page.waitForFunction(() => document.fullscreenElement);
   await page.waitForFunction(() => {
@@ -161,6 +161,37 @@ try {
   console.log(`dragged: ${places.size} places in ${looks} looks, at most ${worst} rows astray, ${usual} at rest`);
   if (places.size < 5) throw new Error('the window has not moved');
   if (worst > usual + 2) throw new Error('a window that was dragged was shown in pieces');
+  // The same desktop on a phone and then here again: Windows draws all the pixels of each, and its taskbar begins anew for that.
+  const pocket = await browser.newContext({viewport: {width: 412, height: 750}, deviceScaleFactor: 2.75, hasTouch: true, isMobile: true,
+                                           ignoreHTTPSErrors: true, storageState: await context.storageState()});
+  const phone = await pocket.newPage();
+  // How high the taskbar is, in the page's pixels: from the bottom, how far the colour at the left edge stays.
+  const bar = where => where.evaluate(() => {
+    const c = document.getElementById('screen');
+    if (!c?.width) return [0, 0];
+    const d = new Uint32Array(c.getContext('2d').getImageData(1, 0, 1, c.height).data.buffer);
+    let n = 1;
+    while (n < c.height && d[c.height - 1 - n] === d[c.height - 1]) ++n;
+    return [Math.round(n / (c.width / innerWidth)), c.width / innerWidth];
+  });
+  const usual_bar = (await bar(page))[0];
+  await phone.goto(url);
+  const looks_right = async (where, name, scale) => {
+    let now;
+    const began = Date.now();
+    do {
+      await where.waitForTimeout(1000);
+      now = await bar(where);
+    } while ((Math.abs(now[1] - scale) > 0.01 || Math.abs(now[0] - usual_bar) > 2) && Date.now() - began < 40000);
+    console.log(`${name}: ${now[1]} pixels of Windows in one of the page's, a taskbar ${now[0]} high (${usual_bar} before), after ${Date.now() - began} ms`);
+    await where.waitForTimeout(4000);
+    await picture(where, name);
+    if (Math.abs(now[1] - scale) > 0.01 || Math.abs(now[0] - usual_bar) > 2) throw new Error(`Windows has not taken the scale of ${name}`);
+  };
+  await looks_right(phone, 'phone', 2.75);
+  await pocket.close();
+  await page.reload();
+  await looks_right(page, 'computer', 1);
   if (session) {
     const until = async (what, test) => {
       let heard;

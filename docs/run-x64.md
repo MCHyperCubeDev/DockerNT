@@ -30,7 +30,7 @@ They show the address and the password of the page. `stop`, `reinstall` and `uni
 
 Programs that use Direct3D 11, such as Edge and Chrome, draw with the graphics card of the computer whose browser shows the desktop,
 if that browser has WebGPU. Otherwise the processor draws, as it does with `?gpu=0` at the end of the page's address. Programs decide
-that when they start: close them and open them again after changing it. The bar at the upper edge of the page says whether the card draws,
+that when they start: close them and open them again after changing it. The ball at the side of the page opens what says whether the card draws,
 and if not, why.
 
 ## How the page gets the files of this computer
