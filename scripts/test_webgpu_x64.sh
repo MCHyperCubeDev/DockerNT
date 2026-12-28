@@ -12,12 +12,13 @@ case $1 in
     mkdir -p build/guest/x64
     zig c++ -target x86_64-windows-gnu -O1 -s -w -fno-exceptions -fno-rtti -o build/guest/x64/gpu.exe tests/guest/src/gpu.cpp -ld3d11 -ld3dcompiler_47 -ldxguid
     zig c++ -target x86_64-windows-gnu -O1 -s -w -fno-exceptions -fno-rtti -o build/guest/x64/layers.exe tests/guest/src/layers.cpp -ld3d11 -ldxgi -ldcomp -luser32 -lgdi32 -ldxguid
+    zig c++ -target x86_64-windows-gnu -O1 -s -w -fno-exceptions -fno-rtti -o build/guest/x64/pieces.exe tests/guest/src/pieces.cpp -ld3d11 -ldcomp -luser32 -ldxguid
     zig c++ -target x86_64-windows-gnu -O1 -s -w -fno-exceptions -fno-rtti -o build/guest/x64/decode.exe tests/guest/src/decode.cpp -ld3d11 -ldxguid
     ;;
 --live | --traffic)
     dir=$(realpath "$2") tools=$(realpath "$3") work=tests/x64/webgpu
     mkdir -p "$dir/rootfs/t" "$dir/out"
-    cp build/guest/x64/{gpu,layers,decode}.exe "$dir/rootfs/t/"
+    cp build/guest/x64/{gpu,layers,pieces,decode}.exe "$dir/rootfs/t/"
     export WEBNT_COOKIE=for-this-test WEBNT_SESSION=test WEBNT_LOG=-v WEBNT_GPU_TRAFFIC=1
     setsid scripts/run_desktop_x64.sh "$dir" --port 8123 > "$dir/out/gateway.txt" 2>&1 &
     desktop=$!
@@ -31,6 +32,7 @@ case $1 in
     (cd "$tools" && DIR=$dir node "$OLDPWD/$work/${1#--}.mjs" http://127.0.0.1:8123/ "$cookie") || code=$?
     echo '--- the gateway'
     grep -v "^password:" "$dir/out/gateway.txt" | tail -20 || true
+    grep -a 'drawn surface' "$dir/out/desktop.log" | cut -c1-1800 | head -60 || true  # for now
     echo '--- the kernel'
     grep -a traffic "$dir/out/desktop.log" | cut -c1-250 | tail -150 || true
     grep -aE '\[gpu\]|type=gpu-process|\[exception\] unh|\[crash\]' "$dir/out/desktop.log" | grep -av arena | cut -c1-200 | tail -60 || true
