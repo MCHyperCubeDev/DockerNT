@@ -102,6 +102,7 @@ async function changes(data) {
       sheet.width = kKeptAcross * kTile;
       sheet.height = kKeptDown * kTile;
       store = sheet.getContext('2d');
+      sheet.addEventListener('contextrestored', () => send('n'));
     }
     for (let i = kept; i < shown; i += 3) {
       const to = stored(places[i + 2]);
@@ -332,6 +333,8 @@ const kPointers = {0: 'none', 32513: 'text', 32514: 'wait', 32515: 'crosshair', 
                    32645: 'ns-resize', 32646: 'move', 32648: 'not-allowed', 32649: 'pointer', 32650: 'progress', 32651: 'help'};
 // How far away the server is, and how busy: for the ball, too. The quickest answer lately, as others wait behind pictures.
 const answers = [];
+// Phones take the pictures of pages away that are not seen. It is all to come anew then.
+canvas.addEventListener('contextrestored', () => send('n'));
 setInterval(() => { if (!document.hidden) send(`e ${Math.round(performance.now())}`); }, 2000);
 // What has come is counted here, over all the connections; only what goes to the GPU (/gpu, packed on the way) is counted by the server.
 let here = 0;

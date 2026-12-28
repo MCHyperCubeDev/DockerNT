@@ -16,7 +16,7 @@ for the screen it wants, "H <pictures a second>" that this one shows, "g" when i
 Where there is pntpicture (web/native/pictures.cpp), pictures of the desktop are what that makes: they begin with 65535 instead of an x,
 and only have what is new to the browser. "e <number>" from the browser comes back at once, with how busy the server's processor is in
 percent, or -1, and how many bytes have gone to browsers. "l 1" from it asks for fewer pictures a second, where data costs
-money, "l 0" for all again.
+money, "l 0" for all again. "n" says that the page has lost its picture, and needs all of it.
 
 A window that is dragged is held apart by the browser, which then only needs to be told where it is. "L <number> <width> <height>"
 announces its picture, which comes like the others but with the highest bit of the number of strips set. "M", "B" and "b" are the
@@ -954,7 +954,7 @@ class Gateway:
                 wake.set()
 
         async def from_browser():
-            nonlocal saving
+            nonlocal saving, dirty
             while (text := await web.receive()) is not None:
                 if text == 'a':
                     way.drawn()
@@ -965,6 +965,11 @@ class Gateway:
                     self.gpus = gpus
                     await gpus.start(self.name, text == 'g' and os.environ.get('WEBNT_GPU') != '0')
                     await session.send('G')  # should a program not have noticed yet that the last one has gone
+                elif text == 'n':  # the page has lost its picture, as phones take it away from pages that are not seen
+                    if packer:
+                        packer.forget()
+                    dirty = (0, 0, session.width, session.height)
+                    wake.set()
                 elif text in ('l 0', 'l 1'):
                     saving = text == 'l 1'
                     wake.set()

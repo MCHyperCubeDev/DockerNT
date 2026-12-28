@@ -125,6 +125,23 @@ try {
   if (packed) assert.ok(sizes[1] > 50000 && sizes[2] < 3000 && sizes[3] < 3000, `what was there before costs nothing: ${sizes}`);
   console.log(`ok      what was there before, in bytes: ${sizes}`);
 
+  // The desktop begins anew while a picture is on the way: nothing that was there before comes back empty.
+  for (let late = 0; late < 12; ++late) {
+    const by = 7000 + late * 1000;
+    await page.keyboard.insertText(`page ${by}`);
+    await until(`the page while it begins anew (${late} ms)`, async () => await wrong(by) === 0);
+    await page.waitForTimeout(800);
+    await page.keyboard.insertText(`during ${late} ${by + 500}`);
+    await page.waitForTimeout(300);
+    await until(`the page while it begins anew (${late} ms)`, async () => await wrong(by + 500) === 0);
+    await page.keyboard.insertText(`page ${by}`);
+    await page.waitForTimeout(300);
+    assert.equal(await wrong(by), 0, `pixels that are wrong after the desktop began anew ${late} ms after a picture`);
+  }
+  console.log('ok      what was there before, after the desktop began anew');
+  await page.evaluate(() => { const c = document.getElementById('screen'); c.getContext('2d').clearRect(0, 0, 640, 480); c.dispatchEvent(new Event('contextrestored')); });
+  await until('all of it again when the page has lost it', async () => await wrong(18000) === 0);
+
   // A window that is dragged is where the pointer is at once, though the session never says where it goes; and at no moment
   // is it missing or there twice.
   const green_in = async page => {  // how much is green

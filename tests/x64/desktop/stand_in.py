@@ -221,6 +221,12 @@ while True:
                 drop(c, 350, 280)
             if line.startswith(b't page '):
                 page(int(line[7:]))
+            if line.startswith(b't during '):  # a page, and while that is packed the desktop begins anew, as when its size changes
+                late, by = map(int, line.split()[2:])
+                page(by)
+                time.sleep(late / 1000)
+                c.sendmsg([f'f {W} {H} {W * 4} {HEADER}\n'.encode()], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array('i', [memory]))])
+                c.sendall(f'd 0 0 {W} {H}\n'.encode())
             if line in (b'k 119 1', b'k 119 0'):  # F8: a corner shows whether it is down
                 fcntl.lockf(memory, fcntl.LOCK_EX, 1)
                 fill(600, 440, 40, 40, 0xFFFF00 if line.endswith(b'1') else 0x00FFFF)
