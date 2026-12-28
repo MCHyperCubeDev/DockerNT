@@ -4,7 +4,7 @@
     web/desktop/setup.py DATA --entry entry.sh [--host-folder DIR] [--port 8080] [--container]
 
 entry.sh does the work; what it writes is the progress. With --host-folder the files of the Windows around this can be taken.
-Its registry is locked, and only a program of that Windows gets a copy: webnt.ps1 and webnt.sh wait for the file hives/request in
+Its registry is locked, and only a program of that Windows gets a copy: dockernt.ps1 and dockernt.sh wait for the file hives/request in
 the folder, and answer with hives/answer: "ok" and the language of that Windows, or something else.
 """
 import argparse
@@ -14,7 +14,6 @@ import os
 import re
 import sys
 import time
-import urllib.parse
 from pathlib import Path
 
 from gateway import Gateway, listen, password_of
@@ -22,39 +21,61 @@ from gateway import Gateway, listen, password_of
 LANGUAGES = {'en-US': 'English', 'zh-CN': '简体中文'}  # what can be downloaded: scripts/win11_x64_image*.json
 LANGUAGE = re.compile(r'[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){1,2}')
 LARGEST = 20 << 30  # bytes of an image that is sent here
+DOWNLOAD, INSTALLED = 6_400_000_000, 5_000_000_000  # what they take at most, in bytes
+
+
+def check_of(text):
+    """What pocketnt --check found: [ok, missing or limited, name, why]."""
+    lines = [line.split(' ', 2) for line in text.splitlines()]
+    return [[*line, ''][:3] for line in lines if len(line) > 1 and line[0] in ('ok', 'missing', 'limited')]
 
 
 class Setup(Gateway):
-    PAGES = {'/': ('setup.html', 'text/html; charset=utf-8'), '/setup.js': ('setup.js', 'text/javascript; charset=utf-8')}
+    PAGES = {'/': ('setup.html', 'text/html; charset=utf-8')}
 
     def __init__(self, password, secure, cookie, data, entry, host_folder):
         super().__init__('', password, secure, cookie)
         self.data, self.entry, self.host_folder = data, entry, host_folder
         self.state = {'phase': 'choose', 'step': '', 'done': 0, 'total': 0, 'error': '',
-                      'local': bool(host_folder), 'languages': LANGUAGES}
+                      'local': bool(host_folder), 'languages': LANGUAGES, 'check': check_of(os.environ.get('WEBNT_CHECK', '')), 'needs': {'download': DOWNLOAD + INSTALLED, 'image': INSTALLED}}
         self.finished = asyncio.Event()
         self.busy = False
         self.task = None
 
     def told(self):
-        return {'phase': self.state['phase'], 'setup': self.state}
+        return {'phase': self.state['phase'], 'setup': dict(self.state, free=self.free())}
+
+    def free(self):
+        room = os.statvfs(self.data)
+        return room.f_bavail * room.f_frsize
+
+    def make_sure_of(self, needed):
+        if self.free() < needed:
+            print(f'{needed / 1e9:.1f} GB are needed, {self.free() / 1e9:.1f} GB are free.', file=sys.stderr, flush=True)
+            raise ValueError('space')
 
     async def request(self, reader, writer, method, path, headers):
         if method == 'POST' and path in ('/install', '/image'):
             if not self.known(headers):
                 return await self.answer(writer, 401)
-            if urllib.parse.urlsplit(headers.get('origin', '')).netloc != headers.get('host'):  # another site's page
-                return await self.answer(writer, 403)
+            # A page of another site cannot send this header: the browser would ask first, and gets no permission. The header
+            # Origin is no measure here: it may come as "null", or with another Host behind a proxy.
+            if headers.get('x-webnt') != '1':
+                print(f'failed: a request for {path} without the header X-WebNT', file=sys.stderr, flush=True)
+                return await self.answer(writer, 403, b'The page is not of this version. Load it again.')
             length = int(headers.get('content-length', '0'))
             if self.busy:
                 return await self.answer(writer, 409)
+            if any(c[0] == 'missing' for c in self.state['check']):
+                return await self.answer(writer, 409, b'Windows programs cannot run here.')
             self.busy = True
             try:
                 work = await (self.upload(reader, length) if path == '/image' else self.chosen(reader, length))
             except BaseException as e:
                 self.busy = False
+                # In the state too: a browser that is still sending the file does not get to read the answer.
+                self.failed(str(e) if isinstance(e, ValueError) else 'upload')
                 if not isinstance(e, ValueError):
-                    self.failed('upload')
                     raise
                 return await self.answer(writer, 400, str(e).encode())
             self.step({'local': 'permission', 'image': 'install'}.get(work[0], work[0]))
@@ -63,6 +84,7 @@ class Setup(Gateway):
         await super().request(reader, writer, method, path, headers)
 
     def failed(self, text):
+        print(f'failed: {text}', file=sys.stderr, flush=True)  # dockernt.sh and dockernt.ps1 show these lines
         self.state.update(phase='choose', error=text)
 
     def step(self, name, total=0):
@@ -77,15 +99,16 @@ class Setup(Gateway):
             raise ValueError('no such source')
         if source == 'download' and language not in LANGUAGES:
             raise ValueError('no such language')
+        if source == 'download':
+            part = self.data / 'windows.esd.part'  # of a download that broke off
+            self.make_sure_of(DOWNLOAD + INSTALLED - (part.stat().st_size if part.exists() else 0))
         return source, language
 
     async def upload(self, reader, length):
         """An ISO, ESD or WIM file, as it is in the request's body."""
         if not 0 < length <= LARGEST:
             raise ValueError('no such file')
-        room = os.statvfs(self.data)
-        if room.f_bavail * room.f_frsize < length + (5 << 30):
-            raise ValueError('space')
+        self.make_sure_of(length + INSTALLED)
         self.step('upload', length)
         file = self.data / 'image'
         try:

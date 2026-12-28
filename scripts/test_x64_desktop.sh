@@ -13,6 +13,10 @@ picture desktop --wait 90
 picture notepad --run notepad.exe --wait 45 --settle 4 --input 'm 300 15 0' --input 'm 300 15 1' --input 'm 360 60 1' --input 'm 420 95 1' --input 'm 420 95 0' --input 't Hello from Windows on Linux, without a virtual machine.'
 picture explorer --run 'explorer.exe C:\Windows' --wait 45 --settle 8
 picture taskmgr --run taskmgr.exe --wait 45 --settle 6
+picture sound --run 'rundll32.exe shell32.dll,Control_RunDLL mmsys.cpl' --wait 30 --settle 4
+# It would stay in front of what comes next: a dialog has no place on the taskbar.
+./scripts/desktop_picture.py test "$dir/out/end.png" --wait 4 --settle 0 --run $'taskkill.exe\t/f\t/im\trundll32.exe' > /dev/null 2>&1
+picture volume --run SndVol.exe --title Speakers --wait 30 --settle 4
 picture start --settle 0 --input 'k 91 1' --input 'k 91 0'
 ./scripts/crashes_x64.sh "$dir/out/desktop.log"
 [[ $failed == 0 ]] || tail -120 "$dir/out/desktop.log" | cut -c1-300

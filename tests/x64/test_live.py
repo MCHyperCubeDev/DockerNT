@@ -84,18 +84,29 @@ class LiveTests(unittest.TestCase):
         self.assertEqual((self.out / 'Windows/System32/comctl32.dll').read_bytes(), b'26100.4202')
         self.assertEqual((self.out / 'Windows/System32/zh-CN/comctl32.dll.mui').read_bytes(), b'26100.4202')
 
-    def test_a_folder_of_links(self):  # what webnt.sh makes in WSL
+    def test_a_folder_of_links(self):  # what dockernt.sh makes in WSL
         self.file(MENU + 'Paint.lnk', b'L\0C:\\Windows\\system32\\mspaint.exe\0')
+        self.file('Program Files (x86)/Microsoft/Edge/Application/msedge.exe')
         self.file(CONTROLS + '26100.1_none_0/comctl32.dll', b'6')
         c, self.host = self.host, Path(self.folder.name, 'links')
-        for folder in ('Users', 'ProgramData'):
+        for folder in ('Users', 'ProgramData', 'Program Files (x86)'):
             (self.host / folder).mkdir(parents=True)
-        for link in ('Windows', 'Users/Default', 'ProgramData/Microsoft', 'hives'):
+        for link in ('Windows', 'Users/Default', 'ProgramData/Microsoft', 'Program Files (x86)/Microsoft', 'hives'):
             (self.host / link).symlink_to(c / link)
         self.assertEqual(self.live(), 0, self.said)
         self.assertEqual((self.out / 'Windows/System32/comctl32.dll').read_bytes(), b'6')
-        for path in ('Users/user/NTUSER.DAT', MENU + 'Paint.lnk', 'Windows/System32/config/SOFTWARE'):
+        for path in ('Users/user/NTUSER.DAT', MENU + 'Paint.lnk', 'Windows/System32/config/SOFTWARE',
+                     'Program Files (x86)/Microsoft/Edge/Application/msedge.exe'):
             self.assertTrue(self.has(path), path)
+
+    def test_edge(self):
+        edge = 'Program Files (x86)/Microsoft/Edge/Application/'
+        for path in (edge + 'msedge.exe', edge + '150.0.1.2/msedge.dll', edge + '150.0.1.2/Installer/msedge.7z',
+                     'Program Files (x86)/Microsoft/EdgeUpdate/update.exe', 'Program Files (x86)/Other/other.exe'):
+            self.file(path)
+        self.assertEqual(self.live(), 0, self.said)
+        self.assertEqual(sorted(str(p.relative_to(self.out)) for p in (self.out / 'Program Files (x86)').rglob('*') if p.is_file()),
+                         [edge + '150.0.1.2/msedge.dll', edge + 'msedge.exe'])
 
     def test_shortcuts(self):
         self.file(MENU + 'Notepad.lnk', b'L\0' + '%windir%\\system32\\notepad.exe'.encode('utf-16-le'))

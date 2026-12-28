@@ -1,10 +1,11 @@
-// How sound gets from Windows programs to the phone and back. Three parts share this file:
+// How sound gets from Windows programs to who hears it, and back. Three parts share this file:
 // the audio library Windows programs load (driver/audio, a Windows DLL), the kernel, and the
-// process that has Android's audio (driver/sound).
+// process that mixes and has Android's audio (driver/sound).
 //
 // Every open stream has a ring of frames in memory the whole session shares. The library talks to
 // the kernel's device \Device\PntSound, one handle for a stream; the kernel copies frames into and
-// out of the ring; the sound process mixes what plays, and hands out what it records.
+// out of the ring; the sound process mixes what plays, and hands out what it records. Without a
+// device of its own to play on, it leaves the mix in the same memory for who shows the session.
 #pragma once
 #include <stdint.h>
 
@@ -14,6 +15,7 @@ constexpr uint32_t kRate = 48000;       // of everything in the rings: stereo, 3
 constexpr uint32_t kPeriod = 480;       // frames the sound process takes at once: 10 ms
 constexpr uint32_t kStreams = 48;
 constexpr uint32_t kRingFrames = 131072;  // 2.7 seconds; a power of two
+constexpr uint32_t kMixFrames = 65536;    // of the mix, for who shows the session; a power of two
 
 struct Frame {
     float left, right;
@@ -44,13 +46,16 @@ struct Shared {
     std::atomic<uint32_t> gain, mute;  // of everything (the bits of a float)
     std::atomic<uint32_t> peak[2];
     Stream streams[kStreams];
+    std::atomic<uint64_t> mixed;       // frames ever put into the ring of the mix
 };
 constexpr uint64_t kHeader = 16384;
 static_assert(sizeof(Shared) <= kHeader);
-constexpr uint64_t kSize = kHeader + uint64_t(kStreams) * kRingFrames * sizeof(Frame);
+constexpr uint64_t kMixAt = kHeader + uint64_t(kStreams) * kRingFrames * sizeof(Frame);
+constexpr uint64_t kSize = kMixAt + kMixFrames * 2 * sizeof(int16_t);  // left and right, 16 bits each
 inline Frame* ring(Shared* s, uint32_t stream) {
     return reinterpret_cast<Frame*>(reinterpret_cast<char*>(s) + kHeader) + uint64_t(stream) * kRingFrames;
 }
+inline int16_t* mix_ring(Shared* s) { return reinterpret_cast<int16_t*>(reinterpret_cast<char*>(s) + kMixAt); }
 #endif
 
 // Requests to the device, as control codes: {Request} in, and frames or a Status out.

@@ -18,7 +18,9 @@
 #include "log.hpp"
 #include "nls.hpp"
 #include "nt/token.hpp"
+#include "selfcheck.hpp"
 #include "thread.hpp"
+#include "timezone.hpp"
 #include "spawn.hpp"
 #include "vm.hpp"
 #include "win32k/session.hpp"
@@ -38,6 +40,7 @@ static void usage() {
                  "  --session NAME serve a desktop to a display on the abstract socket NAME; programs\n"
                  "                 are started through it (see win32k/host.cpp)\n"
                  "  --system       run PROGRAM as the system account, as services run\n"
+                 "  --check DIR    only looks whether this Linux can run Windows programs that are in DIR\n"
                  "  -v, -vv        log more; -vv traces every system call\n"
                  "PROGRAM is a Windows path (C:\\Windows\\System32\\cmd.exe), a name in System32\n"
                  "(cmd.exe), or a host path, which is reachable as drive Z: (not on x64).\n"
@@ -45,6 +48,7 @@ static void usage() {
                  "  POCKETNT_ROOT         the root, when --root is not given\n"
                  "  POCKETNT_SCREEN       where the display is written, as a 32bpp BMP\n"
                  "  POCKETNT_SCREEN_SIZE  WIDTHxHEIGHT of the display (default 1280x800)\n"
+                 "  POCKETNT_ZONE         its time zone by Windows' name for it (default: that of this system)\n"
                  "  POCKETNT_DPI          its DPI, 96 to 480 (default 96)\n"
                  "  POCKETNT_INPUT        a FIFO or growing file of input lines (see win32k/input.cpp)\n"
                  "  POCKETNT_SESSION      set for programs that join a running session\n"
@@ -63,6 +67,7 @@ int main(int argc, char** argv) {
     // Windows' processes read each other's memory (NtReadVirtualMemory). Where Linux allows that to parents only (Yama's
     // ptrace_scope 1), each has to agree. Fails where there is no Yama, and nothing forbids it either.
     prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0);
+    if (argc == 3 && std::strcmp(argv[1], "--check") == 0) return selfcheck(argv[2]);
     std::string root;
     int i = 1;
     u32 acp = 0;
@@ -121,6 +126,7 @@ int main(int argc, char** argv) {
             g_config.screen_h = h;
         }
     }
+    if (const char* zone = std::getenv("POCKETNT_ZONE")) timezone_choose(zone);  // before anything asks for the time
     if (const char* dpi = std::getenv("POCKETNT_DPI")) {
         if (const int v = std::atoi(dpi); v >= 96 && v <= 480) g_config.dpi = static_cast<u32>(v);
     }

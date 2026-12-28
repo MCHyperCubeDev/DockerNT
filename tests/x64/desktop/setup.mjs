@@ -3,6 +3,7 @@
 import {spawn} from 'node:child_process';
 import {createRequire} from 'node:module';
 import {strict as assert} from 'node:assert';
+import {createHmac} from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -28,7 +29,9 @@ local)
 esac
 `, {mode: 0o755});
 const port = 20000 + process.pid % 20000, url = `http://127.0.0.1:${port}/`;
-const env = {...process.env, WEBNT_PASSWORD: 'a password', WEBNT_COOKIE: 'the-same-cookie'};
+const env = {...process.env, WEBNT_PASSWORD: 'a password', WEBNT_COOKIE: 'the-same-cookie',
+             WEBNT_CHECK: 'ok faults\nlimited threads only 500 more threads can be started'};
+const end = Math.floor(Date.now() / 1000) + 60, pass = `${end}.${createHmac('sha256', 'the-same-cookie').update(String(end)).digest('hex')}`;
 const start = (program, ...args) => spawn('python3', [path.join(web, program), ...args, '--port', port], {stdio: ['ignore', 'inherit', 'inherit'], env});
 const setup = start('setup.py', folder, '--entry', entry, '--host-folder', host);
 const ended = new Promise(r => setup.on('exit', r));
@@ -38,6 +41,8 @@ let gateway, session;
 try {
   const page = await (await browser.newContext({viewport: {width: 1280, height: 800}, locale: 'zh-CN', deviceScaleFactor: pictures ? 2 : 1})).newPage();
   page.on('pageerror', e => { throw e; });
+  page.on('console', m => { if (m.type() === 'error' || m.type() === 'warning') console.log(`[page] ${m.text()}`); });
+  page.setDefaultTimeout(10000);
   const picture = async name => { if (pictures) await page.screenshot({path: path.join(pictures, `${name}.png`)}); };
   for (let i = 0; i < 50 && !await fetch(url).then(r => r.ok, () => false); ++i) await new Promise(r => setTimeout(r, 100));
   assert.equal((await fetch(url + 'state')).status, 401);
@@ -45,16 +50,44 @@ try {
   console.log('ok      nothing without the password');
   await page.goto(url);
   await picture('login');
-  await page.fill('#password', 'a password');
-  await page.click('button');
-  await page.waitForSelector('#local');
-  assert.equal(await page.inputValue('select'), 'zh-CN');
+  await page.fill('input[type=password]', 'a password');
+  await page.click('text=进入');
+  await page.waitForSelector('[data-source=local]');
+  await page.waitForSelector('#check >> text=一千个线程：only 500 more');
   await picture('choose');
-  assert.equal((await fetch(url + 'install', {method: 'POST', body: '{"source":"download"}', headers: {cookie: 'webnt=the-same-cookie', origin: 'http://elsewhere'}})).status, 403);
+  assert.equal((await fetch(url + 'install', {method: 'POST', body: '{"source":"download"}', headers: {cookie: `webnt=${pass}`}})).status, 403);
   console.log('ok      nothing for the page of another site');
 
-  await page.click('input[value=download]');
-  await page.click('button');
+  // More than there is room for: what the page says when it knows, and when only the server does.
+  const large = path.join(folder, 'large.iso');
+  fs.writeFileSync(large, '');
+  fs.truncateSync(large, 19e9);
+  const room = async free => page.route('**/state', async route => {
+    const answer = await route.fetch(), state = await answer.json();
+    if (state.setup) state.setup.free = free;
+    await route.fulfill({response: answer, json: state});
+  });
+  await room(3e9);
+  await page.waitForTimeout(1000);
+  await page.click('[data-source=image]');
+  await page.setInputFiles('input[type=file]', large);
+  await page.click('#install');
+  await page.waitForSelector('#error >> text=需要 24.0 GB，只剩 3.0 GB');
+  await picture('space');
+  await page.unroute('**/state');
+  console.log('ok      a file there is no room for');
+
+  await page.click('[data-source=download]');
+  await page.click('text=简体中文');  // the other language, and back
+  await page.click('text=English');
+  await page.waitForSelector('text=6.2 GB');
+  await page.click('[data-source=download] >> text=English');
+  await page.click('text=简体中文');
+  await page.waitForSelector('text=6.3 GB');
+  await page.waitForTimeout(2000);  // the list closes, and the state comes again
+  assert(await page.locator('[data-source=download]').getByText('简体中文').first().isVisible());
+  await picture('choose_download');
+  await page.click('#install');
   await page.waitForSelector('text=2.4 / 6.3 GB');
   await picture('download');
   await page.reload();
@@ -67,17 +100,17 @@ try {
 
   const iso = path.join(folder, 'windows.iso');
   fs.writeFileSync(iso, Buffer.alloc(5_000_000, 'abc'));
-  await page.click('input[value=image]');
+  await page.click('[data-source=image]');
   await page.setInputFiles('input[type=file]', iso);
-  await page.click('button');
+  await page.click('#install');
   await page.waitForSelector('#error >> text=could not be installed');
   assert.match(calls(), /^same$/m);
   assert(!fs.existsSync(path.join(folder, 'image')));
   console.log('ok      a file from the browser');
 
   const asked = async answer => {
-    await page.click('input[value=local]');
-    await page.click('button');
+    await page.click('[data-source=local]');
+    await page.click('#install');
     await page.waitForSelector('text=请在 Windows 弹出的提示中选择');
     if (answer !== 'refused') await picture('permission');
     fs.rmSync(path.join(hives, 'request'));
@@ -99,6 +132,9 @@ try {
   gateway = start('gateway.py', `webnt-setup-${process.pid}`);
   await page.waitForFunction(() => document.getElementById('screen')?.width === 640);
   console.log('ok      the desktop comes by itself, without the password again');
+  await page.mouse.move(640, 2);
+  await page.waitForTimeout(400);
+  await picture('full');
 } finally {
   await browser.close();
   for (const p of [setup, gateway, session]) p?.kill();

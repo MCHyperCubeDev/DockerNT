@@ -1,4 +1,4 @@
-# Run WebNT on x64
+# Run dockerNT on x64
 
 The package has our own programs only, once as a container image and once to run directly. Windows comes from one of two places the
 first time, and is kept in a Docker volume, `webnt-data`, or directly in `~/.local/share/webnt`:
@@ -15,8 +15,8 @@ All of them need a license for Windows 11.
 
 |  | With Docker | Directly |
 | --- | --- | --- |
-| Windows | [Docker Desktop](https://www.docker.com/products/docker-desktop/), then `webnt.cmd` | WSL 2 with Ubuntu 24.04 (`wsl --install -d Ubuntu-24.04`), then `webnt.cmd -Direct` |
-| Linux or WSL | `./webnt.sh` | `./webnt.sh --direct` |
+| Windows | [Docker Desktop](https://www.docker.com/products/docker-desktop/), then `dockernt.cmd` | WSL 2 with Ubuntu 24.04 (`wsl --install -d Ubuntu-24.04`), then `dockernt.cmd -Direct` |
+| Linux or WSL | `./dockernt.sh` | `./dockernt.sh --direct` |
 
 Without an option they take Docker where it is there. The first time, their page asks where Windows
 comes from. Running directly needs Python 3; the
@@ -26,6 +26,13 @@ They show the address and the password of the page. `stop`, `reinstall` and `uni
 `--source`, `--port` and `--language` (`-Source`, `-Port`) the options. On a server the port is not open to others: reach it with
 `ssh -L 8080:127.0.0.1:8080 SERVER`.
 
+## The graphics card
+
+Programs that use Direct3D 11, such as Edge and Chrome, draw with the graphics card of the computer whose browser shows the desktop,
+if that browser has WebGPU. Otherwise the processor draws, as it does with `?gpu=0` at the end of the page's address. Programs decide
+that when they start: close them and open them again after changing it. The bar at the upper edge of the page says whether the card draws,
+and if not, why.
+
 ## How the page gets the files of this computer
 
 A browser cannot give a page `C:\Windows`, and a container gets no more folders once it runs. So the first time the starting
@@ -34,7 +41,7 @@ the copy of its registry when the page wants it. When Windows is installed that 
 
 ## What `local` reads
 
-- The containers see `C:\Windows`, `C:\Users\Default`, the common Start menu and the copy of the registry, all read-only, and only
+- The containers see `C:\Windows`, `C:\Users\Default`, the common Start menu, Edge's program folder and the copy of the registry, all read-only, and only
   while the files are copied. The desktop itself runs without any folder of the computer.
 - A running Windows keeps its registry locked. An administrator can have it write a copy (`reg save`), so Windows asks for
   permission once. `SYSTEM`, `SOFTWARE` and `DEFAULT` are copied to a temporary folder and deleted when they are in the volume.
@@ -50,6 +57,36 @@ includes `/mnt/c`. In a container they see the container only:
 `--cap-drop ALL --security-opt no-new-privileges`, as user 1000, under Docker's own seccomp filter: the kernel needs no more. The
 port is published on 127.0.0.1 only.
 
+## On a platform that runs images
+
+`ghcr.io/mchypercubedev/dockernt` is the same image, with nothing of Windows in it; `scripts/check_image.py` looks for that, and for
+passwords and tokens, before it is published. Its own command, `serve`, shows the setup page until Windows is there and the desktop from
+then on. Of the sources a platform has `download` and an uploaded file.
+
+| | |
+| --- | --- |
+| Port | 8080, or what `PORT` says; HTTP and WebSocket |
+| Storage | `/data`, 15 GB: 10.7 GB while it installs, 4.6 GB afterwards |
+| Memory | 4 GB |
+| `DOCKERNT_PASSWORD` | the page's password: 12 characters or more, not only digits, 6 different ones; without it one is made up and written to the log |
+| `TZ` | the time zone, such as `Asia/Shanghai`; without it UTC |
+| `DOCKERNT_GPU` | `0`: the processor always draws |
+| `DOCKERNT_ADDRESS` | the page's address, only if the log says that a proxy hides it |
+
+The project was WebNT before 1.0: the settings are also taken as `WEBNT_PASSWORD` and so on, and the container, the volume and the
+folder keep that name, so that an installed Windows stays.
+
+Before it asks for Windows, it looks whether Windows programs can run there at all (`pocketnt --check DIR`), and says in the log and on
+the page what is missing. Nothing but the login page can be reached without the password; a login lasts 30 days or until one logs out,
+and one password a second can be tried.
+
+It needs no rights: as root it only takes over `/data`, then goes on as user 1000. Sandboxes that emulate Linux, such as gVisor, have
+not been tried with Windows.
+
 ## Build
 
-`scripts/build_package.sh` on Ubuntu 24.04 makes `build/package/webnt-x64.zip`. `.github/workflows/webnt-package.yml` runs both ways.
+`scripts/build_package.sh` on Ubuntu 24.04 makes `build/package/dockernt-VERSION-x64.zip`. `.github/workflows/webnt-package.yml` runs both ways.
+
+The pages (password, setup, the full-screen button) are in `web/ui`, made with Vue and
+[WinUIonWeb](https://github.com/Furry-Xiyi/WinUIonWeb) (MIT). `scripts/build_pages.sh` builds them into `web/desktop/ui`, with the
+licenses in `LICENSES.txt`; nothing is loaded from elsewhere when they run.

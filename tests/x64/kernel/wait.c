@@ -1,5 +1,6 @@
 // Runs until somebody ends it (many.py).
 #define EXPORTED static
+#define STUBS "0x10000"
 #include "services.h"
 SERVICES
 u32 entry(void) {

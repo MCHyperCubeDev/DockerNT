@@ -4,5 +4,6 @@ EXPORTS
     DllCanUnloadNow = PntCanUnloadNow
     DllGetClassObject = PntGetClassObject
     DriverProc = PntDriverProc
+    ServiceMain = PntServiceMain
     wodMessage = PntWodMessage
     widMessage = PntWidMessage

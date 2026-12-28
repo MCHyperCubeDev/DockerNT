@@ -47,9 +47,29 @@ if(ANDROID)
     -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
   target_link_options(pntgpu PRIVATE --target=aarch64-linux-android33 -static-libstdc++)
   target_link_libraries(pntgpu PRIVATE vulkan)
-  # The process with the phone's audio.
-  add_executable(pntsound ../driver/sound/main.cpp)
-  target_compile_options(pntsound PRIVATE -Wall -Wextra)
+endif()
+
+# The process that mixes what programs play; on a phone it has the audio, too.
+add_executable(pntsound ../driver/sound/main.cpp)
+target_compile_options(pntsound PRIVATE -Wall -Wextra)
+if(ANDROID)
   target_link_options(pntsound PRIVATE -static-libstdc++)
   target_link_libraries(pntsound PRIVATE aaudio log)
+else()
+  target_link_options(pntsound PRIVATE -static)
+endif()
+
+# On a computer the browser that shows the desktop has the GPU: this passes on to it what programs draw.
+if(NOT ANDROID AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+  file(GLOB PNTGPU_SOURCES CONFIGURE_DEPENDS ../driver/webgpu/*.cpp)
+  find_package(Threads REQUIRED)
+  add_executable(pntgpu ${PNTGPU_SOURCES} ../driver/gpu/bptc.cpp)
+  target_compile_options(pntgpu PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+  target_link_options(pntgpu PRIVATE -static)
+  target_link_libraries(pntgpu PRIVATE Threads::Threads)
+  find_library(ZLIB_STATIC libz.a)  # zlib1g-dev; without it what goes to the browser is not packed
+  if(ZLIB_STATIC)
+    target_compile_definitions(pntgpu PRIVATE WEBNT_ZLIB)
+    target_link_libraries(pntgpu PRIVATE ${ZLIB_STATIC})
+  endif()
 endif()

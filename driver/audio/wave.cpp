@@ -251,7 +251,7 @@ extern "C" DWORD WINAPI PntWodMessage(UINT, UINT message, DWORD_PTR user, DWORD_
         case WODM_GETDEVCAPS: {
             WAVEOUTCAPSW c{};
             c.wMid = MM_MICROSOFT, c.wPid = MM_MSFT_WDMAUDIO_WAVEOUT, c.vDriverVersion = 0x0A00;
-            lstrcpyW(c.szPname, L"Speakers (Android)");
+            lstrcpyW(c.szPname, L"Speakers (" PNT_HOST L")");
             c.dwFormats = kFormats, c.wChannels = 2;
             c.dwSupport = WAVECAPS_VOLUME | WAVECAPS_LRVOLUME | WAVECAPS_SAMPLEACCURATE;
             memcpy(reinterpret_cast<void*>(p1), &c, std::min<size_t>(p2, sizeof c));
@@ -287,7 +287,7 @@ extern "C" DWORD WINAPI PntWidMessage(UINT, UINT message, DWORD_PTR user, DWORD_
         case WIDM_GETDEVCAPS: {
             WAVEINCAPSW c{};
             c.wMid = MM_MICROSOFT, c.wPid = MM_MSFT_WDMAUDIO_WAVEIN, c.vDriverVersion = 0x0A00;
-            lstrcpyW(c.szPname, L"Microphone (Android)");
+            lstrcpyW(c.szPname, L"Microphone (" PNT_HOST L")");
             c.dwFormats = kFormats, c.wChannels = 2;
             memcpy(reinterpret_cast<void*>(p1), &c, std::min<size_t>(p2, sizeof c));
             return MMSYSERR_NOERROR;

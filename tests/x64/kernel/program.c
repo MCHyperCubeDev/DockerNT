@@ -1,6 +1,7 @@
 // Runs under the kernel itself, with ntdll.c for Windows' ntdll: system calls with many arguments, floating point
 // state, exceptions, APCs, threads, and another thread's registers.
 #define EXPORTED static
+#define STUBS "0x10000"
 #include "services.h"
 SERVICES
 typedef u64 (*Call)();

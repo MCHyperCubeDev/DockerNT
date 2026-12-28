@@ -5,8 +5,8 @@ It is **not** a Windows virtual machine, an OS installation or Wine/QEMU.
 
 ## Verified milestones
 
-- [Native kernel boot, real Microsoft cmd.exe, About dialog and WebGPU presentation](https://github.com/MCHyperCubeDev/WebNT/actions/runs/52127871201)
-- [Live HTTP frame delivery and browser click dismissing real winver.exe](https://github.com/MCHyperCubeDev/WebNT/actions/runs/52129021601)
+- [Native kernel boot, real Microsoft cmd.exe, About dialog and WebGPU presentation](https://github.com/MCHyperCubeDev/DockerNT/actions/runs/52127871201)
+- [Live HTTP frame delivery and browser click dismissing real winver.exe](https://github.com/MCHyperCubeDev/DockerNT/actions/runs/52129021601)
 
 Windows 11 26H2, OS build 26300.9457, was imported from verified Microsoft media;
 the genuine x64 command interpreter and Win32 About dialog ran on Linux.

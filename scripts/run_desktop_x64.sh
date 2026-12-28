@@ -7,6 +7,8 @@ cd "$1"
 shift
 name=${WEBNT_SESSION:-webnt-$$}
 mkdir -p out
+# Programs draw with the GPU of the computer whose browser is there (web/desktop/gateway.py); WEBNT_GPU=0: never.
+[ "${WEBNT_GPU:-}" = 0 ] || export WEBNT_GPU=$name.gpu
 env -u WEBNT_PASSWORD -u WEBNT_COOKIE ./pocketnt --root rootfs --log out/desktop.log "${WEBNT_LOG:--v}" --no-console --session "$name" > out/desktop.txt 2>&1 < /dev/null &
 kernel=$!
 trap 'kill $kernel 2>/dev/null' EXIT

@@ -8,13 +8,23 @@ WEBNT_PASSWORD or made up and printed; and without a certificate it only listens
 or give --cert and --key. Needs nothing but Python.
 
 What goes over the WebSocket. To the browser, text: the session's own lines (kernel/src/win32k/host.cpp), of which it
-uses q, p, w, n and x, and "f <width> <height>" for the size of the screen. To the browser, binary: x, y, width and
-height as 16-bit little-endian numbers, then the pixels (BGRX) deflated. From the browser: "a" for each picture it has
-drawn, "z <width> <height>" for the size it wants, and input lines (kernel/src/win32k/input.cpp).
+uses q, p, w, n and x, "f <width> <height>" for the size of the screen, and "s <percent>" for how large Windows draws. To
+the browser, binary: what changed, always whole: x, y, width, height, the rows in a strip and the number of strips as 16-bit
+little-endian numbers, the length of each strip as 32-bit ones, then the strips, their pixels (BGRX) deflated. Or four zeros,
+then sound: 48000 frames a second, left and right as 16-bit little-endian numbers. From the browser: "s 1" when it can play
+sound and "s 0" when not, "a" for each picture it has
+drawn, "z <width> <height>" for the size it wants, "g" when it can draw with WebGPU, and input lines (kernel/src/win32k/input.cpp).
+
+Programs that use Direct3D are drawn by the browser's GPU, while it has one. pntgpu (driver/webgpu), a process for each such
+program, connects to the abstract socket "NAME.gpu"; the browser is told "g <number>" and opens the WebSocket /gpu/<number>
+for it, whose bytes go to pntgpu and back as they are. Without that socket programs draw with the processor.
 """
 import argparse
 import asyncio
 import base64
+import collections
+import contextlib
+import fcntl
 import hashlib
 import hmac
 import http
@@ -30,15 +40,42 @@ import sys
 import time
 import urllib.parse
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SCRIPT = 'text/javascript; charset=utf-8'
-PUBLIC = {'/text.js': ('text.js', SCRIPT)}  # for the page that asks for the password too
+# For the page that asks for the password too. ui/ is what scripts/build_pages.sh makes of web/ui.
+PUBLIC = {'/text.js': ('text.js', SCRIPT)} | {
+    f'/ui/{f.name}': (f'ui/{f.name}', SCRIPT if f.suffix == '.js' else 'text/css; charset=utf-8')
+    for f in (HERE / 'ui').glob('*') if f.suffix in ('.js', '.css')}
+STAY = 30 * 24 * 3600     # seconds until the password is asked for again
 MOST = 1 << 20          # bytes in one message from the browser: the clipboard's text is the longest
-UNSEEN = 2              # pictures on the way that the browser has not drawn yet
+STRIPS = max(1, min(4, os.cpu_count() or 1))  # of a large picture, packed at the same time
+
+
+def user_of(sock):
+    return struct.unpack('3i', sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1]
+
+
+def _ours():  # not os.getuid(): kernel/src/hostinfo.hpp, same_user
+    a, b = socket.socketpair()
+    with a, b:
+        return user_of(a)
+
+
+OURS = _ours()
+PIECE = 1 << 18         # bytes that go on at a time between pntgpu and the browser
 # What a browser may say to the session. Starting programs (r) is not among it: that is what the desktop is for.
 ALLOWED = re.compile(r'(?:k \d{1,3} [01]|c \d{1,7}|m -?\d{1,5} -?\d{1,5} [0-7]|[wh] -?\d{1,5}|z \d{1,4} \d{1,4}|f|[tp] [^\r\n\0]*)')
+
+
+PACKERS = ThreadPoolExecutor(STRIPS)
+
+
+def packed(pixels):
+    pack = zlib.compressobj(1)
+    return pack.compress(pixels) + pack.flush()
 
 
 class Session:
@@ -49,7 +86,11 @@ class Session:
         self.sock.connect('\0' + name)
         self.sock.setblocking(False)
         self.rest = b''
+        self.fds = []
         self.memory = None
+        self.frame = -1
+        self.sound = None       # what programs play: rate, frames in the ring, where their count is, where the ring is
+        self.sound_memory = None
         self.width = self.height = self.stride = self.offset = 0
 
     async def send(self, line):
@@ -73,37 +114,135 @@ class Session:
                 return None
             if not data:
                 return None
+            self.fds += fds         # one for each line that says so, in their order
             *whole, self.rest = (self.rest + data).split(b'\n')
             out = [line.decode('utf-8', 'replace') for line in whole]
             for line in out:
                 if line.startswith('f '):
                     self.width, self.height, self.stride, self.offset = map(int, line.split()[1:5])
-            for fd in fds:
-                if self.memory:
-                    self.memory.close()
-                self.memory = mmap.mmap(fd, os.fstat(fd).st_size, mmap.MAP_SHARED, mmap.PROT_READ)
-                os.close(fd)
+                    self.forget()
+                    self.frame = self.fds.pop(0)  # stays open, for its lock
+                    self.memory = self.mapped(self.frame)
+                elif line.startswith('S '):
+                    self.sound = tuple(map(int, line.split()[1:5]))
+                    if self.sound_memory:
+                        self.sound_memory.close()
+                    fd = self.fds.pop(0)
+                    self.sound_memory = self.mapped(fd)
+                    os.close(fd)
             if out:
                 return out
 
-    def picture(self, x, y, w, h):
-        rows = memoryview(self.memory)
+    @staticmethod
+    def mapped(fd):
+        return mmap.mmap(fd, os.fstat(fd).st_size, mmap.MAP_SHARED, mmap.PROT_READ)
+
+    def played(self):
+        """How many frames of sound there have ever been."""
+        return struct.unpack_from('<Q', self.sound_memory, self.sound[2])[0]
+
+    def sounds(self, first, last):
+        _, size, _, ring = self.sound
+        a, b = first % size, last % size
+        parts = [(a, b)] if a < b else [(a, size), (0, b)]
+        return b''.join(self.sound_memory[ring + x * 4:ring + y * 4] for x, y in parts)
+
+    @contextlib.contextmanager
+    def still(self):
+        """While in it the host does not draw (kernel/src/win32k/host.cpp: Drawing). It waits, so only for as long as copying takes."""
+        fcntl.lockf(self.frame, fcntl.LOCK_SH, 1)
         try:
-            pack = zlib.compressobj(1)
-            parts = [struct.pack('<4H', x, y, w, h)]
-            for row in range(y, y + h):
-                at = self.offset + row * self.stride + x * 4
-                parts.append(pack.compress(rows[at:at + w * 4]))
-            parts.append(pack.flush())
-            return b''.join(parts)
+            yield
         finally:
-            rows.release()
+            fcntl.lockf(self.frame, fcntl.LOCK_UN, 1)
+
+    def copy(self, x, y, w, h):
+        """The pixels there, all of one moment; None if the frame has another size than we were told last."""
+        with self.still():
+            if struct.unpack_from('<2I', self.memory, 4) != (self.width, self.height):
+                return None
+            at = self.offset + y * self.stride + x * 4
+            if w * 4 == self.stride:
+                return self.memory[at:at + h * self.stride]
+            return b''.join([self.memory[row:row + w * 4] for row in range(at, at + h * self.stride, self.stride)])
+
+    async def picture(self, x, y, w, h):
+        loop = asyncio.get_running_loop()
+        try:
+            pixels = await loop.run_in_executor(None, self.copy, x, y, w, h)
+        except (ValueError, TypeError, OSError):  # another frame has come meanwhile
+            pixels = None
+        if pixels is None:
+            return None
+        rows = h if w * h < 1 << 16 else -(-h // STRIPS)
+        whole = memoryview(pixels)
+        strips = await asyncio.gather(*(loop.run_in_executor(PACKERS, packed, whole[at:at + rows * w * 4])
+                                        for at in range(0, len(pixels), rows * w * 4)))
+        return b''.join([struct.pack(f'<6H{len(strips)}I', x, y, w, h, rows, len(strips), *map(len, strips)), *strips])
+
+    def forget(self):
+        if self.memory:
+            self.memory.close()
+            os.close(self.frame)
+            self.memory = None
 
     def close(self):
         self.sock.close()
-        if self.memory:
-            self.memory.close()
-            self.memory = None
+        self.forget()
+        for fd in self.fds:
+            os.close(fd)
+        if self.sound_memory:
+            self.sound_memory.close()
+        self.fds, self.sound_memory = [], None
+
+
+class Line:
+    """How much is on the way to the browser. Two pictures always may be: one is drawn while the next one comes. To someone far
+    away that would be few pictures a second, so more may be as long as they do not wait for each other on the way: what waits
+    there is old when it is seen. That shows in how long the answers take, compared with the shortest time lately."""
+
+    LEAST, MOST_PICTURES = 1 << 17, 40
+    WAIT = 0.04         # seconds that a picture may take longer than the quickest one
+    LATELY = 10         # seconds
+
+    def __init__(self):
+        self.sent = collections.deque()  # when, and how many bytes
+        self.bytes = self.last = 0
+        self.budget = self.LEAST
+        self.held = False    # the budget was too small for what there was
+        self.cut = 0.0       # when it was last made smaller
+        self.quickest = [(0.0, float('inf'))] * 2  # of this span of time and of the one before
+
+    def ready(self):
+        if len(self.sent) < 2:
+            return True
+        if len(self.sent) < self.MOST_PICTURES and self.bytes + self.last <= self.budget:
+            return True
+        self.held = True
+        return False
+
+    def send(self, size):
+        self.sent.append((time.monotonic(), size))
+        self.bytes += size
+        self.last = size
+
+    def drawn(self):
+        if not self.sent:
+            return
+        now = time.monotonic()
+        then, size = self.sent.popleft()
+        self.bytes -= size
+        took = now - then
+        if now - self.quickest[0][0] > self.LATELY / 2:
+            self.quickest = [(now, took), self.quickest[0]]
+        elif took < self.quickest[0][1]:
+            self.quickest[0] = (self.quickest[0][0], took)
+        if took > min(q for _, q in self.quickest) + self.WAIT:
+            if now - self.cut > took:  # once for all that were on the way
+                self.budget, self.cut = max(self.LEAST, min(self.budget, self.bytes + size) * 3 // 4), now
+        elif self.held:
+            self.budget = min(self.budget + size, 1 << 24)
+            self.held = False
 
 
 class WebSocket:
@@ -151,28 +290,108 @@ class WebSocket:
                     return whole.decode('utf-8', 'replace')
 
 
+class Gpus:
+    """What the programs of a session draw with: the browser that looks at it."""
+    count = 0                  # of all browsers: the desktop may still show pictures of programs that had the last one
+
+    def __init__(self, tell, lost):
+        self.tell = tell       # a line to the browser
+        self.lost = lost       # called when a program has lost what it had in the browser before
+        self.waiting = {}      # by number: the program's reader and writer, until the browser has come for them
+        self.open = set()      # everybody's writers
+        self.server = None
+        self.packs = set()     # the numbers of those that can pack what they send (RFC 7692)
+
+    async def start(self, name, able):
+        """Without a GPU (not able) there is another socket: only for programs that had one, to know that somebody is here again."""
+        with contextlib.suppress(OSError):
+            self.server = await asyncio.start_unix_server(self.program, '\0' + name + ('.gpu' if able else '.gpu-none'), limit=PIECE)
+
+    async def program(self, reader, writer):
+        uid = user_of(writer.get_extra_info('socket'))
+        self.open.add(writer)
+        taken = asyncio.get_running_loop().create_future()
+        number = None
+        try:
+            # The kernel connects too, and leaves at once: it only looks whether anybody is here.
+            if uid != OURS:
+                return
+            hello = await asyncio.wait_for(reader.readline(), 5)
+            if hello == b'lost\n':
+                return await self.lost()
+            if hello not in (b'gpu\n', b'gpu deflate\n'):
+                return
+            number = Gpus.count = Gpus.count + 1
+            self.waiting[number] = reader, writer, taken
+            if b'deflate' in hello:
+                self.packs.add(number)
+            await self.tell(f'g {number}')
+            await asyncio.wait_for(asyncio.shield(taken), 15)
+            await writer.wait_closed()
+        except (OSError, asyncio.TimeoutError):
+            pass
+        finally:
+            self.waiting.pop(number, None)
+            self.packs.discard(number)
+            self.open.discard(writer)
+            writer.close()
+
+    async def browser(self, number, reader, writer):
+        there, back, taken = self.waiting.pop(number)
+        taken.set_result(True)
+        self.open.add(writer)
+
+        async def pump(a, b):
+            while data := await a.read(PIECE):
+                b.write(data)
+                await b.drain()
+        tasks = [asyncio.ensure_future(pump(reader, back)), asyncio.ensure_future(pump(there, writer))]
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for t in tasks:
+                t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            self.open.discard(writer)
+            back.close()
+
+    def stop(self):
+        if self.server:
+            self.server.close()
+        for writer in self.open:
+            writer.transport.abort()
+
+
 class Gateway:
-    PAGES = {'/': ('index.html', 'text/html; charset=utf-8'), '/desktop.js': ('desktop.js', SCRIPT)}
+    PAGES = {'/': ('index.html', 'text/html; charset=utf-8'), '/desktop.js': ('desktop.js', SCRIPT), '/gpu.js': ('gpu.js', SCRIPT),
+             '/sound.js': ('sound.js', SCRIPT)}
 
     def __init__(self, name, password, secure, cookie=None):
         self.name, self.password, self.secure = name, password, secure
         self.cookie = cookie or secrets.token_urlsafe(32)
         self.viewer = None     # the task that serves who looks at the moment
+        self.gpus = None       # and what can be drawn with there
         self.wrong = 0.0       # until when no password is tried
 
     async def answer(self, writer, status, body=b'', kind='text/plain; charset=utf-8', more=()):
         head = [f'HTTP/1.1 {status} {http.HTTPStatus(status).phrase}', f'Content-Type: {kind}', f'Content-Length: {len(body)}',
                 'Connection: close', 'Cache-Control: no-store', 'X-Content-Type-Options: nosniff', 'X-Frame-Options: DENY',
                 'Referrer-Policy: no-referrer',
-                "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; "
+                "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src data:; img-src data:; connect-src 'self'; "
                 "form-action 'self'; base-uri 'none'; frame-ancestors 'none'", *more]
         writer.write('\r\n'.join(head).encode() + b'\r\n\r\n' + body)
         await writer.drain()
 
+    def pass_until(self, end):
+        """The cookie of who gave the password. It ends by itself, also where somebody kept a copy."""
+        return f'{end}.{hmac.new(self.cookie.encode(), str(end).encode(), "sha256").hexdigest()}'
+
     def known(self, headers):
         for part in headers.get('cookie', '').split(';'):
             name, _, value = part.strip().partition('=')
-            if name == 'webnt' and hmac.compare_digest(value.encode(), self.cookie.encode()):
+            end = value.partition('.')[0]
+            if name == 'webnt' and re.fullmatch('[0-9]{1,12}', end) and int(end) > time.time() \
+                    and hmac.compare_digest(value.encode(), self.pass_until(end).encode()):
                 return True
         return False
 
@@ -194,6 +413,8 @@ class Gateway:
     async def request(self, reader, writer, method, path, headers):
         if path == '/login' and method == 'POST':
             return await self.login(reader, writer, headers)
+        if path == '/logout' and method == 'POST':
+            return await self.answer(writer, 303, more=['Location: /', 'Set-Cookie: webnt=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0'])
         if method != 'GET':
             return await self.answer(writer, 405)
         if path in PUBLIC:
@@ -207,6 +428,8 @@ class Gateway:
             return await self.answer(writer, 200, json.dumps(self.told()).encode(), 'application/json')
         if path == '/session' and self.name:
             return await self.session(reader, writer, headers)
+        if path.startswith('/gpu/'):
+            return await self.gpu(reader, writer, headers, path[5:])
         if path not in self.PAGES:
             return await self.answer(writer, 404)
         name, kind = self.PAGES[path]
@@ -226,18 +449,44 @@ class Gateway:
         await asyncio.sleep(wait)
         if not hmac.compare_digest(form.get('password', [''])[0].encode(), self.password.encode()):
             return await self.answer(writer, 303, more=['Location: /#wrong'])
-        cookie = f'Set-Cookie: webnt={self.cookie}; Path=/; HttpOnly; SameSite=Strict' + ('; Secure' if self.secure else '')
+        # A proxy in front of this may be what has the certificate.
+        secure = self.secure or headers.get('x-forwarded-proto', '').partition(',')[0].strip() == 'https'
+        cookie = f'Set-Cookie: webnt={self.pass_until(int(time.time()) + STAY)}; Path=/; HttpOnly; SameSite=Strict; Max-Age={STAY}' + ('; Secure' if secure else '')
         await self.answer(writer, 303, more=['Location: /', cookie])
 
-    async def session(self, reader, writer, headers):
+    async def upgrade(self, writer, headers, pack=False):
+        """Makes a WebSocket of the connection; false when it is not to be one."""
         key = headers.get('sec-websocket-key')
         origin = urllib.parse.urlsplit(headers.get('origin', '')).netloc
         if headers.get('upgrade', '').lower() != 'websocket' or not key:
-            return await self.answer(writer, 400)
-        if origin != headers.get('host'):  # another site's page, with the user's cookie
-            return await self.answer(writer, 403)
+            await self.answer(writer, 400)
+            return False
+        # Not for another site's page, with the user's cookie. A proxy may ask for another host than the browser did, and says so
+        # in a header that no page can set for a WebSocket. For one that does not say so there is WEBNT_ADDRESS.
+        if origin not in (headers.get('host'), headers.get('x-forwarded-host'), os.environ.get('WEBNT_ADDRESS') or None):
+            print(f'failed: a page of {origin!r} asked for the desktop of {headers.get("host")!r}. If that is the address of this page, '
+                  'set DOCKERNT_ADDRESS to it.', file=sys.stderr, flush=True)
+            await self.answer(writer, 403)
+            return False
         accept = base64.b64encode(hashlib.sha1((key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()
-        writer.write(f'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n'.encode())
+        head = ['HTTP/1.1 101 Switching Protocols', 'Upgrade: websocket', 'Connection: Upgrade', f'Sec-WebSocket-Accept: {accept}']
+        if pack:
+            head.append('Sec-WebSocket-Extensions: permessage-deflate; client_no_context_takeover')
+        writer.write('\r\n'.join([*head, '', '']).encode())
+        return True
+
+    async def gpu(self, reader, writer, headers, number):
+        if not self.gpus or not number.isdigit() or int(number) not in self.gpus.waiting:
+            return await self.answer(writer, 404)
+        # Packing takes time, which only a real network makes up for.
+        near = urllib.parse.urlsplit('//' + headers.get('host', '')).hostname in ('127.0.0.1', 'localhost', '::1')
+        pack = os.environ.get('WEBNT_GPU_PACK', '0' if near else '1') != '0' and int(number) in self.gpus.packs
+        if await self.upgrade(writer, headers, pack and 'permessage-deflate' in headers.get('sec-websocket-extensions', '')):
+            await self.gpus.browser(int(number), reader, writer)
+
+    async def session(self, reader, writer, headers):
+        if not await self.upgrade(writer, headers):
+            return
         web = WebSocket(reader, writer)
         if self.viewer:  # the desktop has one size: who comes last has it
             self.viewer.cancel()
@@ -255,12 +504,19 @@ class Gateway:
             session = Session(self.name)
         except OSError:
             return await web.send('x 0')
+        # How large Windows draws, in percent: the page shows as many of its pixels in one of the browser's.
+        dpi = os.environ.get('POCKETNT_DPI', '')
+        await web.send(f's {int(dpi) * 100 // 96 if dpi.isdigit() else 100}')
+        gpus = Gpus(web.send, lambda: session.send('G'))
         dirty = None            # what changed and has not been sent
-        free = UNSEEN
+        layout = None           # where the browser's own pictures go: with the holes for them, or right before them
+        packing = False
+        way = Line()
+        listens = False
         wake = asyncio.Event()
 
         async def from_session():
-            nonlocal dirty
+            nonlocal dirty, layout
             while (lines := await session.lines()) is not None:
                 for line in lines:
                     if line.startswith('f '):
@@ -270,34 +526,83 @@ class Gateway:
                         x, y, w, h = map(int, line.split()[1:5])
                         l, t, r, b = dirty or (x, y, x + w, y + h)
                         dirty = (min(l, x), min(t, y), max(r, x + w), max(b, y + h))
-                    elif line[:2] in ('q ', 'p ', 'w ', 'n ', 'x '):
+                    elif line.startswith('b '):
+                        if line.startswith('b 1') or dirty or packing or layout:
+                            layout = line
+                        else:
+                            await web.send(line)
+                    elif line[:2] in ('k ', 'q ', 'p ', 'w ', 'n ', 'x '):
                         await web.send(line)
                 wake.set()
 
         async def from_browser():
-            nonlocal free
+            nonlocal listens
             while (text := await web.receive()) is not None:
                 if text == 'a':
-                    free = min(free + 1, UNSEEN)
+                    way.drawn()
                     wake.set()
+                elif text in ('g', 'g 0') and not gpus.server:
+                    self.gpus = gpus
+                    await gpus.start(self.name, text == 'g' and os.environ.get('WEBNT_GPU') != '0')
+                    await session.send('G')  # should a program not have noticed yet that the last one has gone
+                elif text in ('s 0', 's 1'):
+                    listens = text == 's 1'
+                    if listens and not session.sound:
+                        await session.send('S')
                 elif ALLOWED.fullmatch(text):
                     await session.send(text)
 
         async def pictures():
-            nonlocal dirty, free
+            nonlocal dirty, layout, packing
             while True:
                 await wake.wait()
                 wake.clear()
-                if not dirty or not free or not session.memory:
+                if not dirty or not session.memory or not way.ready():
                     continue
                 l, t, r, b = dirty
                 l, t, r, b = max(l, 0), max(t, 0), min(r, session.width), min(b, session.height)
-                dirty = None
+                dirty, mine, layout = None, layout, None
                 if l < r and t < b:
-                    free -= 1
-                    await web.send(session.picture(l, t, r - l, b - t))
+                    size = session.width, session.height
+                    packing = True
+                    data = await session.picture(l, t, r - l, b - t)
+                    packing = False
+                    if data and size == (session.width, session.height):
+                        if mine:
+                            await web.send(mine)
+                        way.send(len(data))
+                        await web.send(data)
+                    else:  # it has another size now, and all of it is to be drawn
+                        dirty = (0, 0, session.width, session.height)
+                        layout = layout or mine
+                        wake.set()
+                        continue
+                else:
+                    layout = layout or mine
+                if layout and not dirty:
+                    line, layout = layout, None
+                    await web.send(line)
 
-        tasks = [asyncio.ensure_future(f()) for f in (from_session, from_browser, pictures)]
+        async def sounds():
+            at = None           # the first frame that has not been sent
+            silent = 0
+            while True:
+                await asyncio.sleep(0.02)
+                if not listens or not session.sound_memory:
+                    at = None
+                    continue
+                rate, now = session.sound[0], session.played()
+                if at is None or now - at > rate // 4:  # the connection was too slow: what is late is left out
+                    at = now
+                if now == at:
+                    continue
+                data = session.sounds(at, now)
+                silent = silent + now - at if data.count(0) == len(data) else 0
+                at = now
+                if silent < rate // 2:  # programs play silence for hours
+                    await web.send(bytes(8) + data)
+
+        tasks = [asyncio.ensure_future(f()) for f in (from_session, from_browser, pictures, sounds)]
         try:
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             if tasks[0] in done:
@@ -308,6 +613,7 @@ class Gateway:
             for t in tasks:
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            gpus.stop()
             session.close()
 
 

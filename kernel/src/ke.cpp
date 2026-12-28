@@ -21,6 +21,7 @@
 
 #include "console.hpp"
 #include "file.hpp"
+#include "hostinfo.hpp"
 #include "log.hpp"
 #include "nt/condrv.hpp"
 #include "nt/alpc.hpp"
@@ -869,10 +870,8 @@ void listen_loop(int listener) {
             if (errno == EINTR || errno == ECONNABORTED) continue;
             return;
         }
-        ucred who{};
-        socklen_t n = sizeof who;
         Message q, a;
-        if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &who, &n) == 0 && who.uid == getuid() && receive_message(fd, q)) {
+        if (same_user(fd) && receive_message(fd, q)) {
             answer(q, a);
             send_message(fd, a);
         }

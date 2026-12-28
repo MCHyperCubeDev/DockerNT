@@ -1,10 +1,13 @@
-// The process that has Android's audio. It mixes what the session's programs play into one stream
-// and hands the microphone to those that record. The kernel starts it when a stream starts to run
+// The sound process. It mixes what the session's programs play into one stream, for Android's audio,
+// and hands the microphone to those that record. Elsewhere there is no device: the mix goes at its
+// speed into the session's sound memory, where who shows the session takes it, and recordings are silent. The kernel starts it when a stream starts to run
 // (kernel/src/win32k/host.cpp), with the session's sound memory as descriptor 3; when nothing has
 // run for a while it ends by itself.
 //
 // POCKETNT_SOUND=file.wav writes what would be heard into a file instead, at the same speed.
+#ifdef __ANDROID__
 #include <aaudio/AAudio.h>
+#endif
 #include <errno.h>
 #include <linux/futex.h>
 #include <math.h>
@@ -90,6 +93,7 @@ void record(const float* mono, uint32_t n) {
     }
 }
 
+#ifdef __ANDROID__
 aaudio_data_callback_result_t play_callback(AAudioStream*, void*, void* data, int32_t n) {
     mix(static_cast<Frame*>(data), static_cast<uint32_t>(n));
     ticked();
@@ -153,6 +157,23 @@ void close_stream(AAudioStream*& s) {
     AAudioStream_requestStop(s);
     AAudioStream_close(s);
     s = nullptr;
+}
+#else
+struct AAudioStream;
+AAudioStream* open_stream(bool) { return nullptr; }
+void close_stream(AAudioStream*& s) { s = nullptr; }
+#endif
+
+// For who shows the session.
+void leave(const Frame* p, uint32_t n) {
+    const uint64_t at = g_shared->mixed.load(std::memory_order_relaxed);
+    int16_t* ring = mix_ring(g_shared);
+    for (uint32_t i = 0; i < n; ++i) {
+        int16_t* to = ring + (at + i) % kMixFrames * 2;
+        to[0] = static_cast<int16_t>(p[i].left * 32767);
+        to[1] = static_cast<int16_t>(p[i].right * 32767);
+    }
+    g_shared->mixed.store(at + n, std::memory_order_release);
 }
 
 uint64_t now_ns() {
@@ -246,7 +267,7 @@ int main() {
             while (clock_at <= now) {
                 clock_at += uint64_t(kPeriod) * 1000000000 / kRate;
                 Frame period[kPeriod];
-                if (pace_out) mix(period, kPeriod), wav.add(period, kPeriod);
+                if (pace_out) mix(period, kPeriod), wav.add(period, kPeriod), leave(period, kPeriod);
                 if (pace_in) record(nullptr, kPeriod);
                 ticked();
             }

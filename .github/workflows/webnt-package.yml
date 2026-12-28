@@ -1,36 +1,30 @@
 # The package to run WebNT with, in Docker and directly, and the two ways it gets Windows: the download, on Linux, and the files of
 # the running Windows, in WSL 2. The package has our own programs only; nothing of Windows is cached or uploaded.
 name: WebNT package
+# It takes about 80 minutes of runners, so it runs when asked: by hand, or for a push whose last commit has [package] in its message.
+# [trial] only builds the image, starts it and pushes it with the tag trial: to look at a platform that we cannot get at.
 on:
   push:
     branches: [main, 'claude/**']
-    paths:
-      - 'launch/**'
-      - 'kernel/**'
-      - 'setup/**'
-      - 'shell/**'
-      - 'web/desktop/**'
-      - 'scripts/*_package.sh'
-      - 'scripts/run_desktop_x64.sh'
-      - 'scripts/win11_x64_image*.json'
-      - 'tests/x64/*.py'
-      - '.github/workflows/webnt-package.yml'
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
   group: webnt-package-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ contains(github.event.head_commit.message, '[package]') || contains(github.event.head_commit.message, '[trial]') }}
 jobs:
   package:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[package]') || contains(github.event.head_commit.message, '[trial]')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - name: Room for Windows  # the runner's disk is nearly full of tools that we do not use
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet; df -h /
       - name: Tools
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q ninja-build ccache shellcheck
+          sudo apt-get install -y -q ninja-build ccache shellcheck zlib1g-dev
           pip install --break-system-packages ziglang==0.17.0
           printf '#!/bin/sh\nexec python3 -m ziglang "$@"\n' | sudo tee /usr/local/bin/zig >/dev/null
           sudo chmod +x /usr/local/bin/zig
@@ -41,7 +35,7 @@ jobs:
             ~/.cache/ccache
           key: webnt-compilers-${{ github.sha }}
           restore-keys: webnt-compilers-
-      - run: shellcheck launch/*.sh scripts/*_package.sh
+      - run: shellcheck launch/*.sh scripts/*_package.sh scripts/build_pages.sh
       - name: Build
         env:
           CMAKE_C_COMPILER_LAUNCHER: ccache
@@ -49,6 +43,7 @@ jobs:
         run: ./scripts/build_package.sh
       - run: python3 tests/x64/test_live.py
       - run: python3 tests/x64/test_fetch.py
+      - run: python3 tests/x64/desktop/far.py
       - name: The page that asks where Windows comes from
         run: |
           npm --prefix build/browser-tool install --no-save --ignore-scripts --no-audit --no-fund playwright@1.66.1
@@ -57,11 +52,15 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: webnt-x64
-          path: build/package/webnt/
-          retention-days: 7
+          path: build/package/dockernt/
+          retention-days: 1
+      - uses: actions/upload-artifact@v4
+        if: contains(github.event.head_commit.message, '[release]')
+        with: {name: dockernt-zip, path: build/package/dockernt-*.zip, retention-days: 1, compression-level: 0}
 
   linux:
     needs: package
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[package]')
     strategy:
       fail-fast: false
       matrix:
@@ -70,6 +69,8 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+      - name: Room for Windows  # the runner's disk is nearly full of tools that we do not use
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet; df -h /
       - uses: actions/download-artifact@v4
         with: {name: webnt-x64, path: webnt}
       - name: Tools
@@ -78,11 +79,11 @@ jobs:
           sudo sysctl kernel.yama.ptrace_scope=1  # as Ubuntu has it
       - name: Said on the command line, in English
         if: matrix.how == 'direct'
-        run: bash webnt/webnt.sh start --direct --source download --language en-US
+        run: POCKETNT_DPI=144 bash webnt/dockernt.sh start --direct --source download --language en-US
       - name: Chosen in the browser, in Chinese
         if: matrix.how == 'docker'
         run: |
-          bash webnt/webnt.sh start --docker &
+          bash webnt/dockernt.sh start --docker &
           until [[ $(docker inspect -f '{{.State.Running}}' webnt 2>/dev/null) == true ]] && curl -sfo /dev/null http://127.0.0.1:8080/; do sleep 1; done
           WEBNT_PASSWORD=$(docker exec webnt cat /data/password) python3 tests/x64/choose.py http://127.0.0.1:8080 download zh-CN
           wait $!
@@ -92,13 +93,213 @@ jobs:
           export WEBNT_PASSWORD=$(docker exec webnt cat /data/password 2>/dev/null || cat ~/.local/share/webnt/password)
           npm --prefix build/browser-tool install --no-save --ignore-scripts --no-audit --no-fund playwright@1.66.1
           build/browser-tool/node_modules/.bin/playwright install --with-deps chromium >/dev/null
-          node tests/x64/desktop/windows.mjs http://127.0.0.1:8080/ out build/browser-tool
+          if [[ ${{ matrix.how }} == direct ]]; then  # sound too: a program that plays a tone on each side
+            pip install --break-system-packages -q ziglang==0.17.0
+            mkdir -p ~/.local/share/webnt/rootfs/t
+            python3 -m ziglang c++ -target x86_64-windows-gnu -O2 -s -fno-exceptions -fno-rtti -municode -Wl,--subsystem,windows \
+              -o ~/.local/share/webnt/rootfs/t/tone.exe tests/x64/desktop/tone.cpp -lwinmm
+            session=webnt
+          fi
+          node tests/x64/desktop/windows.mjs http://127.0.0.1:8080/ out build/browser-tool ${session:-}
+      - name: After it was cut off while it wrote its caches
+        if: matrix.how == 'direct'
+        run: |
+          bash webnt/dockernt.sh stop --direct
+          find ~/.local/share/webnt/rootfs -path '*/Caches/*' -type f -printf '%s %P\n' | sort | tee /tmp/caches.txt
+          grep -q '^16384 .*cversions' /tmp/caches.txt  # what the shell maps when it starts
+          find ~/.local/share/webnt/rootfs -path '*/Caches/cversions*' -type f -exec truncate -s 0 {} +
+          bash webnt/dockernt.sh start --direct
+          mkdir out/again
+          at=~/.local/share/webnt
+          python3 scripts/desktop_picture.py webnt out/again/desktop.png --wait 90
+          python3 scripts/desktop_picture.py webnt out/again/explorer.png --run 'explorer.exe C:\Windows' --wait 60
+          cp $at/out/desktop.log out/again/
+          grep -B3 -A3 'access violation' out/again/desktop.log || true
       - uses: actions/upload-artifact@v4
         if: always()
-        with: {name: "webnt-${{ matrix.how }}-linux-logs", path: out/, if-no-files-found: warn, retention-days: 7}
+        with: {name: "webnt-${{ matrix.how }}-linux-logs", path: out/, if-no-files-found: warn, retention-days: 1}
+
+  cloud:
+    needs: package
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[package]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@v4
+      - name: Room for Windows
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet; df -h /
+      - uses: actions/download-artifact@v4
+        with: {name: webnt-x64, path: webnt}
+      - name: Tools
+        run: |
+          which nginx || { sudo apt-get update -q; sudo apt-get install -y -q nginx; }
+          docker load -i webnt/webnt-image.tar.gz
+          npm --prefix build/browser-tool install --no-save --ignore-scripts --no-audit --no-fund playwright@1.66.1
+          build/browser-tool/node_modules/.bin/playwright install --with-deps chromium >/dev/null
+      - run: |
+          sudo apt-get install -y -q proot
+          tests/x64/unpacked/test.sh
+      - run: tests/x64/cloud.sh out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: webnt-cloud-logs, path: out/, if-no-files-found: warn, retention-days: 1}
+
+  # Whoever may read the container package gets every tag in it: nothing in the earlier ones may be what does not belong there.
+  published:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[package]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          TOKEN: ${{ github.token }}
+          IMAGE: ghcr.io/${{ github.repository_owner }}/webnt
+        run: |
+          image=${IMAGE,,}
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          pull=$(curl -sf -u "$GITHUB_ACTOR:$TOKEN" "https://ghcr.io/token?service=ghcr.io&scope=repository:${image#ghcr.io/}:pull" | jq -r .token)
+          failed=0
+          for tag in $(curl -sf -H "Authorization: Bearer $pull" "https://ghcr.io/v2/${image#ghcr.io/}/tags/list?n=1000" | jq -r '.tags[]'); do
+              echo "== $tag"; docker pull -q "$image:$tag" >/dev/null; docker save "$image:$tag" | python3 scripts/check_image.py || failed=1
+          done
+          docker logout ghcr.io
+          exit $failed
+
+  # The image for platforms that take one from a registry: our own programs only.
+  publish:
+    needs: [cloud, linux, windows]
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/claude/project-thread-7p2jv0')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: webnt-x64, path: webnt}
+      - env:
+          MESSAGE: ${{ github.event.head_commit.message }}
+          TOKEN: ${{ github.token }}
+          IMAGE: ghcr.io/${{ github.repository_owner }}/webnt
+        run: |
+          image=${IMAGE,,}
+          docker load -i webnt/webnt-image.tar.gz
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          names=("$image:$GITHUB_SHA" "$image:test")
+          if [[ $MESSAGE == *'[release]'* ]]; then
+              # The old name gets it too, for those whose platform has it already.
+              version=$(cat VERSION)
+              names+=("$image:$version" "${image%/*}/dockernt:$version" "${image%/*}/dockernt:latest")
+          fi
+          for name in "${names[@]}"; do docker tag webnt "$name"; docker push -q "$name"; done
+          docker logout ghcr.io
+
+  # With [package] [release] in the message: the version in VERSION, when everything above has passed.
+  release:
+    needs: [publish, published]
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[release]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: dockernt-zip, path: zip}
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(cat VERSION)
+          (cd zip && sha256sum dockernt-*.zip | tee SHA256SUMS)
+          gh release create "v$version" zip/* --target "$GITHUB_SHA" --title "dockerNT $version" --notes-file "docs/releases/$version.md"
+
+  trial:
+    needs: package
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[trial]') && github.ref == 'refs/heads/claude/project-thread-7p2jv0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: webnt-x64, path: webnt}
+      - run: |
+          docker load -i webnt/webnt-image.tar.gz
+          sudo apt-get update -q && sudo apt-get install -y -q proot
+          tests/x64/unpacked/test.sh
+      - env:
+          TOKEN: ${{ github.token }}
+          IMAGE: ghcr.io/${{ github.repository_owner }}/webnt
+        run: |
+          image=${IMAGE,,}
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag webnt "$image:trial"
+          docker push -q "$image:trial"
+          docker logout ghcr.io
+
+  # Pushes tests/x64/probe with the tag probe, for a platform where not even trial says anything. Takes our programs from trial.
+  probe:
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[probe]') && github.ref == 'refs/heads/claude/project-thread-7p2jv0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          TOKEN: ${{ github.token }}
+          IMAGE: ghcr.io/${{ github.repository_owner }}/webnt
+        run: |
+          image=${IMAGE,,}
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker pull -q "$image:trial"
+          docker tag "$image:trial" webnt
+          docker build -t "$image:probe" tests/x64/probe
+          docker save "$image:probe" | python3 scripts/check_image.py
+          docker run -d --name probe "$image:probe"
+          sleep 8
+          docker logs probe
+          docker logs probe 2>&1 | grep -q '^The probe has ended'
+          docker push -q "$image:probe"
+          docker logout ghcr.io
+
+  # Windows where a platform unpacks the image and only makes up its paths and its user. Takes the image from trial.
+  unpacked:
+    needs: [package, trial]  # with both words in a message it takes the new image
+    if: "!failure() && !cancelled() && github.event_name == 'push' && contains(github.event.head_commit.message, '[unpacked]')"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Room for Windows
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet; df -h /
+      - name: Tools
+        env:
+          TOKEN: ${{ github.token }}
+          IMAGE: ghcr.io/${{ github.repository_owner }}/webnt
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q proot
+          npm --prefix build/browser-tool install --no-save --ignore-scripts --no-audit --no-fund playwright@1.66.1
+          build/browser-tool/node_modules/.bin/playwright install --with-deps chromium >/dev/null
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker pull -q "${IMAGE,,}:trial"
+          docker tag "${IMAGE,,}:trial" webnt
+          docker logout ghcr.io
+      - run: tests/x64/unpacked/test.sh out
 
   windows:
     needs: package
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[package]')
     runs-on: windows-2025
     timeout-minutes: 60
     defaults:
@@ -129,7 +330,7 @@ jobs:
       - name: Take the files of this Windows, chosen in the browser
         run: |
           (Get-Command docker).Source
-          $p = Start-Process cmd -ArgumentList '/c', 'webnt\webnt.cmd start -NoBrowser < nul' -NoNewWindow -PassThru
+          $p = Start-Process cmd -ArgumentList '/c', 'webnt\dockernt.cmd start -NoBrowser < nul' -NoNewWindow -PassThru
           for ($i = 0; $i -lt 180; ++$i) { try { Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8080/ | Out-Null; break } catch { Start-Sleep 1 } }
           $env:WEBNT_PASSWORD = docker exec webnt cat /data/password
           python tests\x64\choose.py http://127.0.0.1:8080 local
@@ -140,13 +341,23 @@ jobs:
       - run: wsl -d Ubuntu-24.04 -u root --exec bash scripts/test_package.sh out/docker
       - name: Again, without Docker
         run: |
-          cmd /c "webnt\webnt.cmd stop < nul"
-          cmd /c "webnt\webnt.cmd start -Direct -Source local -NoBrowser < nul"
+          cmd /c "webnt\dockernt.cmd stop < nul"
+          cmd /c "webnt\dockernt.cmd start -Direct -Source local -NoBrowser < nul"
           if ($LASTEXITCODE) { exit 1 }
           Start-Sleep 30  # WSL would have ended by then if nothing kept it
           (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8080/).StatusCode
           if (Get-ChildItem $env:TEMP -Filter 'webnt-*') { throw 'the copy of the registry is still there' }
       - run: wsl -d Ubuntu-24.04 -u root --exec bash scripts/test_package.sh out/direct /root/.local/share/webnt
+      - name: In a browser of this Windows
+        run: |
+          $env:WEBNT_PASSWORD = wsl -d Ubuntu-24.04 -u root --exec cat /root/.local/share/webnt/password
+          npm --prefix build/browser-tool install --no-save --ignore-scripts --no-audit --no-fund playwright@1.66.1
+          build\browser-tool\node_modules\.bin\playwright.cmd install chromium | Out-Null
+          node tests/x64/desktop/windows.mjs http://127.0.0.1:8080/ out build/browser-tool
+      - if: failure()
+        run: |
+          wsl -d Ubuntu-24.04 -u root --exec bash tests/x64/wsl_state.sh
+          Get-ChildItem $env:TEMP\wsl-crashes -ErrorAction SilentlyContinue
       - uses: actions/upload-artifact@v4
         if: always()
-        with: {name: webnt-x64-windows-logs, path: out/, if-no-files-found: warn, retention-days: 7}
+        with: {name: webnt-x64-windows-logs, path: out/, if-no-files-found: warn, retention-days: 1}

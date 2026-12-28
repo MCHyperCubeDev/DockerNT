@@ -83,6 +83,7 @@ struct Reader {
         for (const std::string& below : names(path)) {
             const std::string p = path + "/" + below;
             if (ends_with(path, "/wbem") && lower(below) == "repository") continue;  // in use; made again from the classes
+            if (lower(below) == "installer" && lower(path).find("/edge/application/") != std::string::npos) continue;  // all of Edge again, packed
             if (ends_with(path, "/programs") && lower(below) == "startup") continue;  // other programs'
             if (ends_with(below, ".lnk") && lower(p).find("/start menu/") != std::string::npos && !leads_to_windows(p)) continue;
             add(*n, below, p, depth - 1);
@@ -105,7 +106,7 @@ struct Reader {
             if (name.empty()) return;
             path += "/" + name;
             const bool last = b == part.size();
-            if (!last) {  // the way there may be a link: webnt.sh makes such a folder
+            if (!last) {  // the way there may be a link: dockernt.sh makes such a folder
                 char real[PATH_MAX];
                 if (!realpath(path.c_str(), real)) return;
                 path = real;

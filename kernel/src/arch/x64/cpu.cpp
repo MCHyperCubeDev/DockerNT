@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <cstdio>
 #include <cstring>
 
 #include "../../debug.hpp"
@@ -87,17 +88,37 @@ void merge_context(const Context& from, Context& to) {
     }
 }
 
-std::optional<u32> service_of_stub(u64 va) { return x64_service(gp<u8>(va), 24); }
+std::optional<u32> service_of_stub(u64 va) {
+    u8 stub[24];
+    std::memcpy(stub, gp<void>(va), sizeof stub);
+    if (stub[6] == 1) stub[6] = 0;  // hide_service was here
+    return x64_service(stub, sizeof stub);
+}
 
 // Linux 6.11 has uretprobe as 335 and 6.18 uprobe as 336. Newer kernels, and those that got the change later, let these two past
 // every seccomp filter: the first ends in SIGILL, the second fails, and we never hear of it. lsass.exe calls the first when it
 // starts, by way of bcd.dll. With a higher bit set the number is nothing to Linux, and
 // service_of_trap does not look at that bit. The page is this process's own copy.
+// A tracer sees system calls even before the filters. proot, with which some platforms run images, takes the number of
+// NtProtectVirtualMemory for chdir, finds no path at its first argument, and puts an error where the number was. So under a
+// tracer no service has a number that Linux knows.
 void hide_service(u64 va, u32 number) {
-    if (number != 335 && number != 336) return;
+    static const bool traced = [] {
+        bool is = false;
+        if (FILE* f = std::fopen("/proc/self/status", "re")) {
+            char line[256];
+            int by = 0;
+            while (std::fgets(line, sizeof line, f))
+                if (std::sscanf(line, "TracerPid: %d", &by) == 1) is = by != 0;
+            std::fclose(f);
+        }
+        if (is) PN_INFO("[syscall] somebody traces this process: Linux does not get to see Windows' numbers");
+        return is;
+    }();
+    if (number != 335 && number != 336 && !(traced && number < 0x1000)) return;
     const u64 from = align_down(va, kPage), size = align_up(va + 8, kPage) - from;
     if (mprotect(gp<void>(from), size, PROT_READ | PROT_WRITE) != 0) fatal("ntdll cannot be changed: %s", strerror(errno));
-    gp<u8>(va)[6] |= 1;  // mov eax, 1014Fh
+    gp<u8>(va)[6] |= 1;  // mov eax, 1014Fh for 14Fh
     if (mprotect(gp<void>(from), size, PROT_READ | PROT_EXEC) != 0) fatal("ntdll cannot be run: %s", strerror(errno));
 }
 
@@ -236,8 +257,7 @@ NTSTATUS go_to_callback(Start& s, u64 below, u32 api, const void* in, u32 len) {
 static u64 guest_return_stub() {
     static u64 stub = [] {
         const u64 fn = pe_export(g_ntdll.base, "NtCallbackReturn");
-        const auto service = fn ? service_of_stub(fn) : std::nullopt;
-        if (!service) fatal("ntdll has no NtCallbackReturn");
+        if (!fn || !service_of_stub(fn)) fatal("ntdll has no NtCallbackReturn");
         u8 code[] = {0x48, 0x83, 0xEC, 0x38,              // sub rsp, 38h
                      0x48, 0x89, 0x44, 0x24, 0x28,        // mov [rsp+28h], rax
                      0x4C, 0x8D, 0x54, 0x24, 0x28,        // lea r10, [rsp+28h]
@@ -245,7 +265,7 @@ static u64 guest_return_stub() {
                      0x45, 0x31, 0xC0,                    // xor r8d, r8d
                      0xB8, 0x00, 0x00, 0x00, 0x00,        // mov eax, NtCallbackReturn
                      0x0F, 0x05, 0xCC};                   // syscall; int3
-        std::memcpy(code + 23, &*service, 4);
+        std::memcpy(code + 23, gp<void>(fn + 4), 4);  // as it is there, hidden or not
         u64 base = 0, size = kPage;
         auto& as = AddressSpace::get();
         if (!nt_success(as.allocate(base, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)))

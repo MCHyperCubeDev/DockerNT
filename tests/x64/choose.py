@@ -14,7 +14,7 @@ import urllib.request
 url, source, language = (*sys.argv[1:], 'en-US')[:3]
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
 opener.open(url + '/login', urllib.parse.urlencode({'password': os.environ['WEBNT_PASSWORD']}).encode())
-request = urllib.request.Request(url + '/install', json.dumps({'source': source, 'language': language}).encode(), {'Origin': url})
+request = urllib.request.Request(url + '/install', json.dumps({'source': source, 'language': language}).encode(), {'X-WebNT': '1'})
 print('install:', opener.open(request).status, flush=True)
 before, until = None, time.monotonic() + 1500
 answered = time.monotonic()

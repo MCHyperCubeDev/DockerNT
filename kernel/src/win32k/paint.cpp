@@ -39,6 +39,23 @@ void damage(const Rect& r0) {
     if (first) s.ev.notify_all();
 }
 
+// More than there is room for, and the display looks at them for every picture it makes: it was not there for a while.
+void tell_kept(const Display::Kept& k) {
+    Display& s = display();
+    if (s.kept_count == std::size(s.kept)) {
+        u32 n = 0;
+        for (u32 i = 0; i < s.kept_count; ++i)
+            if (s.kept[i].gpu != k.gpu || s.kept[i].surface != k.surface) s.kept[n++] = s.kept[i];
+        if (n == s.kept_count) std::copy(s.kept + 1, s.kept + n, s.kept), --n;
+        s.kept[n] = k;
+        s.kept[n].count = 0;
+        s.kept_count = n + 1;
+    } else {
+        s.kept[s.kept_count++] = k;
+    }
+    s.ev.notify_all();
+}
+
 void damage(Window* w) {
     if (!w || !w->visible()) return;
     if (w->top_level()) damage_around(w->rect());

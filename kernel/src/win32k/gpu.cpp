@@ -94,6 +94,8 @@ NTSTATUS add_arena(Escape& e) {
 
 }  // namespace
 
+bool gpu_viewer_left() { return g_header && g_header->left; }
+
 NTSTATUS gpu_escape(Escape& e) {
     if (e.op == Escape::Connect) return connect(e);
     if (!g_header) return st::INVALID_PARAMETER;

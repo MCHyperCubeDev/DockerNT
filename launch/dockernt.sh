@@ -1,20 +1,21 @@
 #!/usr/bin/env bash
 # Runs the desktop on x64 Linux or in WSL, in Docker or directly.
-#   ./webnt.sh [start|stop|reinstall|uninstall] [--docker|--direct] [--source download|local|FILE] [--port 8080] [--language zh-CN]
-# Without --docker or --direct it takes Docker if that runs. Directly, everything is in ~/.local/share/webnt (WEBNT_DATA).
+#   ./dockernt.sh [start|stop|edge|reinstall|uninstall] [--docker|--direct] [--source download|local|FILE] [--port 8080] [--language zh-CN]
+# Without --docker or --direct it takes Docker if that runs. Directly, everything is in ~/.local/share/webnt (DOCKERNT_DATA).
 # Where Windows comes from is asked in the browser the first time, or said with --source: download is 6 GB from Microsoft; local,
 # in WSL, takes the files of the Windows around it, read-only; FILE is an ISO, ESD or WIM file.
+# edge, in WSL, adds the Edge of the Windows around it to a Windows that was installed without.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 image=webnt volume=webnt-data name=webnt
 # Nothing the containers do needs a privilege. Docker's own filter of system calls stays on.
-limits=(--cap-drop ALL --security-opt no-new-privileges)
-data=${WEBNT_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/webnt}
+limits=(--user 1000:1000 --cap-drop ALL --security-opt no-new-privileges)
+data=${DOCKERNT_DATA:-${WEBNT_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/webnt}}
 command=start how='' source='' port=8080 language=${LC_ALL:-${LC_MESSAGES:-${LANG:-en_US}}}
-usage() { sed -n '3,6s/^# *//p' "$0"; exit "$1"; }
+usage() { sed -n '3,7s/^# *//p' "$0"; exit "$1"; }
 while (($#)); do
     case $1 in
-    start | stop | reinstall | uninstall | wait) command=$1 ;;
+    start | stop | edge | reinstall | uninstall | wait) command=$1 ;;
     --docker | --direct) how=${1#--} ;;
     --source | --port | --language)
         [[ $# -ge 2 ]] || usage 2
@@ -51,7 +52,7 @@ load_image() {
         mkdir -p "$data"
         rm -rf "$data/app"
         cp -r "$here/app" "$data/app"
-        chmod +x "$data/app/"{entry.sh,pocketnt,pntsetup,scripts/run_desktop_x64.sh}
+        chmod +x "$data/app/"{entry.sh,pocketnt,pntsound,pntsetup,scripts/run_desktop_x64.sh}
     elif [[ -f $here/webnt-image.tar.gz ]]; then docker load -q -i "$here/webnt-image.tar.gz" >/dev/null
     else docker image inspect "$image" >/dev/null 2>&1 || die "$here/webnt-image.tar.gz is missing." "缺少文件：$here/webnt-image.tar.gz"
     fi
@@ -69,7 +70,7 @@ entry() {
 }
 
 running() {  # directly: whether the desktop runs, and its process
-    pid=$(cat "$data/pid" 2>/dev/null) && [[ $(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null) =~ /entry.sh\ |/setup.py\  ]]
+    pid=$(cat "$data/pid" 2>/dev/null) && [[ $(tr '\0' ' ' 2>/dev/null < "/proc/$pid/cmdline") =~ /entry.sh\ |/setup.py\  ]]
 }
 
 stop() {
@@ -84,7 +85,7 @@ stop() {
 
 confirm_loss() {
     local answer
-    say 'The Windows of WebNT and all files in it will be deleted. Type yes to go on:' 'WebNT 里的 Windows 和其中的所有文件会被删除。输入 yes 继续：'
+    say 'The Windows of dockerNT and all files in it will be deleted. Type yes to go on:' 'dockerNT 里的 Windows 和其中的所有文件会被删除。输入 yes 继续：'
     read -r answer
     [[ $answer == yes ]] || exit 0
 }
@@ -94,19 +95,20 @@ windows() { (cd /mnt/c && powershell.exe -NoProfile -ExecutionPolicy Bypass "$@"
 
 # Finds the Windows around WSL. Then `mounts` are its folders for docker, and `host` a folder with links to them.
 find_windows() {
-    local all system public temp programs
+    local all system public temp programs edge
     # shellcheck disable=SC2016  # PowerShell expands these
-    all=$(windows -Command '$env:SystemRoot; $env:PUBLIC; [IO.Path]::GetTempPath(); (Get-UICulture).Name; $env:ProgramData')
-    { read -r system; read -r public; read -r temp; read -r language; read -r programs; } <<< "$all"
-    system=$(wslpath "$system") public=$(dirname "$(wslpath "$public")") programs=$(wslpath "$programs")/Microsoft
+    all=$(windows -Command '$env:SystemRoot; $env:PUBLIC; [IO.Path]::GetTempPath(); (Get-UICulture).Name; $env:ProgramData; ${env:ProgramFiles(x86)}')
+    { read -r system; read -r public; read -r temp; read -r language; read -r programs; read -r edge; } <<< "$all"
+    system=$(wslpath "$system") public=$(dirname "$(wslpath "$public")") programs=$(wslpath "$programs")/Microsoft edge=$(wslpath "$edge")/Microsoft
     hives=$(mktemp -d "$(wslpath "$temp")/webnt-XXXXXXXX") || die 'There is no temporary folder.' '无法建立临时文件夹。'
     host=$(mktemp -d) || die 'There is no temporary folder.' '无法建立临时文件夹。'
     trap forget_windows EXIT
     trap 'exit 130' INT TERM
-    mkdir "$host/Users" "$host/ProgramData"
+    mkdir "$host/Users" "$host/ProgramData" "$host/Program Files (x86)"
     ln -s "$system" "$host/Windows"
     ln -s "$public/Default" "$host/Users/Default"
     ln -s "$programs" "$host/ProgramData/Microsoft"
+    ln -s "$edge" "$host/Program Files (x86)/Microsoft"
     ln -s "$hives" "$host/hives"
     # The container writes into hives only to ask for the registry. It is another user there.
     chmod 777 "$hives" 2>/dev/null || true
@@ -114,13 +116,16 @@ find_windows() {
             --mount "type=bind,source=$public/Default,target=/host/Users/Default,readonly"
             --mount "type=bind,source=$programs/Windows/Start Menu,target=/host/ProgramData/Microsoft/Windows/Start Menu,readonly"
             --mount "type=bind,source=$hives,target=/host/hives")
+    if [[ -d $edge/Edge/Application ]]; then
+        mounts+=(--mount "type=bind,source=$edge/Edge/Application,target=/host/Program Files (x86)/Microsoft/Edge/Application,readonly")
+    fi
 }
 
 forget_windows() {
     rm -rf "${hives:-/nonexistent}" "${host:-/nonexistent}"
 }
 
-save_hives() { windows -File "$(wslpath -w "$here/webnt.ps1")" hives -Folder "$(wslpath -w "$hives")"; }
+save_hives() { windows -File "$(wslpath -w "$here/dockernt.ps1")" hives -Folder "$(wslpath -w "$hives")"; }
 
 install() {
     stop  # not while it uses the old files
@@ -156,7 +161,14 @@ install_in_browser() {
     fi
     launch setup "${options[@]}"
     say 'Open the page and choose there where Windows comes from. Leave this running until the desktop is there.' '请打开网页，在里面选择系统文件来源。桌面出现之前不要关闭这里。'
+    local told=0 failed
     while alive; do
+        failed=$(all_log | grep '^failed: ' | tail -n "+$((told + 1))") || true
+        if [[ $failed ]]; then
+            told=$((told + $(wc -l <<< "$failed")))
+            all_log | tail -n 9
+            say 'That did not work. The page says why, and you can choose again there.' '安装没有成功，原因见上面和网页。可以在网页里重新选择。'
+        fi
         if [[ ${hives:-} && -e $hives/request ]]; then
             rm -f "$hives/request"
             if save_hives; then echo "ok $language" > "$hives/answer"; else echo refused > "$hives/answer"; fi
@@ -171,6 +183,7 @@ alive() {
     if [[ $how == docker ]]; then [[ $(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null) == true ]]; else running; fi
 }
 
+all_log() { if [[ $how == docker ]]; then docker logs "$name" 2>&1; else cat "$data/desktop.txt"; fi; }
 show_log() { if [[ $how == docker ]]; then docker logs --tail 30 "$name"; else tail -30 "$data/desktop.txt"; fi; }
 
 answers() {
@@ -187,7 +200,7 @@ launch() {
     stop
     if [[ $how == docker ]]; then
         docker run -d --init --name "$name" "${limits[@]}" -p "127.0.0.1:$port:8080" "$@" -v "$volume:/data" "$image" "$what" >/dev/null ||
-            die "WebNT did not start. Is port $port in use? Try --port 8090" "WebNT 没有启动。端口 $port 可能被占用，可以试试 --port 8090"
+            die "dockerNT did not start. Is port $port in use? Try --port 8090" "dockerNT 没有启动。端口 $port 可能被占用，可以试试 --port 8090"
     else
         # Not of this terminal: it goes on when that is closed.
         WEBNT_DATA=$data WEBNT_PORT=$port setsid "$data/app/entry.sh" "$what" > "$data/desktop.txt" 2>&1 < /dev/null &
@@ -209,7 +222,19 @@ launch() {
 }
 
 start() {
-    launch run
+    local all options=()
+    if command -v powershell.exe >/dev/null; then  # as large and with the same time as the Windows around
+        # shellcheck disable=SC2016  # PowerShell expands these
+        all=$(windows -Command '[TimeZoneInfo]::Local.Id; (Get-ItemProperty "HKCU:\Control Panel\Desktop\WindowMetrics").AppliedDPI')
+        { read -r POCKETNT_ZONE; read -r POCKETNT_DPI; } <<< "$all" || true
+    else
+        POCKETNT_ZONE='' POCKETNT_DPI=${POCKETNT_DPI:-96}
+        [[ $how == direct || ! -L /etc/localtime ]] || options=(-e "TZ=$(readlink -f /etc/localtime | sed 's|.*/zoneinfo/||')")
+    fi
+    [[ $POCKETNT_DPI =~ ^[0-9]+$ ]] || POCKETNT_DPI=96
+    if [[ $POCKETNT_ZONE ]]; then export POCKETNT_ZONE; options+=(-e POCKETNT_ZONE); else unset POCKETNT_ZONE; fi
+    export POCKETNT_DPI
+    launch run "${options[@]}" -e POCKETNT_DPI
     if [[ $how == direct ]] && command -v powershell.exe >/dev/null; then
         say 'WSL ends with its last window: leave one open.' '关闭所有 WSL 窗口后 WSL 会停止，请保留一个窗口。'
     fi
@@ -218,6 +243,9 @@ start() {
 get_windows() { if [[ $source ]]; then install; else install_in_browser; fi; }
 
 choose_how
+if [[ $command == start || $command == reinstall ]]; then
+    if [[ $how == docker ]]; then say 'Runs in Docker.' '运行方式：Docker'; else say 'Runs directly, without Docker.' '运行方式：直接运行，不用 Docker'; fi
+fi
 case $command in
 start)
     load_image
@@ -231,7 +259,16 @@ reinstall)
     start
     ;;
 stop) stop ;;
-wait) while [[ $how == direct ]] && running; do sleep 2; done ;;  # for webnt.ps1: keeps WSL up
+edge)
+    command -v powershell.exe >/dev/null || die 'Only WSL has a Windows to take Edge from.' '只有在 WSL 里才能提取本机的 Edge。'
+    load_image
+    find_windows
+    say 'Copying Edge.' '正在复制 Edge。'
+    WEBNT_HOST=$host entry --network none "${mounts[@]}" -- edge || die 'Edge could not be added.' '添加 Edge 失败。'
+    forget_windows
+    start
+    ;;
+wait) while [[ $how == direct ]] && running; do sleep 2; done ;;  # for dockernt.ps1: keeps WSL up
 uninstall)
     confirm_loss
     stop
@@ -240,7 +277,7 @@ uninstall)
         docker image rm "$image" >/dev/null
     else
         # What entry.sh made, and nothing else that may be in this folder.
-        for made in app rootfs rootfs.images new old out password cookie image pid pocketnt desktop.txt install.txt windows.esd windows.esd.part; do rm -rf "${data:?}/$made"; done
+        for made in app rootfs rootfs.images new old out password cookie lock image pid pocketnt desktop.txt install.txt windows.esd windows.esd.part; do rm -rf "${data:?}/$made"; done
         rmdir "$data" 2>/dev/null || true
     fi
     ;;

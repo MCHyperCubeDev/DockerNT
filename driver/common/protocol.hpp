@@ -31,6 +31,7 @@ struct Header {
     u32 max_samples;         // bits: 2, 4, 8
     u64 timestamp_frequency;
     u8 formats[192];         // Features of each DXGI format
+    volatile u32 left;       // it is or will be lost only because who looked at the desktop has left
 };
 enum Features : u8 { Sampled = 1, Target = 2, Blendable = 4, Depth = 8, Vertex = 16, Storage = 32, Decoded = 64, Filtered = 128 };
 
@@ -77,6 +78,13 @@ struct Command {
 struct FlushCmd : Command { u32 serial, pad; };
 struct ContextCmd : Command { u32 id, end; };
 struct ObjectCmd : Command { u32 id, value; };
+// What a browser draws stays there. Where the pixels of a present would have come, in its first bytes, is this instead, for the
+// kernel (kernel/src/win32k/dxgk.cpp): the picture that the browser keeps of it.
+struct KeptPicture {
+    static constexpr u64 kMagic[2] = {0x9B1D5C0A4E54E6B7, 0x61E27F33D8A0C48D};
+    u64 magic[2];
+    u32 gpu, picture, serial, pad;  // the number of the browser's end, the image, and how often anything was presented
+};
 struct PresentCmd : Command { u32 image, layer; Place to; u32 pitch, width, height, pad; };
 struct ImageCmd : Command {
     u32 id, format, dimension;  // 1 to 3

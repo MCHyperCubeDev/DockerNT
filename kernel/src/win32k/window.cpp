@@ -238,6 +238,8 @@ void bury(Window* w) {
     w->surf = nullptr;
     if (w->over) shm_free(reinterpret_cast<u64>(w->over));
     w->over = nullptr;
+    if (w->presented && !w->layers.empty()) tell_kept({w->layers[0].gpu, w->layers[0].surface, 0, 0, 0, 0, 0, {}});
+    w->layers.clear();
     auto& yard = state().graveyard;
     yard.push_back(w);
     while (yard.size() > 256) {
