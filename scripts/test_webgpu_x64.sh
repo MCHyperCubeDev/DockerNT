@@ -32,7 +32,6 @@ case $1 in
     (cd "$tools" && DIR=$dir node "$OLDPWD/$work/${1#--}.mjs" http://127.0.0.1:8123/ "$cookie") || code=$?
     echo '--- the gateway'
     grep -v "^password:" "$dir/out/gateway.txt" | tail -20 || true
-    grep -a 'drawn surface' "$dir/out/desktop.log" | cut -c1-1800 | head -60 || true  # for now
     echo '--- the kernel'
     grep -a traffic "$dir/out/desktop.log" | cut -c1-250 | tail -150 || true
     grep -aE '\[gpu\]|type=gpu-process|\[exception\] unh|\[crash\]' "$dir/out/desktop.log" | grep -av arena | cut -c1-200 | tail -60 || true

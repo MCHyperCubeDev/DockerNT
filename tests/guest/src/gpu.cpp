@@ -510,6 +510,8 @@ static void copies(Dev& v, Out&) {
         for (int x = 0; x < 32; ++x) ((u8*)m.pData)[y * m.RowPitch + x * 4 + 2] ^= 0xFF;
     v.c->Unmap(st, 0);
     v.c->CopySubresourceRegion(v.target, 0, 90, 10, 0, st, 0, 0);
+    D3D11_BOX within = {8, 12, 0, 40, 36, 1};  // from one place of a picture to another
+    v.c->CopySubresourceRegion(v.target, 0, 20, 90, 0, v.target, 0, &within);
 }
 static void cube(Dev& v, Out&) {
     static u8 p[6][16 * 16 * 4];

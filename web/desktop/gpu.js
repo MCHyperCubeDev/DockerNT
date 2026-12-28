@@ -659,7 +659,7 @@ class Gpu {
           const to = {texture: get(w[i + 5]), mipLevel: w[i + 6], origin: [w[i + 7], w[i + 8], w[i + 9]]}, size = [w[i + 10], w[i + 11], w[i + 12]];
           if (!w[i + 13]) {
             this.commands.copyTextureToTexture(from, to, size);
-          } else {  // formats of the same size, of which WebGPU does not know that
+          } else {  // formats of the same size, of which WebGPU does not know that, or a copy within one layer
             const between = {buffer: this.temporary(w[i + 13] * w[i + 14] * size[2], GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST), bytesPerRow: w[i + 13], rowsPerImage: w[i + 14]};
             this.commands.copyTextureToBuffer(from, between, size);
             this.commands.copyBufferToTexture(between, to, size);

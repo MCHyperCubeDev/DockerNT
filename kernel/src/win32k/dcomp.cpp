@@ -422,24 +422,6 @@ void content(Canvas& cv, const Resource& r, const Matrix& m, const Box& clip, fl
     u32 n = 0;
     const u8* p = r.bytes(drawn::Section, drawn::Offset, drawn::Size, n);
     if (!f || !p || n < 0x134) return;
-    {  // for now
-        static std::map<const Resource*, std::string> said;
-        static int times = 0;
-        std::string t = "textures " + std::to_string(l->second.size()) + " size " + std::to_string(f->width) + "x" + std::to_string(f->height) + " parts " + std::to_string(f->parts.size()) + " lists";
-        for (auto& [k, v] : r.lists) t += " " + std::to_string(k) + ":" + std::to_string(v.size());
-        t += " ints";
-        for (auto& [k, v] : r.ints) t += " " + std::to_string(k) + ":" + std::to_string(v);
-        t += " |";
-        for (u32 i = 0; i + 4 <= n && i < 0x600; i += 4) {
-            u32 w;
-            float q;
-            std::memcpy(&w, p + i, 4), std::memcpy(&q, p + i, 4);
-            char b[48];
-            if (w && std::fabs(q) > 1e-6f && std::fabs(q) < 1e6f) std::snprintf(b, sizeof b, " %x=%g", i, double(q)), t += b;
-            else if (w) std::snprintf(b, sizeof b, " %x:%x", i, w), t += b;
-        }
-        if (said[&r] != t && ++times < 40) said[&r] = t, logf("[dcomp] drawn surface %p, %u bytes: %s", static_cast<const void*>(&r), n, t.c_str());
-    }
     Box to, uv;
     std::memcpy(&to, p + 0xCC, 16);
     std::memcpy(&uv, p + 0x124, 16);

@@ -491,6 +491,7 @@ struct Display {
 };
 Display& display();
 void tell_kept(const Display::Kept& k);  // under the UserGuard
+void room_for_kept();                    // before that, and not under it
 // Draws the caret; r: the part of the frame being composed.
 void draw_caret(u32* pixels, i32 width, i32 height, const Rect& r);
 bool caret_position(Rect& r, Rect* in = nullptr);  // in: the window that has it
