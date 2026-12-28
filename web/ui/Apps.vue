@@ -33,58 +33,57 @@ const shut = id => socket.send(`close ${id}`);
   <div v-if="wallpaper" id="wallpaper" :style="{backgroundImage: `url(${wallpaper})`}" />
   <!-- Mica. A browser has none for its windows, so this is the library's brush over the wallpaper, with the values that WinUI's
        MicaController has for the dark theme. -->
-  <div id="mica"><Border CornerRadius="8" BorderThickness="1" BorderBrush="{ThemeResource SurfaceStrokeColorDefaultBrush}">
+  <Border id="mica">
     <Border.Background>
       <AcrylicBrush TintColor="#202020" :TintOpacity="0.8" :TintLuminosityOpacity="1" FallbackColor="#202020" />
     </Border.Background>
-    <main>
-      <header>
-        <h1>{{ text('Programs', '程序') }}</h1>
-        <form ref="leave" method="post" action="/logout" @submit.prevent>
-          <Button id="desktop" :title="text('Whole desktop', '桌面模式')" :aria-label="text('Whole desktop', '桌面模式')" @Click="desktop"><FontIcon Glyph="&#xE7F4;" FontSize="16" /></Button>
-          <Button id="logout" :title="text('Log out', '退出登录')" :aria-label="text('Log out', '退出登录')" @Click="leave.submit()"><FontIcon Glyph="&#xF3B1;" FontSize="16" /></Button>
-        </form>
-      </header>
-      <div v-if="ended" id="ended">
-        <InfoBar :IsOpen="true" :IsClosable="false" Severity="Warning" :Message="ended" />
-        <Button @Click="again">{{ text('Connect here', '在这里重新连接') }}</Button>
-      </div>
-      <section v-if="windows.length" id="windows">
-        <h2>{{ text('Open', '已打开') }}</h2>
-        <ul>
-          <li v-for="w in windows" :key="w.id">
-            <a :href="`/app/${w.id}`" target="_blank" rel="opener" :title="w.title">
-              <img v-if="w.icon" :src="w.icon" alt=""><i v-else />
-              <span>{{ w.title }}</span>
-              <span v-if="w.open" class="soft">{{ text('in a tab', '在标签页中') }}</span>
-            </a>
-            <button type="button" :aria-label="text(`Close ${w.title}`, `关闭 ${w.title}`)" @click="shut(w.id)"><FontIcon Glyph="&#xE711;" FontSize="12" /></button>
-          </li>
-        </ul>
-      </section>
-      <section id="programs">
-        <div class="head">
-          <h2>{{ text('All programs', '所有程序') }}</h2>
-          <TextBox v-if="programs" v-model:Text="wanted" :PlaceholderText="text('Search', '搜索程序')" Width="220" />
-        </div>
-        <p v-if="!programs && !ended" class="soft wait"><ProgressRing :IsActive="true" Width="20" Height="20" MinWidth="20" MinHeight="20" />{{ text('Reading the Start menu…', '正在读取开始菜单…') }}</p>
-        <p v-else-if="programs && !found.length" class="soft">{{ text('No program has this name.', '没有找到这个程序。') }}</p>
-        <div class="grid">
-          <a v-for="p in found" :key="p.id" :href="`/app/start/${p.id}`" target="_blank" rel="opener" :title="p.name">
-            <img v-if="p.icon" :src="p.icon" alt=""><i v-else />
-            <span>{{ p.name }}</span>
+  </Border>
+  <main>
+    <header>
+      <h1>{{ text('Programs', '程序') }}</h1>
+      <form ref="leave" method="post" action="/logout" @submit.prevent>
+        <Button id="desktop" :title="text('Whole desktop', '桌面模式')" :aria-label="text('Whole desktop', '桌面模式')" @Click="desktop"><FontIcon Glyph="&#xE7F4;" FontSize="16" /></Button>
+        <Button id="logout" :title="text('Log out', '退出登录')" :aria-label="text('Log out', '退出登录')" @Click="leave.submit()"><FontIcon Glyph="&#xF3B1;" FontSize="16" /></Button>
+      </form>
+    </header>
+    <div v-if="ended" id="ended">
+      <InfoBar :IsOpen="true" :IsClosable="false" Severity="Warning" :Message="ended" />
+      <Button @Click="again">{{ text('Connect here', '在这里重新连接') }}</Button>
+    </div>
+    <section v-if="windows.length" id="windows">
+      <h2>{{ text('Open', '已打开') }}</h2>
+      <ul>
+        <li v-for="w in windows" :key="w.id">
+          <a :href="`/app/${w.id}`" target="_blank" rel="opener" :title="w.title">
+            <img v-if="w.icon" :src="w.icon" alt=""><i v-else />
+            <span>{{ w.title }}</span>
+            <span v-if="w.open" class="soft">{{ text('in a tab', '在标签页中') }}</span>
           </a>
-        </div>
-      </section>
-    </main>
-  </Border></div>
+          <button type="button" :aria-label="text(`Close ${w.title}`, `关闭 ${w.title}`)" @click="shut(w.id)"><FontIcon Glyph="&#xE711;" FontSize="12" /></button>
+        </li>
+      </ul>
+    </section>
+    <section id="programs">
+      <div class="head">
+        <h2>{{ text('All programs', '所有程序') }}</h2>
+        <TextBox v-if="programs" v-model:Text="wanted" :PlaceholderText="text('Search', '搜索程序')" Width="220" />
+      </div>
+      <p v-if="!programs && !ended" class="soft wait"><ProgressRing :IsActive="true" Width="20" Height="20" MinWidth="20" MinHeight="20" />{{ text('Reading the Start menu…', '正在读取开始菜单…') }}</p>
+      <p v-else-if="programs && !found.length" class="soft">{{ text('No program has this name.', '没有找到这个程序。') }}</p>
+      <div class="grid">
+        <a v-for="p in found" :key="p.id" :href="`/app/start/${p.id}`" target="_blank" rel="opener" :title="p.name">
+          <img v-if="p.icon" :src="p.icon" alt=""><i v-else />
+          <span>{{ p.name }}</span>
+        </a>
+      </div>
+    </section>
+  </main>
 </template>
 
 <style scoped>
 #wallpaper { position: fixed; inset: 0; background: center / cover }
-#mica { position: relative; box-sizing: border-box; max-width: 960px; margin: 32px auto }
-main { padding: 24px 24px 32px }
-@media (max-width: 1024px) { #mica { margin: 12px } main { padding: 20px 16px 24px } }
+#mica { position: fixed; inset: 0 }
+main { position: relative; box-sizing: border-box; max-width: 960px; margin: 0 auto; padding: 32px 20px 48px }
 header, .head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px }
 form { display: flex; gap: 8px }
 h2 { margin: 0; font-size: 14px; line-height: 20px; font-weight: 600 }

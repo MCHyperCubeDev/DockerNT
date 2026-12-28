@@ -49,10 +49,9 @@ try {
       return [...c.getImageData(0, 0, 1, 1).data];
     }, shot);
   };
-  const mica = async () => { const {x, y, width} = await list.locator('#mica').boundingBox(); return seen(x + width / 2, y + 8); };
-  await until('the wallpaper', async () => { const [r, , b] = await seen(796, 300); return r > 150 && b < 90; });
-  const [r, g, b] = await mica();
-  assert.ok(r > b && Math.max(r, g, b) < 70, `Mica is dark, with a little of the wallpaper: ${[r, g, b]}`);
+  await until('the wallpaper', async () => { const [r, , b] = await seen(796, 300); return r > b; });
+  const [r, g, b] = await seen(796, 300);
+  assert.ok(Math.max(r, g, b) < 70, `all of the page is Mica, dark, with a little of the wallpaper: ${[r, g, b]}`);
   if (pictures) {
     await list.waitForTimeout(500);
     await list.screenshot({path: path.join(pictures, 'apps-mica.png')});
@@ -107,8 +106,7 @@ try {
 
   await notepad.keyboard.press('F6');
   await list.bringToFront();
-  await until('another wallpaper is there at once', async () => { const [r, , b] = await seen(796, 300); return b > 150 && r < 90; });
-  await until('and in the Mica', async () => { const [r, , b] = await mica(); return b > r; });
+  await until('another wallpaper is there at once', async () => { const [r, , b] = await seen(796, 300); return b > r; });
   await notepad.bringToFront();
 
   const from = told.length;
