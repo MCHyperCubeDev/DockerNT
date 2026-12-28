@@ -521,9 +521,6 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             tell_reach();
             files::look_at_drives();
             return 0;
-        case WM_DPICHANGED:  // everything here is made for one DPI: the kernel starts us again (host.cpp)
-            if (LOWORD(wp) != ui::px(96)) TerminateProcess(GetCurrentProcess(), 0);
-            return 0;
         case WM_DISPLAYCHANGE:
             place();
             wallpaper::paint();

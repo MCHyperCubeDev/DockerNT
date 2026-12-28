@@ -923,12 +923,14 @@ struct ShellKeeper {
     u32 pid = 0;
     u64 since = 0;
     int left = 5;
+    u32 dpi = 0;  // the screen's when it was first seen
 
     bool look(u64 now) {
         const u32 now_there = shell_pid();
         if (now_there && now_there != pid) {
             pid = now_there;
             since = now;
+            dpi = system_dpi();
         }
         if (now_there && now - since > 60000) left = 5;
         if (!pid || now_there || process_alive(pid)) return false;
@@ -1150,12 +1152,13 @@ i64 now_us() {
                         process_gone(pid);
                     }
                 again = keeper.look(t);
-                // Our shell does not follow the DPI: it ends when it hears that there is another, and begins again.
-                for (Window* k = desktop()->first_child(); k; k = k->next())
-                    if (k->cls && k->f<u16>(wnd::dpi) != system_dpi() && str(k->cls->name) == u"Shell_TrayWnd") {
-                        keeper.left = 5;
-                        post_message(k, 0x2E0 /*WM_DPICHANGED*/, system_dpi() | system_dpi() << 16, 0);
-                    }
+                // Our shell is made for the DPI it started with: with another, it is ended and started again.
+                if (const u32 there = shell_pid(); there && there == keeper.pid && keeper.dpi != system_dpi()) {
+                    logf("[session] the screen has %u DPI, the desktop was made for %u: ending it", system_dpi(), keeper.dpi);
+                    keeper.dpi = system_dpi();
+                    keeper.left = 5;
+                    kill(static_cast<pid_t>(there / 8), SIGKILL);
+                }
             }
             if (again) {
                 logf("[session] the desktop ended, starting it again");
