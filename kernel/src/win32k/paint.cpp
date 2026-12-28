@@ -39,7 +39,19 @@ void damage(const Rect& r0) {
     if (first) s.ev.notify_all();
 }
 
-// More than there is room for, and the display looks at them for every picture it makes: it was not there for a while.
+// The display says them to a browser, which may be slow to listen. Each picture has only what is new in it, so none can be left
+// out: who presents waits, like for a screen.
+void room_for_kept() {
+    for (int i = 0; i < 1000; ++i) {
+        {
+            UserGuard lock;
+            if (display().kept_count < std::size(display().kept) / 2) return;
+            display().ev.notify_all();
+        }
+        usleep(1000);
+    }
+}
+// More than there is room for, although that was waited for: the display is not there.
 void tell_kept(const Display::Kept& k) {
     Display& s = display();
     if (s.kept_count == std::size(s.kept)) {
