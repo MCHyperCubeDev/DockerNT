@@ -105,6 +105,15 @@ int main() {
         const float x = n < 30 ? .25f : 1;
         CK(k[0].draw({x, 0, 0, 1}, {0, x, 0, 1}));
         CK(k[1].draw({0, 0, x, 1}, {x, x, x, 1}));
+        // How it was shown, as Chrome asks after each picture of a video.
+        for (auto& one : k) {
+            IDXGISwapChainMedia* media;
+            DXGI_FRAME_STATISTICS_MEDIA how = {};
+            CK(one.chain->QueryInterface(__uuidof(IDXGISwapChainMedia), reinterpret_cast<void**>(&media)));
+            const HRESULT e = media->GetFrameStatisticsMedia(&how);
+            if (n == 30) printf("shown: %08lx, picture %u, way %d, for %u\n", e, how.PresentCount, how.CompositionMode, how.ApprovedPresentDuration);
+            media->Release();
+        }
         if (n == 30) printf("drawn\n"), fflush(stdout);
         Sleep(n < 30 ? 30 : 200);
     }
