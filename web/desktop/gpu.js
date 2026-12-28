@@ -753,6 +753,7 @@ class Gpu {
 
   page(message) {
     this.asked.push(message);
+    (this.said ??= []).push(JSON.stringify({...message, canvas: undefined}));  // for now
     this.look();
     if (this.deaf) this.go();
   }
@@ -791,7 +792,7 @@ class Gpu {
     let s = this.surfaces.get(surface);
     if (!s || s.texture.width !== width || s.texture.height !== height || s.texture.format !== p.format) {
       s?.texture.destroy();
-      s = {texture: this.device.createTexture({size: [width, height], format: p.format, usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING})};
+      s = {texture: this.device.createTexture({size: [width, height], format: p.format, usage: GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING})};
       this.surfaces.set(surface, s);
       parts = [];
     }
@@ -852,6 +853,7 @@ self.onmessage = async ({data: {address}}) => {
     };
     gpu = await Gpu.open(m => { if (socket.readyState === WebSocket.OPEN) socket.send(m); }, Number(address.match(/\d+$/)[0]), socket.extensions.includes('permessage-deflate'));
     gpu.device.lost.then(() => socket.close());
+    self.gpu = gpu;  // for now
     for (const m of waiting) gpu.take(m);
     for (const m of early) gpu.page(m);
   } catch (e) {

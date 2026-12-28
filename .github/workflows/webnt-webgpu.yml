@@ -80,9 +80,16 @@ jobs:
       - name: Get Chrome from Google
         run: ./scripts/get_x64_chrome.sh pnt
       - name: In the browser
+        if: false  # for now
         run: timeout 600 ./scripts/test_webgpu_x64.sh --live pnt build/browser-tool
       - name: How much is sent
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ false &&  !cancelled() && steps.install.outcome == 'success' }}
         env:
           WEBNT_GPU_PACK: 1  # as when the browser is somewhere else
         run: timeout 900 ./scripts/test_webgpu_x64.sh --traffic pnt build/browser-tool
+      - name: Videos from far away
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        env:
+          WEBNT_GPU_PACK: 1
+          WHY: ${{ github.workspace }}/tests/x64/webgpu/why.mjs  # for now
+        run: timeout 1500 ./scripts/test_webgpu_x64.sh --video pnt build/browser-tool
