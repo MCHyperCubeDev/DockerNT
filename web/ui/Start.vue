@@ -156,7 +156,7 @@ function end(how) {
 </template>
 
 <style scoped>
-#start-menu { display: flex; flex-direction: column; width: 100%; height: min(863px, calc(100vh - 109px)); color: var(--TextFillColorPrimaryBrush); font: 12px/16px var(--ContentControlThemeFontFamily); user-select: none; -webkit-user-select: none }
+#start-menu { display: flex; flex-direction: column; width: 100%; height: min(862px, calc(100vh - 110px)); color: var(--TextFillColorPrimaryBrush); font: 12px/16px var(--ContentControlThemeFontFamily); user-select: none; -webkit-user-select: none }
 .search { position: relative; flex: none; box-sizing: border-box; height: 64px; padding: 16px 32px; border-bottom: 1px solid var(--CardStrokeColorDefaultBrush) }
 .search :deep(.win-textbox-focus-border::after) { display: none }
 .glass { position: absolute; left: 47px; top: 24px; pointer-events: none }

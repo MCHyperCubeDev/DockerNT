@@ -224,6 +224,11 @@ rest itself:
 | The picture viewer | `viewer.cpp` |
 | Making and logging on the user | `logon.cpp` |
 
+In a browser (x64) the taskbar and Start are the page's: `web/ui/Taskbar.vue`, `Start.vue` and `Preview.vue`, made of WinUIOnWeb and
+as large as those of Windows 11 (`tests/win11/measure.ps1` reads that from a real one). `taskbar.cpp` keeps the place free for them,
+tells them what is pinned and in the notification area, and does what they ask for; `web/desktop/bar.py` is between the two. Icons and
+pictures of the windows come from the session. With `kPage = false` in `taskbar.hpp` the shell draws its own again.
+
 Some time after the desktop first came, it has Windows' own `ngen.exe` compile the libraries that PowerShell, the management
 console, Windows Forms and WPF load (`shell/native.cpp`), as Windows does after its setup. The images it is
 installed from have native code of three libraries only, and .NET would compile the others at every start. The programs run in the

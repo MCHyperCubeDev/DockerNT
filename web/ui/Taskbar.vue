@@ -200,7 +200,7 @@ tick();
 .program:active u { background: var(--SubtleFillColorTertiaryBrush) }
 .program i { position: absolute; left: 50%; bottom: 1px; width: 6px; height: 3px; border-radius: 1.5px; background: var(--ControlStrongFillColorDefaultBrush); translate: -50%; transition: width .167s, background .083s; pointer-events: none }
 .front i { width: 16px; background: var(--AccentFillColorDefaultBrush) }
-#search { flex: none; display: flex; align-items: center; gap: 10px; box-sizing: border-box; width: 220px; height: 32px; margin: 4px 0 0 -2px; padding: 0 11px; border: 0; border-radius: 16px; background: #ffffff25; box-shadow: inset 0 0 0 1px #ffffff06, inset 0 1px #ffffff20;
+#search { flex: none; display: flex; align-items: center; gap: 10px; box-sizing: border-box; width: 220px; height: 32px; margin: 4px 0 0 1px; padding: 0 11px; border: 0; border-radius: 16px; background: #ffffff25; box-shadow: inset 0 0 0 1px #ffffff06, inset 0 1px #ffffff20;
           color: var(--TextFillColorSecondaryBrush); font: 14px/20px var(--ContentControlThemeFontFamily) }
 #search:hover { background: #ffffff2e }
 #search:active { background: #ffffff1a }

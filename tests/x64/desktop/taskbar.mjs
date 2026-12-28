@@ -147,6 +147,29 @@ try {
   assert.deepEqual(wrong, []);
   await page.context().close();
 
+  // ---- as large as the real one: what tests/win11/measure.ps1 has read from Windows 11 25H2 at 1024 x 768 ----
+  await enter({viewport: {width: 1024, height: 768}});
+  await until('on a small screen', async () => await page.locator('.program').count() === 4);
+  await page.locator('#start').click();
+  await until('Start there', () => page.locator('#start-menu').isVisible());
+  await page.waitForTimeout(500);
+  const at = selector => page.locator(selector).first().evaluate(e => { const r = e.getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; });
+  const row = (await at('#start'))[0] - 137;  // the real one has more programs, so its row begins elsewhere
+  const real = {
+    '#taskbar': [0, 720, 1024, 48], '#start': [row + 137, 724, 40, 40], '#search': [row + 182, 728, 220, 32], '#view': [row + 406, 724, 40, 40],
+    '#view svg': [row + 414, 732, 24, 24], '.program': [row + 450, 724, 40, 40], '.program img': [row + 458, 732, 24, 24], '.program i': [row + 467, 760, 6, 3],
+    '.program.front i': [row + 550, 760, 16, 3], '#notes': [984, 724, 24, 40], '#show-desktop': [1012, 720, 12, 48], '#start-menu': [192, 49, 640, 659],
+    '#start-menu .search': [192, 49, 640, 64], '#start-menu .win-textbox-border': [224, 65, 576, 32], '#pinned button img': [256, 189, 32, 32],
+    '.foot': [192, 643, 640, 65], '#power': [740, 655, 40, 40]};
+  const off = [];
+  for (const [what, place] of Object.entries(real)) {
+    const by = (await at(what)).map((n, i) => Math.round((n - place[i]) * 10) / 10);
+    console.log(`        ${what}: ${by.some(Boolean) ? `off by ${by}` : 'the same'}`);
+    if (by.some(n => Math.abs(n) > 1.5)) off.push(what);
+  }
+  assert.deepEqual(off, [], 'is not where the real one has it');
+  await page.context().close();
+
   // ---- a phone ----
   const {defaultBrowserType, ...phone} = devices['Pixel 7'];
   await enter(phone);
