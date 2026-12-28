@@ -12,6 +12,17 @@ public static class Win {
   [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, IntPtr extra);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool SystemParametersInfo(uint what, uint n, string s, uint flags);
   [DllImport("user32.dll")] public static extern uint GetDpiForSystem();
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool EnumDisplaySettings(string name, int n, byte[] mode);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int ChangeDisplaySettings(byte[] mode, uint flags);
+  public static string Size(int width, int height) {
+    var m = new byte[220]; m[68] = 220; string all = "";
+    for (int i = 0; EnumDisplaySettings(null, i, m); ++i) {
+      int w = BitConverter.ToInt32(m, 172), h = BitConverter.ToInt32(m, 176);
+      if (all.IndexOf(w + "x" + h) < 0) all += w + "x" + h + " ";
+      if (w == width && h == height) return "changed: " + ChangeDisplaySettings(m, 0);
+    }
+    return all;
+  }
 }
 '@
 [void][Win]::SetProcessDPIAware()
@@ -49,8 +60,10 @@ function Key([byte[]]$keys) {
 }
 function To($e) {
   $r = $e.Current.BoundingRectangle
-  [void][Win]::SetCursorPos([int]($r.X + $r.Width / 2) - 3, [int]($r.Y + $r.Height / 2)); Start-Sleep -Milliseconds 100
-  [void][Win]::SetCursorPos([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2))
+  for ($i = 40; $i -ge 0; $i -= 4) {
+    [void][Win]::SetCursorPos([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2) - $i)
+    [Win]::mouse_event(1, 1, 0, 0, [IntPtr]::Zero); [Win]::mouse_event(1, -1, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 30
+  }
 }
 function Click([bool]$right) {
   if ($right) { [Win]::mouse_event(8, 0, 0, 0, [IntPtr]::Zero); [Win]::mouse_event(16, 0, 0, 0, [IntPtr]::Zero) }
@@ -63,7 +76,7 @@ function Find($pattern) {
 }
 
 Get-CimInstance Win32_OperatingSystem | Format-List Caption, Version, BuildNumber | Out-File "$Out\about.txt"
-if (Get-Command Set-DisplayResolution -ErrorAction SilentlyContinue) { try { Set-DisplayResolution -Width 1280 -Height 800 -Force } catch { "$_" } }
+[Win]::Size(1920, 1080) | Add-Content "$Out\about.txt"; Start-Sleep 3
 
 # A desktop with colours that show the acrylic, the same as in tests/x64/desktop/taskbar_stand_in.py.
 $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
@@ -99,10 +112,21 @@ Get-Process | Where-Object MainWindowTitle | Format-Table ProcessName, MainWindo
 Shot 'desktop'; Tree 'taskbar' 'Shell_TrayWnd'
 
 $e = Find '(?i)explorer.*window|Appid.*Explorer'
-if ($e) { To $e; Start-Sleep 3; Shot 'previews'; Tree 'previews' 'Xaml|Thumb|TaskList|Preview' ; Click $true; Start-Sleep 3; Shot 'menu'; Key 0x1B; Start-Sleep 1 }
+if ($e) { Click $false; To $e; Start-Sleep 4; Shot 'previews'; Tree 'previews' 'Xaml|Thumb|TaskList|Preview' ; Click $true; Start-Sleep 3; Shot 'menu'; Key 0x1B; Start-Sleep 1 }
 [void][Win]::SetCursorPos(300, 300)
-Key 0x5B; Start-Sleep 5; Shot 'start'; Tree 'start' 'Start|Search|CoreWindow'
+function Whole($name) {  # all of what has the keyboard
+  $w = [System.Windows.Automation.TreeWalker]::RawViewWalker; $e = $A::FocusedElement; $lines = New-Object System.Collections.Generic.List[string]
+  for ($up = $w.GetParent($e); $up -and $up -ne $A::RootElement; $up = $w.GetParent($e)) { $e = $up }
+  Walk $e 0 $lines; $lines | Set-Content -Encoding utf8 "$Out\$name.txt"
+}
+Key 0x5B; Start-Sleep 6; Shot 'start'; Whole 'start'
+$power = $A::FocusedElement; $w = [System.Windows.Automation.TreeWalker]::RawViewWalker
+for ($up = $w.GetParent($power); $up -and $up -ne $A::RootElement; $up = $w.GetParent($power)) { $power = $up }
+$power = $power.FindFirst([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition($A::AutomationIdProperty, 'PowerButton')))
+if ($power) { To $power; Click $false; Start-Sleep 2; Shot 'power'; Key 0x1B; Start-Sleep 1 }
 Key 0x1B; Start-Sleep 1
 $e = Find '^StartButton'
 if ($e) { To $e; Start-Sleep 2; Shot 'hover-start' }
+$e = Find '(?i)^SystemTrayIcon Clock'
+if ($e) { To $e; Start-Sleep 2; Shot 'hover-clock' }
 Remove-Item "$Out\wallpaper.bmp"
