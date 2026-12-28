@@ -189,6 +189,7 @@ i32 sys_metric(int index);
 i32 sys_metric(int index, u32 dpi);
 u32 sys_color(int index);  // COLORREF
 void fill_server_metrics(u64 psi);
+void fill_dpi_metrics(u64 psi);  // only what depends on the size and the DPI of the screen
 // SHAREDINFO's DefWindowMsgs / DefWindowSpecMsgs (defwnd.cpp).
 void fill_default_message_maps(u64 shared_info);
 // user32's own resources, in the installed language (resource.cpp). A menu is {id, text}, id 0 a separator.

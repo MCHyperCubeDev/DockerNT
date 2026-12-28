@@ -1,3 +1,3 @@
 import {show} from './start.js';
-import Bar from './Bar.vue';
-show(Bar);
+import Ball from './Ball.vue';
+show(Ball);
