@@ -18,7 +18,7 @@ listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 listener.bind('\0' + sys.argv[1])
 listener.listen(9)
 lock = threading.RLock()
-windows, views, desks = {}, [], []  # by number: title, program, colour
+windows, views, desks = {90: ('Windows', 'C:\\Windows\\explorer.exe', 0x404040)}, [], []  # by number: title, program, colour
 count = 100
 
 

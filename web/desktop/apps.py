@@ -147,7 +147,7 @@ class Apps:
 
     def window(self, number, program, title):
         new = number not in self.windows
-        window = self.windows.setdefault(number, {'icon': '', 'asked': 0})
+        window = self.windows.setdefault(number, {'icon': '', 'asked': 0, 'since': time.monotonic()})
         window.update(program=program, title=title)
         if new:
             if self.complete:
@@ -318,13 +318,13 @@ class Apps:
             await self.tell()
             if not await self.gateway.show(tab.web, tab):
                 return
-            # The window has gone. Some programs first show one that says that they start.
-            program, number = window and window['program'], None
+            # The window has gone. Some programs first show one that says that they start: then a newer one is meant.
+            program, before, number = window and window['program'], window and window['since'], None
             if program and time.monotonic() - began < SOON:
                 for _ in range(20):
                     await asyncio.sleep(0.1)
                     shown = {t.window for t in self.tabs}
-                    number = next((n for n, w in self.windows.items() if w['program'] == program and n not in shown), None)
+                    number = next((n for n, w in self.windows.items() if w['program'] == program and w['since'] > before and n not in shown), None)
                     if number:
                         break
             if not number:

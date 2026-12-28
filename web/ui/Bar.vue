@@ -62,6 +62,7 @@ async function toggle() {
 <style scoped>
 .edge { position: fixed; top: 0; left: 50%; width: max-content; max-width: 100vw; transform: translate(-50%, calc(-100% + 5px)); padding-bottom: 5px; transition: transform .15s }
 .edge:hover, .edge:focus-within, .shown { transform: none; translate: -50% 0 }
-.bar { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; color: #fff; font: 13px system-ui, sans-serif; white-space: nowrap; gap: 6px; padding: 6px; border-radius: 0 0 8px 8px; background: #2c2c2c; box-shadow: 0 8px 16px rgba(0, 0, 0, .26) }
+.bar { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; color: #fff; font: 13px system-ui, sans-serif; white-space: nowrap; gap: 6px; padding: 6px; border-radius: 0 0 8px 8px; background: #2c2c2c }
+.edge:hover .bar, .edge:focus-within .bar, .shown .bar { box-shadow: 0 8px 16px rgba(0, 0, 0, .26) }
 @media (prefers-reduced-motion: reduce) { .edge { transition: none } }
 </style>

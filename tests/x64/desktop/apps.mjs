@@ -89,11 +89,11 @@ try {
   assert.equal(told.split('start\tC:\\menu\\Notepad.lnk').length, 2);
 
   await Promise.all([explorer.waitForEvent('close'), explorer.keyboard.press('F4')]);
-  console.log('ok      a tab closes with its program');
+  console.log('ok      a tab closes with its program, and does not show an older window of it');
   await second.close();
-  await until('closing a tab leaves the window open', async () => await list.locator('#windows li').count() === 3 && await list.locator('#windows li:has-text("在标签页中")').count() === 1);
-  await list.click('#windows li:not(:has-text("在标签页中")) button');
-  await until('the list can close it', async () => await list.locator('#windows li').count() === 2);
+  await until('closing a tab leaves the window open', async () => await list.locator('#windows li').count() === 4 && await list.locator('#windows li:has-text("在标签页中")').count() === 1);
+  await list.click('#windows li:has-text("第二个窗口") button >> nth=0');
+  await until('the list can close it', async () => await list.locator('#windows li').count() === 3);
 
   const again = await context.newPage();
   await again.goto(`${url}app/101`);
@@ -113,7 +113,7 @@ try {
   await notepad.click('#note button');
   await until('a tab ends the desktop', async () => (await desktop.textContent('#say')).includes('另一个窗口') && await pixel(notepad, 400, 300) === '32,64,192,255');
   await list.reload();
-  await until('the list is there again', async () => await list.locator('.grid a').count() === 3 && await list.locator('#windows li').count() === 2);
+  await until('the list is there again', async () => await list.locator('.grid a').count() === 3 && await list.locator('#windows li').count() === 3);
   console.log('PASS: each program in a tab, against a stand-in for the session');
 } finally {
   await browser.close();
