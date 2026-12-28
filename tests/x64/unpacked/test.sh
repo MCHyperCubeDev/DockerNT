@@ -5,13 +5,14 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 folder=$(mktemp -d)
+chmod 755 "$folder"
 trap 'docker logs unpacked 2>&1 | tail -20; docker rm -f unpacked >/dev/null 2>&1; docker run --rm -v "$folder:/f" ubuntu:24.04 find /f -mindepth 1 -delete; rmdir "$folder"' EXIT
 gcc -static -O1 -Wall -Wextra -o "$folder/older_linux" "$here/older_linux.c"
 cp "$(command -v proot)" "$(ldconfig -p | awk '/libtalloc.so.2 .*x86-64/ { print $NF; exit }')" "$folder/"
 image=$(docker create webnt)
 docker export "$image" > "$folder/image.tar"
 docker rm "$image" >/dev/null
-docker run --rm -v "$folder:/f" ubuntu:24.04 sh -c 'mkdir /f/image /f/data && tar -C /f/image -xf /f/image.tar && rm /f/image.tar && chown -R 988:988 /f'
+docker run --rm -v "$folder:/f" ubuntu:24.04 sh -c 'mkdir /f/image /f/data && tar -C /f/image -xf /f/image.tar && rm /f/image.tar && chown -R 988:988 /f/*'
 
 for as in "-0" ""; do
     docker rm -f unpacked >/dev/null 2>&1 || true
