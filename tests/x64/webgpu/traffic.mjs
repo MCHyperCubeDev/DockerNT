@@ -56,8 +56,6 @@ const stopped = (name, gpu, begun) => {
   show('exceptions', fs.readFileSync(log, 'latin1').slice(begun).split('\n').filter(l => /\[exception\]/.test(l)).slice(-40));
   const told = path.join(dir, `rootfs/Users/Public/${name}${gpu}/chrome_debug.log`);
   if (fs.existsSync(told)) show(name, fs.readFileSync(told, 'latin1').split('\n').slice(-150));
-  show('what ended it', fs.readFileSync(path.join(dir, 'out/watch.txt'), 'latin1').split('\n').filter(l => !/^\[New|^\[Thread|^warning|^Reading|^\[LWP/.test(l)).slice(0, 700));
-  show('Linux', spawnSync('sudo', ['-n', 'dmesg'], {encoding: 'utf8'}).stdout.split('\n').slice(-25));
   // The reports of what crashed, and where the threads of what did not are.
   const reports = fs.readdirSync(path.join(dir, 'rootfs/Users'), {recursive: true}).filter(f => f.endsWith('.dmp')).map(f => path.join(dir, 'rootfs/Users', f));
   if (reports.length) show('its crashes', spawnSync('python3', [path.join(root, 'scripts/minidump.py'), ...reports], {encoding: 'utf8'}).stdout.split('\n').flatMap(l => l.match(/.{1,280}/g) ?? []));
@@ -100,11 +98,11 @@ try {
     await measure('start', 20, async () => { there = open('one.html', 'First article'); });
     result(there, `${name} starts, gpu=${gpu}`);
     if (there) {
-      const gpuProcess = gpu !== '0' && [...fs.readFileSync(log, 'latin1').slice(begun).matchAll(/<(\d+)> \[gpu\] started/g)].at(-1)?.[1];
-      console.log(`[watch] GPU process ${gpuProcess}`);
-      const watched = path.join(dir, 'out/watch.txt');
-      if (gpuProcess) spawn('sudo', ['-n', 'gdb', '-q', '-nx', '-batch', '-p', gpuProcess, '-x', path.join(root, 'tests/x64/webgpu/watch.gdb')], {stdio: ['ignore', fs.openSync(watched, 'w'), 'inherit']});
-      await wait(8000);
+      await wait(3000);
+      await measure('still', 8);
+      await page.mouse.move(700, 600);
+      await measure('scrolling', 8, async () => { for (let i = 0; i < 32; ++i) await page.mouse.wheel(0, 100), await wait(200); });
+      await measure('new page', 6, async () => { open('two.html', 'Second article'); });
       await measure('to video', 6, async () => { open('video.html', 'Moving video'); });
       const avc = await measure('H.264', 10);
       if (gpu !== '0' && !avc.video) stopped(name, gpu, begun);

@@ -97,6 +97,9 @@ int main() {
     HWND over = make(L"layers", 350, 150, 200, 60, WS_EX_TOPMOST);
     SetWindowLongPtr(over, GWLP_USERDATA, 1);
     InvalidateRect(over, 0, TRUE);
+    // Direct3D asks for the display's rate only when this has changed since nought.
+    auto settings = reinterpret_cast<ULONG(WINAPI*)()>(GetProcAddress(GetModuleHandle(L"gdi32"), "GdiEntry13"));
+    if (!settings || !settings()) return printf("the display was never set up\n"), 1;
     printf("feature level %x\n", level);
     for (int n = 0;; ++n) {
         MSG m;

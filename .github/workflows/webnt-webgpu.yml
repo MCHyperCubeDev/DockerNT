@@ -77,8 +77,6 @@ jobs:
         run: |
           ./scripts/install_x64.sh "$ESD" pnt --edge
           rm "$ESD"
-      - name: For now, where a division by nought comes from
-        run: python3 tests/x64/webgpu/where.py pnt/rootfs/Windows/System32/dxgi.dll | head -900
       - name: Get Chrome from Google
         run: ./scripts/get_x64_chrome.sh pnt
       - name: In the browser
