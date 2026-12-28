@@ -205,8 +205,8 @@ try {
   await taller.close();
   await page.goto(url);
   await looks_right(page, 'computer again', 1);
+  await page.mouse.click(1, 1);  // the page was loaded anew: a browser plays only after a click
   if (session) {
-    await page.mouse.click(960, 540);  // a browser lets a page that was just loaded make no sound before that
     const until = async (what, test) => {
       let heard;
       for (let i = 0; i < 150; ++i) {
