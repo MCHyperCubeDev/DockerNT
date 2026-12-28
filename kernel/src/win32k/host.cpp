@@ -8,7 +8,7 @@
 //                     d <x> <y> <width> <height>             this part of the frame is new
 //                     i <x> <y> <width> <height>             where the caret is; zeros: none
 //                     c <x> <y> <buttons>                    the pointer, where it is now
-//                     k <left> <top> <right> <bottom>        where a mouse can go: a program may keep it in
+//                     K <left> <top> <right> <bottom>        where a mouse can go: a program may keep it in
 //                     n <count>                              visible top-level windows
 //                     p <text>                               the clipboard's text (\n, \\ escaped)
 //                     a 1                                    a program records: the microphone is needed
@@ -664,7 +664,12 @@ struct Outside {
         if (session_has(SLOT_CLIPBOARD) && clipboard_sequence() != clip) {
             clip = clipboard_sequence();
             std::u16string s;
-            if (auto image = clipboard_image(); !image.empty()) out.push_back(std::move(image));
+#if defined(__ANDROID__)
+            const std::string image = clipboard_image();
+#else
+            const std::string image;  // the browser takes text only, which a program may offer beside a picture
+#endif
+            if (!image.empty()) out.push_back(image);
             else if (clipboard_text(s) && s.size() < 100000) out.push_back("p " + escape(s));
         }
         i32 n = 0;
@@ -739,7 +744,7 @@ void look_at(Client& c, std::vector<std::string>& out) {
     }
     if (const Rect r = cursor_clip(); std::memcmp(&r, &c.clip, sizeof r) != 0) {
         c.clip = r;
-        out.push_back(numbers('k', {r.left, r.top, r.right, r.bottom}));
+        out.push_back(numbers('K', {r.left, r.top, r.right, r.bottom}));
     }
     if (now.x != c.seen_x || now.y != c.seen_y || now.buttons != c.seen_buttons) {
         c.seen_x = now.x;

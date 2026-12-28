@@ -257,7 +257,7 @@ final class Link {
                 listener.onCursor(v[0], v[1], v[2]);
                 break;
             }
-            case 'k': {
+            case 'K': {
                 int[] v = numbers(line);
                 listener.onCursorClip(new Rect(v[0], v[1], v[2], v[3]));
                 break;
