@@ -362,15 +362,20 @@ function told(line) {
 
 // ---- the sound ----
 
-// Browsers play nothing before the user has pressed something. Until then no sound is asked for.
-let player = null;
+// It has connections and a worker (voice.js) of its own, and is played by sound.js. Browsers play nothing before the user has
+// pressed something. Until then no sound is asked for.
+let voice = null, heard = null;  // what the worker said last: {late: ms, rate: kilobits a second, lines}
 const audio = new AudioContext({sampleRate: 48000});
-audio.audioWorklet.addModule(`/sound.js${version}`).then(() => {
-  player = new AudioWorkletNode(audio, 'player', {numberOfInputs: 0, outputChannelCount: [2]});
+audio.audioWorklet?.addModule(`/sound.js${version}`).then(() => {
+  const player = new AudioWorkletNode(audio, 'player', {numberOfInputs: 0, outputChannelCount: [2]}), {port1, port2} = new MessageChannel();
   player.connect(audio.destination);
+  player.port.postMessage({port: port1}, [port1]);
+  voice = new Worker(`/voice.js${version}`);
+  voice.onmessage = ({data}) => heard = data;
+  voice.postMessage({player: port2, address: socket.url.replace(/session$/, 'sound')}, [port2]);
   listen();
 }).catch(error => console.error(error));
-const listen = () => send(`s ${player && audio.state === 'running' ? 1 : 0}`);
+const listen = () => voice?.postMessage({wanted: audio.state === 'running' && socket.readyState === WebSocket.OPEN});
 audio.onstatechange = listen;
 for (const type of ['pointerdown', 'pointerup', 'keydown']) addEventListener(type, () => {
   if (audio.state !== 'running') audio.resume().catch(() => {});
@@ -379,13 +384,9 @@ for (const type of ['pointerdown', 'pointerup', 'keydown']) addEventListener(typ
 // One after the other: a picture that is unpacked later must not go over a newer one.
 let last = Promise.resolve();
 socket.onmessage = ({data}) => {
-  if (typeof data !== 'string' && !new Uint16Array(data, 0, 4)[2]) {  // sound does not wait for the pictures
-    player?.port.postMessage(data, [data]);
-    return;
-  }
   last = last.then(() => typeof data === 'string' ? told(data) : draw(data)).catch(error => console.error(error));
 };
-socket.onclose = () => last.then(() => { say.textContent = ended || text('The connection was lost. Reload the page to connect again.', '连接已断开，刷新页面可重新连接。'); });
+socket.onclose = () => listen() || last.then(() => { say.textContent = ended || text('The connection was lost. Reload the page to connect again.', '连接已断开，刷新页面可重新连接。'); });
 
 socket.onopen = listen;
 

@@ -1,0 +1,89 @@
+// Fetches the sound, over connections of its own, so that it neither waits for pictures nor for what the page is doing. A worker:
+// desktop.js starts it, and gives it a port to the player (sound.js).
+//
+// A connection stops for a while whenever something is lost on the way: what comes after that waits until it was sent again. So
+// there are two. The second one is quiet as long as the sound comes evenly; when it does not, the same comes over both, and what
+// is there first is played. The two seldom stop at the same time.
+'use strict';
+
+const kSlot = 960;           // frames in a packet, 20 ms
+const kUneven = 100;         // ms that the player has to wait for late packets: from there on both connections are used
+const kLasts = 30000;        // ms for which that stays so
+const kRates = [[150, 96], [400, 64], [Infinity, 32]];  // up to so many ms of that, so many kilobits a second
+let address, player, packed, wanted = false, last = -1, uneven = -Infinity, rate = kRates[0][1];
+const lines = [null, null];
+
+const decoder = () => {
+  const made = new AudioDecoder({
+    output(sound) {
+      const both = [0, 1].map(planeIndex => {
+        const part = new Float32Array(sound.numberOfFrames);
+        sound.copyTo(part, {planeIndex, format: 'f32-planar'});
+        return part;
+      });
+      player.postMessage([Math.round(sound.timestamp / 20000), ...both], both.map(p => p.buffer));
+      sound.close();
+    },
+    error() { if (made === decodes) decodes = null; },
+  });
+  made.configure({codec: 'opus', sampleRate: 48000, numberOfChannels: 2});
+  return made;
+};
+let decodes = null;
+
+// The number of the packet, which is its time in 20 ms, then the packet: Opus, or 16-bit numbers for left and right.
+function take({data}) {
+  const number = new DataView(data).getUint32(0, true);
+  if (number <= last && last - number < 1000) return;  // the other connection was faster
+  last = number;
+  if (packed) {
+    decodes ??= decoder();
+    decodes.decode(new EncodedAudioChunk({type: 'key', timestamp: number * 20000, duration: 20000, data: new Uint8Array(data, 4)}));
+    return;
+  }
+  const from = new Int16Array(data, 4), both = [0, 1].map(c => Float32Array.from({length: kSlot}, (_, i) => from[2 * i + c] / 32768));
+  player.postMessage([number, ...both], both.map(p => p.buffer));
+}
+
+const say = (line, text) => { if (line?.readyState === WebSocket.OPEN) line.send(text); };
+const both = () => performance.now() - uneven < kLasts;
+
+function open(which) {
+  const line = lines[which] = new WebSocket(address);
+  line.binaryType = 'arraybuffer';
+  line.onmessage = take;
+  line.onopen = () => {
+    say(line, packed ? 'opus' : 'plain');
+    say(line, `rate ${rate}`);
+    if (!which || both()) say(line, 'on');
+  };
+  line.onclose = () => {
+    if (lines[which] !== line) return;
+    lines[which] = null;
+    setTimeout(() => { if (wanted && !lines[which]) open(which); }, 1000);
+  };
+}
+
+// Every now and then the player says for how many ms it has to keep sound, because of what comes late.
+let doubled = false;
+function judged(late) {
+  if (late > kUneven) uneven = performance.now();
+  if (doubled !== both()) say(lines[1], (doubled = both()) ? 'on' : 'off');
+  const now = kRates.find(([most]) => late <= most)[1];
+  if (now !== rate) for (const line of lines) say(line, `rate ${rate = now}`);
+  postMessage({late: Math.round(late), rate: packed ? rate : 1536, lines: doubled ? 2 : 1});
+}
+
+onmessage = async ({data}) => {
+  if (data.player) {
+    ({address, player} = data);
+    player.onmessage = e => judged(e.data);
+    packed = await globalThis.AudioDecoder?.isConfigSupported({codec: 'opus', sampleRate: 48000, numberOfChannels: 2}).then(r => r.supported, () => false) ?? false;
+  }
+  if ('wanted' in data) wanted = data.wanted;
+  if (packed === undefined) return;
+  lines.forEach((line, i) => {
+    if (wanted && !line) open(i);
+    if (!wanted && line) lines[i] = null, line.close();
+  });
+};

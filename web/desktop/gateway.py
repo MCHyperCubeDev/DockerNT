@@ -10,10 +10,8 @@ or give --cert and --key. Needs nothing but Python.
 What goes over the WebSocket. To the browser, text: the session's own lines (kernel/src/win32k/host.cpp), of which it
 uses q, p, w, n and x, "f <width> <height>" for the size of the screen, and "s <percent>" for how large Windows draws. To
 the browser, binary: what changed, always whole: x, y, width, height, the rows in a strip and the number of strips as 16-bit
-little-endian numbers, the length of each strip as 32-bit ones, then the strips, their pixels (BGRX) deflated. Or four zeros,
-then sound: 48000 frames a second, left and right as 16-bit little-endian numbers. From the browser: "s 1" when it can play
-sound and "s 0" when not, "a" for each picture it has
-drawn, "z <width> <height>" for the size it wants, "g" when it can draw with WebGPU, and input lines (kernel/src/win32k/input.cpp).
+little-endian numbers, the length of each strip as 32-bit ones, then the strips, their pixels (BGRX) deflated.
+From the browser: "a" for each picture it has drawn, "z <width> <height>" for the size it wants, "g" when it can draw with WebGPU, and input lines (kernel/src/win32k/input.cpp).
 
 Where there is pntpicture (web/native/pictures.cpp), pictures of the desktop are what that makes: they begin with 65535 instead of an x,
 and only have what is new to the browser. "e <number>" from the browser comes back at once, with how busy the server's processor is in
@@ -23,6 +21,10 @@ A window that is dragged is held apart by the browser, which then only needs to 
 announces its picture, which comes like the others but with the highest bit of the number of strips set. "M", "B" and "b" are the
 session's own lines with a 1 or a 0 in front: with a 1 they count from the next picture of the desktop on. So does "W", which says
 where the windows are, for what the page shows before the server has done it (ahead.js).
+
+Sound goes over WebSockets of its own, /sound, so that it does not wait behind pictures (web/desktop/voice.js). To the browser, 20 ms
+at a time: which of them this is, a 32-bit little-endian number, then an Opus packet, or 960 frames of left and right as 16-bit ones.
+From the browser: "opus" or "plain", "on" and "off", and "rate <kilobits a second>".
 
 Programs that use Direct3D are drawn by the browser's GPU, while it has one. pntgpu (driver/webgpu), a process for each such
 program, connects to the abstract socket "NAME.gpu"; the browser is told "g <number>" and opens the WebSocket /gpu/<number>
@@ -432,6 +434,105 @@ class WebSocket:
                     return whole.decode('utf-8', 'replace')
 
 
+class Sounds:
+    """What the programs of a session play, for the connections that the browser has for that."""
+    PLACE = 960             # frames in 20 ms
+    PACKER = next((str(f) for f in (HERE.parents[1] / 'pntopus', HERE.parents[1] / 'build/linux-x64/pntopus') if os.access(f, os.X_OK)), None)
+    LATELY = 25             # packets that who begins to listen gets at once: another connection may have stopped before them
+    LATE = 50               # packets: older ones are left out
+
+    class Line:
+        def __init__(self, web):
+            self.web, self.on, self.opus, self.rate = web, False, False, 96
+            self.waiting, self.wake = collections.deque(), asyncio.Event()
+
+        def put(self, packet):
+            self.waiting.append(packet)
+            while len(self.waiting) > Sounds.LATE:
+                self.waiting.popleft()
+            self.wake.set()
+
+        async def run(self):
+            while True:
+                await self.wake.wait()
+                self.wake.clear()
+                while self.waiting:
+                    number, plain, opus = self.waiting.popleft()
+                    await self.web.send(struct.pack('<I', number) + (opus if self.opus and opus else plain))
+
+    def __init__(self, session):
+        self.session, self.lines, self.asked = session, set(), False
+        self.lately = collections.deque(maxlen=self.LATELY)
+
+    async def listen(self, web):
+        # What waits should wait here, where it can be left out, and not in the system's buffers.
+        web.writer.transport.set_write_buffer_limits(0)
+        with contextlib.suppress(OSError, AttributeError):
+            web.writer.get_extra_info('socket').setsockopt(socket.IPPROTO_TCP, 25, 2048)  # TCP_NOTSENT_LOWAT
+        line = self.Line(web)
+        self.lines.add(line)
+        if not self.asked:
+            self.asked = True
+            await self.session.send('S')
+        going = asyncio.ensure_future(line.run())
+        try:
+            while (text := await web.receive()) is not None:
+                if text == 'opus':
+                    line.opus = bool(self.PACKER)
+                elif text == 'on' and not line.on:
+                    line.on = True
+                    for packet in self.lately:
+                        line.put(packet)
+                elif text == 'off':
+                    line.on = False
+                    line.waiting.clear()
+                elif re.fullmatch(r'rate \d{1,3}', text):
+                    line.rate = max(16, min(256, int(text[5:])))
+        finally:
+            self.lines.discard(line)
+            going.cancel()
+            await asyncio.gather(going, return_exceptions=True)
+
+    async def run(self):
+        packer = None
+        at, silent = None, 0    # the first frame that has not been sent
+        try:
+            while True:
+                await asyncio.sleep(0.01)
+                lines = [line for line in self.lines if line.on]
+                if not lines or not self.session.sound_memory:
+                    at = None
+                    self.lately.clear()
+                    continue
+                now = self.session.played()
+                if at is None or now < at or now - at > self.session.sound[0]:
+                    at = now // self.PLACE * self.PLACE
+                while now - at >= self.PLACE:
+                    data = self.session.sounds(at, at + self.PLACE)
+                    number, at = at // self.PLACE & 0xFFFFFFFF, at + self.PLACE
+                    silent = silent + 1 if data.count(0) == len(data) else 0
+                    if silent > 25:  # programs play silence for hours
+                        continue
+                    opus = None
+                    if any(line.opus for line in lines):
+                        packer = packer or await asyncio.create_subprocess_exec(self.PACKER, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
+                        try:
+                            packer.stdin.write(struct.pack('<i', min(line.rate for line in lines) * 1000) + data)
+                            size, = struct.unpack('<I', await packer.stdout.readexactly(4))
+                            opus = await packer.stdout.readexactly(size)
+                        except (OSError, asyncio.IncompleteReadError):  # the desktop goes on without this bit of sound
+                            packer = None
+                            continue
+                    packet = number, data, opus
+                    self.lately.append(packet)
+                    for line in lines:
+                        line.put(packet)
+        finally:
+            if packer:
+                with contextlib.suppress(ProcessLookupError):
+                    packer.kill()
+
+
 class Gpus:
     """What the programs of a session draw with: the browser that looks at it."""
     count = 0                  # of all browsers: the desktop may still show pictures of programs that had the last one
@@ -506,13 +607,14 @@ class Gpus:
 
 class Gateway:
     PAGES = {'/': ('index.html', 'text/html; charset=utf-8'), '/desktop.js': ('desktop.js', SCRIPT), '/gpu.js': ('gpu.js', SCRIPT),
-             '/sound.js': ('sound.js', SCRIPT), '/ahead.js': ('ahead.js', SCRIPT), '/scroll.js': ('scroll.js', SCRIPT)}
+             '/sound.js': ('sound.js', SCRIPT), '/voice.js': ('voice.js', SCRIPT), '/ahead.js': ('ahead.js', SCRIPT), '/scroll.js': ('scroll.js', SCRIPT)}
 
     def __init__(self, name, password, secure, cookie=None):
         self.name, self.password, self.secure = name, password, secure
         self.cookie = cookie or secrets.token_urlsafe(32)
         self.viewer = None     # the task that serves who looks at the moment
         self.gpus = None       # and what can be drawn with there
+        self.sounds = None     # what is played, for the connections that are for that
         self.wrong = 0.0       # until when no password is tried
 
     async def answer(self, writer, status, body=b'', kind='text/plain; charset=utf-8', more=()):
@@ -570,6 +672,11 @@ class Gateway:
             return await self.answer(writer, 200, json.dumps(self.told()).encode(), 'application/json')
         if path == '/session' and self.name:
             return await self.session(reader, writer, headers)
+        if path == '/sound':
+            sounds = self.sounds
+            if not sounds:
+                return await self.answer(writer, 404)
+            return await self.upgrade(writer, headers) and await sounds.listen(WebSocket(reader, writer))
         if path.startswith('/gpu/'):
             return await self.gpu(reader, writer, headers, path[5:])
         if path not in self.PAGES:
@@ -661,7 +768,7 @@ class Gateway:
         way = Line()
         packer = await Pictures.start()
         processor = Processor()
-        listens = False
+        self.sounds = Sounds(session)
         wake = asyncio.Event()
 
         await session.send('L')
@@ -707,7 +814,6 @@ class Gateway:
                 wake.set()
 
         async def from_browser():
-            nonlocal listens
             while (text := await web.receive()) is not None:
                 if text == 'a':
                     way.drawn()
@@ -718,10 +824,6 @@ class Gateway:
                     self.gpus = gpus
                     await gpus.start(self.name, text == 'g' and os.environ.get('WEBNT_GPU') != '0')
                     await session.send('G')  # should a program not have noticed yet that the last one has gone
-                elif text in ('s 0', 's 1'):
-                    listens = text == 's 1'
-                    if listens and not session.sound:
-                        await session.send('S')
                 elif ALLOWED.fullmatch(text):
                     await session.send(text)
 
@@ -809,26 +911,7 @@ class Gateway:
                     line, layout = layout, None
                     await web.send('b 0' + line[3:])
 
-        async def sounds():
-            at = None           # the first frame that has not been sent
-            silent = 0
-            while True:
-                await asyncio.sleep(0.02)
-                if not listens or not session.sound_memory:
-                    at = None
-                    continue
-                rate, now = session.sound[0], session.played()
-                if at is None or now - at > rate // 4:  # the connection was too slow: what is late is left out
-                    at = now
-                if now == at:
-                    continue
-                data = session.sounds(at, now)
-                silent = silent + now - at if data.count(0) == len(data) else 0
-                at = now
-                if silent < rate // 2:  # programs play silence for hours
-                    await web.send(bytes(8) + data)
-
-        tasks = [asyncio.ensure_future(f()) for f in (from_session, from_browser, pictures, sounds)]
+        tasks = [asyncio.ensure_future(f()) for f in (from_session, from_browser, pictures, self.sounds.run)]
         try:
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             if tasks[0] in done:
@@ -840,6 +923,7 @@ class Gateway:
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             gpus.stop()
+            self.sounds = None
             session.close()
             if packer:
                 packer.close()

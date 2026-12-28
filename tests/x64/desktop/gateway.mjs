@@ -29,7 +29,7 @@ const browser = await chromium.launch();
 try {
   await until('the gateway answers', () => fetch(url).then(r => r.ok, () => false));
   const old = Math.floor(Date.now() / 1000) - 60;
-  for (const what of ['desktop.js', 'sound.js', 'gpu.js', 'session', 'gpu/1', 'state', 'no-such-page'])
+  for (const what of ['desktop.js', 'sound.js', 'voice.js', 'gpu.js', 'session', 'sound', 'gpu/1', 'state', 'no-such-page'])
     for (const cookie of ['', 'webnt=', `webnt=${old}.0`, 'webnt=99999999999.0'])
       assert.equal((await fetch(url + what, {headers: {cookie}})).status, 401, what);
   console.log('ok      nothing without the password');

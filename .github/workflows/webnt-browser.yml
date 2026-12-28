@@ -39,8 +39,8 @@ jobs:
         run: node tests/x64/browser_render.mjs
       - name: The desktop's page and its gateway
         run: |
-          sudo apt-get install -y -q ninja-build libjpeg-turbo8-dev libdeflate-dev
-          cmake -S kernel -B build/linux-x64 -G Ninja > /dev/null && cmake --build build/linux-x64 --target pntpicture
+          sudo apt-get install -y -q ninja-build libjpeg-turbo8-dev libdeflate-dev libopus-dev
+          cmake -S kernel -B build/linux-x64 -G Ninja > /dev/null && cmake --build build/linux-x64 --target pntpicture pntopus
           scripts/build_pages.sh
           node tests/x64/desktop/gateway.mjs build/browser-tool
           node tests/x64/webgpu/late.mjs build/browser-tool

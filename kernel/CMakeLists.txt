@@ -82,4 +82,14 @@ if(NOT ANDROID AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
     target_link_options(pntpicture PRIVATE -static)
     target_link_libraries(pntpicture PRIVATE ${JPEG_STATIC} ${DEFLATE_STATIC})
   endif()
+
+  # Packs sound for the browser. Without it the gateway sends it as it is, 16 times as much.
+  find_library(OPUS_STATIC libopus.a)  # libopus-dev
+  if(OPUS_STATIC)
+    add_executable(pntopus ../web/native/sounds.cpp)
+    target_include_directories(pntopus PRIVATE /usr/include/opus)
+    target_compile_options(pntopus PRIVATE -O2 -Wall -Wextra)
+    target_link_options(pntopus PRIVATE -static)
+    target_link_libraries(pntopus PRIVATE ${OPUS_STATIC} m)
+  endif()
 endif()

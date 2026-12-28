@@ -218,6 +218,13 @@ while True:
                 drop(c, 350, 280)
             if line.startswith(b't page '):
                 page(int(line[7:]))
+            if line in (b'k 119 1', b'k 119 0'):  # F8: a corner shows whether it is down
+                fcntl.lockf(memory, fcntl.LOCK_EX, 1)
+                fill(600, 440, 40, 40, 0xFFFF00 if line.endswith(b'1') else 0x00FFFF)
+                fcntl.lockf(memory, fcntl.LOCK_UN, 1)
+                c.sendall(b'd 600 440 40 40\n')
+            if line == b'k 122 0':  # F11: the film, without end and while other things are done
+                threading.Thread(target=lambda: [film(c) for _ in range(1000)], daemon=True).start()
             if line == b'k 120 0':  # F9
                 flicker(c)
             if line == b'k 121 0':  # F10
