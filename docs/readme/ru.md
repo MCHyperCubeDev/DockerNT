@@ -23,7 +23,7 @@ dockerNT — это ядро NT, работающее в режиме польз
 
 ## Установка
 
-Нужны процессор x64, 4 ГБ памяти и около 15 ГБ свободного места. Скачайте `dockernt-1.0.0-x64.zip` со страницы [выпусков](https://github.com/MCHyperCubeDev/WebNT/releases) и распакуйте.
+Нужны процессор x64, 4 ГБ памяти и около 15 ГБ свободного места. Скачайте `dockernt-1.0.0-x64.zip` со страницы [выпусков](https://github.com/MCHyperCubeDev/DockerNT/releases) и распакуйте.
 
 ### Windows
 
@@ -78,6 +78,6 @@ docker run -d --name dockernt -p 127.0.0.1:8080:8080 -v dockernt:/data \
 
 ## Ещё
 
-[Сборка и подробности](../run-x64.md) · [Архитектура](../architecture.md) · [План](../webnt-roadmap.md) · [Сообщить о проблеме](https://github.com/MCHyperCubeDev/WebNT/issues)
+[Сборка и подробности](../run-x64.md) · [Архитектура](../architecture.md) · [План](../webnt-roadmap.md) · [Сообщить о проблеме](https://github.com/MCHyperCubeDev/DockerNT/issues)
 
 dockerNT, до версии 1.0 — WebNT, создан на основе [PocketNT](../pocketnt.md), который запускает программы Windows на Android. Лицензия: [GPL-3.0](../../LICENSE). Проект не связан с Docker, Inc. и Microsoft.

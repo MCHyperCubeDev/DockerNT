@@ -23,7 +23,7 @@ dockerNT es un núcleo NT en modo usuario: responde a las llamadas al sistema de
 
 ## Instalación
 
-Necesitas un procesador x64, 4 GB de memoria y unos 15 GB libres. Descarga `dockernt-1.0.0-x64.zip` de las [versiones publicadas](https://github.com/MCHyperCubeDev/WebNT/releases) y descomprímelo.
+Necesitas un procesador x64, 4 GB de memoria y unos 15 GB libres. Descarga `dockernt-1.0.0-x64.zip` de las [versiones publicadas](https://github.com/MCHyperCubeDev/DockerNT/releases) y descomprímelo.
 
 ### Windows
 
@@ -78,6 +78,6 @@ Abre la dirección de la aplicación, inicia sesión y elige la descarga. Si el 
 
 ## Más
 
-[Compilación y detalles](../run-x64.md) · [Arquitectura](../architecture.md) · [Hoja de ruta](../webnt-roadmap.md) · [Informar de un problema](https://github.com/MCHyperCubeDev/WebNT/issues)
+[Compilación y detalles](../run-x64.md) · [Arquitectura](../architecture.md) · [Hoja de ruta](../webnt-roadmap.md) · [Informar de un problema](https://github.com/MCHyperCubeDev/DockerNT/issues)
 
 dockerNT, llamado WebNT antes de la 1.0, deriva de [PocketNT](../pocketnt.md), que ejecuta programas de Windows en Android. Licencia: [GPL-3.0](../../LICENSE). No está afiliado a Docker, Inc. ni a Microsoft.

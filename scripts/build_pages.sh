@@ -7,7 +7,7 @@ npm ci --ignore-scripts --no-audit --no-fund --silent
 npx vite build --logLevel warn
 lib=node_modules/winuionweb to=../desktop/ui
 {
-    echo "The files here are made of web/ui in https://github.com/MCHyperCubeDev/WebNT and of these:"
+    echo "The files here are made of web/ui in https://github.com/MCHyperCubeDev/DockerNT and of these:"
     echo
     echo "WinUIonWeb $(node -p "require('./$lib/package.json').version"), https://github.com/Furry-Xiyi/WinUIonWeb"
     cat "$lib/LICENSE"

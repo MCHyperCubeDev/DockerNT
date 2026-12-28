@@ -23,7 +23,7 @@ dockerNT는 사용자 모드 NT 커널입니다. Windows 자체 DLL의 시스템
 
 ## 설치
 
-x64 프로세서, 메모리 4 GB, 약 15 GB의 여유 공간이 필요합니다. [릴리스](https://github.com/MCHyperCubeDev/WebNT/releases)에서 `dockernt-1.0.0-x64.zip`을 받아 압축을 풉니다.
+x64 프로세서, 메모리 4 GB, 약 15 GB의 여유 공간이 필요합니다. [릴리스](https://github.com/MCHyperCubeDev/DockerNT/releases)에서 `dockernt-1.0.0-x64.zip`을 받아 압축을 풉니다.
 
 ### Windows
 
@@ -78,6 +78,6 @@ docker run -d --name dockernt -p 127.0.0.1:8080:8080 -v dockernt:/data \
 
 ## 더 보기
 
-[빌드와 세부 정보](../run-x64.md) · [아키텍처](../architecture.md) · [로드맵](../webnt-roadmap.md) · [문제 신고](https://github.com/MCHyperCubeDev/WebNT/issues)
+[빌드와 세부 정보](../run-x64.md) · [아키텍처](../architecture.md) · [로드맵](../webnt-roadmap.md) · [문제 신고](https://github.com/MCHyperCubeDev/DockerNT/issues)
 
 dockerNT는 1.0 이전에 WebNT라는 이름이었으며, Android에서 Windows 프로그램을 실행하는 [PocketNT](../pocketnt.md)에서 파생되었습니다. 라이선스: [GPL-3.0](../../LICENSE). Docker, Inc. 및 Microsoft와 관련이 없습니다.

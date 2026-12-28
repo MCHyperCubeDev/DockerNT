@@ -23,7 +23,7 @@ dockerNT 是一個使用者模式的 NT 核心，直接回應 Windows 內建 DLL
 
 ## 部署教學
 
-需要 x64 處理器、4 GB 記憶體和約 15 GB 可用空間。從[發行頁面](https://github.com/MCHyperCubeDev/WebNT/releases)下載 `dockernt-1.0.0-x64.zip` 並解壓縮。
+需要 x64 處理器、4 GB 記憶體和約 15 GB 可用空間。從[發行頁面](https://github.com/MCHyperCubeDev/DockerNT/releases)下載 `dockernt-1.0.0-x64.zip` 並解壓縮。
 
 ### Windows
 
@@ -78,6 +78,6 @@ docker run -d --name dockernt -p 127.0.0.1:8080:8080 -v dockernt:/data \
 
 ## 更多
 
-[建置和細節](../run-x64.md) · [架構](../architecture.md) · [路線圖](../webnt-roadmap.md) · [回報問題](https://github.com/MCHyperCubeDev/WebNT/issues)
+[建置和細節](../run-x64.md) · [架構](../architecture.md) · [路線圖](../webnt-roadmap.md) · [回報問題](https://github.com/MCHyperCubeDev/DockerNT/issues)
 
 dockerNT 在 1.0 之前叫 WebNT，衍生自在 Android 上執行 Windows 程式的 [PocketNT](../pocketnt.md)。授權：[GPL-3.0](../../LICENSE)。本專案與 Docker, Inc. 和微軟無關。

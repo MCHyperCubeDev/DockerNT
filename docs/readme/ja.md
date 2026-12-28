@@ -23,7 +23,7 @@ dockerNT はユーザーモードで動く NT カーネルです。Windows 自�
 
 ## インストール
 
-x64 プロセッサ、4 GB のメモリ、約 15 GB の空き容量が必要です。[リリース](https://github.com/MCHyperCubeDev/WebNT/releases)から `dockernt-1.0.0-x64.zip` をダウンロードして展開します。
+x64 プロセッサ、4 GB のメモリ、約 15 GB の空き容量が必要です。[リリース](https://github.com/MCHyperCubeDev/DockerNT/releases)から `dockernt-1.0.0-x64.zip` をダウンロードして展開します。
 
 ### Windows
 
@@ -78,6 +78,6 @@ docker run -d --name dockernt -p 127.0.0.1:8080:8080 -v dockernt:/data \
 
 ## その他
 
-[ビルドと詳細](../run-x64.md) · [アーキテクチャ](../architecture.md) · [ロードマップ](../webnt-roadmap.md) · [問題を報告](https://github.com/MCHyperCubeDev/WebNT/issues)
+[ビルドと詳細](../run-x64.md) · [アーキテクチャ](../architecture.md) · [ロードマップ](../webnt-roadmap.md) · [問題を報告](https://github.com/MCHyperCubeDev/DockerNT/issues)
 
 dockerNT は 1.0 より前は WebNT という名前でした。Android で Windows プログラムを動かす [PocketNT](../pocketnt.md) から派生しています。ライセンス：[GPL-3.0](../../LICENSE)。Docker, Inc. および Microsoft とは関係ありません。
