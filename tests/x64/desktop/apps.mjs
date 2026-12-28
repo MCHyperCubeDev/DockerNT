@@ -44,8 +44,8 @@ try {
   await until('a program in a tab of its own', async () => await pixel(notepad, 400, 300) === '32,64,192,255');
   assert.equal(new URL(notepad.url()).pathname, '/app/101');
   assert.equal(await notepad.title(), '无标题 - 记事本');
-  await until('its size is that of the tab', () => told.includes(': v 101 800 600\n'));
-  await until('and it has the keyboard', () => /v 101 800 600\n(.*\n)*101: f\n/.test(told));
+  await until('its size is that of the tab', () => told.includes(': v 101 800 600 96\n'));
+  await until('and it has the keyboard', () => /v 101 800 600 96\n(.*\n)*101: f\n/.test(told));
   await until('its icon', () => notepad.evaluate(() => document.querySelector('link[rel=icon]')?.href.startsWith('data:image/png')));
 
   const explorer = await click('.grid a:has-text("File Explorer")');
@@ -64,7 +64,7 @@ try {
   await notepad.keyboard.press('F2');
   await until('another title', async () => await notepad.title() === '笔记.txt - 记事本');
   await notepad.setViewportSize({width: 700, height: 500});
-  await until('another size', () => told.includes('101: v 101 700 500\n'));
+  await until('another size', () => told.includes('101: v 101 700 500 96\n'));
   await until('and its picture', () => notepad.evaluate(() => document.getElementById('screen').width === 700));
 
   const [second] = await Promise.all([context.waitForEvent('page'), notepad.keyboard.press('F3')]);
@@ -106,6 +106,17 @@ try {
 
   await notepad.click('#note button');
   await until('it can be taken back', async () => await pixel(notepad, 400, 300) === '32,64,192,255');
+  const sharp = await (await browser.newContext({viewport: {width: 600, height: 400}, deviceScaleFactor: 2, storageState: await context.storageState()})).newPage();
+  await sharp.goto(`${url}app/101`);
+  await until('as sharp as the screen is', () => told.includes('v 101 1200 800 192\n') && sharp.evaluate(() => {
+    const c = document.getElementById('screen');
+    return c.width === 1200 && c.getBoundingClientRect().width === 600 && document.body.style.overflow === '';
+  }));
+  await sharp.mouse.click(300, 200);
+  await until('and the mouse is where it points', () => told.includes('101: m 600 400 1\n'));
+  await sharp.context().close();
+  await notepad.click('#note button');
+  await until('the first tab has it again', async () => await pixel(notepad, 400, 300) === '32,64,192,255');
   const desktop = await context.newPage();
   await desktop.goto(url);
   await until('the desktop ends the tabs', async () => (await notepad.locator('#note').textContent()).includes('桌面模式') && (await list.textContent('#ended')).includes('桌面'));

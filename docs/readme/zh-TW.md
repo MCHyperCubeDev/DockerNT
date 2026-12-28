@@ -66,7 +66,7 @@ docker run -d --name dockernt -p 127.0.0.1:8080:8080 -v dockernt:/data \
 
 - 其他命令有 `stop`（停止）、`reinstall`（重新安裝）、`uninstall`（刪除），例如 `dockernt.cmd stop`。
 - **升級：** 關掉啟動視窗，用新版覆蓋原資料夾，再重新啟動。雲端平台上改映像的版本標籤即可。安裝好的 Windows 會保留。
-- **怎麼看有沒有用顯示卡：** 把滑鼠移到頁面頂端中間，工具列上會寫明。也可以在桌面裡的 Edge 開啟 `edge://gpu`。`PocketNT Graphics` 表示用了你的顯示卡，`Microsoft Basic Render Driver` 或 “Software only” 表示用的是處理器。更改後要重開 Edge；在網址末尾加 `?gpu=0` 可以關閉顯示卡繪製。
+- **怎麼看有沒有用顯示卡：** 點一下頁面邊上的懸浮球，彈出的視窗裡會寫明。也可以在桌面裡的 Edge 開啟 `edge://gpu`。`PocketNT Graphics` 表示用了你的顯示卡，`Microsoft Basic Render Driver` 或 “Software only” 表示用的是處理器。更改後要重開 Edge；在網址末尾加 `?gpu=0` 可以關閉顯示卡繪製。
 
 [詳細說明（英文）](../run-x64.md)
 

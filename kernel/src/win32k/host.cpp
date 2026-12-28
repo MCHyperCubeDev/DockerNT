@@ -120,7 +120,7 @@ std::string numbers(char what, std::initializer_list<i32> v) {
 //
 // The display connects once for the desktop, and once more for each window it shows alone. It says
 // what it is first:
-//   z <width> <height>          the desktop; 0 0 when nobody sees it at the moment
+//   z <width> <height> [<dpi>]  the desktop, and how many pixels an inch has there; 0 0 when nobody sees it at the moment
 //   v <hwnd> <width> <height>   a view of this window
 // and again when it has another size. Then it may send what input.cpp describes, and
 //   r<TAB>program<TAB>argument...   starts a program
@@ -162,6 +162,7 @@ struct Client {
     bool known = false, gone = false, fresh = false;
     u64 view = 0;
     i32 w = 0, h = 0;  // what it asks for
+    u32 dpi = 0;       // 0: it did not say
     bool hidden = false;
     bool listens = false;    // asked for the sound
     bool lifts = false;      // asked for windows that are dragged
@@ -758,7 +759,7 @@ void arrange(std::vector<std::shared_ptr<Client>>& all) {
         for (auto& c : all)  // nothing has drawn yet
             if (c->known && !c->view && c->fresh) {
                 c->fresh = false;
-                if (c->w > 0) resize_screen(c->w, c->h);
+                if (c->w > 0) resize_screen(c->w, c->h, c->dpi);
                 g_w = screen_w(), g_h = screen_h();
                 send_frame(*c, kFrameFd, g_w, g_h);
             }
@@ -771,8 +772,10 @@ void arrange(std::vector<std::shared_ptr<Client>>& all) {
                 set_view(w, 0, 0);
     before = all;
     i32 sw = 0, sh = 0;
+    u32 dpi = 0;
     for (auto& c : all) {
         if (!c->known) continue;
+        if (c->dpi && !c->hidden) dpi = c->dpi;  // the last one that came
         if (!c->view) {
             if (c->hidden || c->w <= 0) continue;
         } else if (Window* w = window(c->view)) {
@@ -812,7 +815,7 @@ void arrange(std::vector<std::shared_ptr<Client>>& all) {
         sw = std::max(sw, c->w);
         sh = std::max(sh, c->h);
     }
-    if (sw > 0 && sh > 0) resize_screen(std::min(sw, kScreenMost), std::min(sh, kScreenMost));
+    if (sw > 0 && sh > 0) resize_screen(std::min(sw, kScreenMost), std::min(sh, kScreenMost), dpi);
     const bool other = g_w != screen_w() || g_h != screen_h();
     g_w = screen_w(), g_h = screen_h();
     for (auto& c : all) {
@@ -1117,6 +1120,12 @@ i64 now_us() {
                         process_gone(pid);
                     }
                 again = keeper.look(t);
+                // Our shell does not follow the DPI: it ends when it hears that there is another, and begins again.
+                for (Window* k = desktop()->first_child(); k; k = k->next())
+                    if (k->cls && k->f<u16>(wnd::dpi) != system_dpi() && str(k->cls->name) == u"Shell_TrayWnd") {
+                        keeper.left = 5;
+                        post_message(k, 0x2E0 /*WM_DPICHANGED*/, system_dpi() | system_dpi() << 16, 0);
+                    }
             }
             if (again) {
                 logf("[session] the desktop ended, starting it again");
@@ -1207,14 +1216,15 @@ void take_line(const std::string& line, Client* from = nullptr) {
             return;
         }
         unsigned long long hwnd = 0;
-        i32 w = 0, h = 0;
-        if (line[0] == 'z' ? std::sscanf(line.c_str(), "z %d %d", &w, &h) != 2 : std::sscanf(line.c_str(), "v %llu %d %d", &hwnd, &w, &h) != 3) return;
+        i32 w = 0, h = 0, dpi = 0;
+        if (line[0] == 'z' ? std::sscanf(line.c_str(), "z %d %d %d", &w, &h, &dpi) < 2 : std::sscanf(line.c_str(), "v %llu %d %d %d", &hwnd, &w, &h, &dpi) < 3) return;
         {
             std::lock_guard lk(g_clients_mu);
             from->hidden = w <= 0 || h <= 0;
             if (!from->hidden) {
                 from->w = std::clamp(w, 200, kScreenMost);
                 from->h = std::clamp(h, 200, kScreenMost);
+                if (dpi) from->dpi = static_cast<u32>(std::clamp(dpi, 96, 480));
             }
             from->view = hwnd;
             if (!from->known) from->known = from->fresh = true;

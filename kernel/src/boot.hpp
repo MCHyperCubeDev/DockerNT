@@ -17,9 +17,10 @@ struct BootConfig {
     u32 build = 26100;
     u32 cpus = 1;
     i32 screen_w = 1280, screen_h = 800;  // the display win32k draws on
-    u32 dpi = 96;                         // and its DPI, the same for as long as the session lasts
+    u32 dpi = 96;                         // and its DPI, until a display says that it has another (session_dpi)
 };
 extern BootConfig g_config;
+u32 session_dpi();  // the screen's now (win32k/view.cpp)
 
 // Maps ntdll and the program, builds the PEB, TEB and parameters, and runs the first thread.
 [[noreturn]] void boot(const BootSpec& spec);

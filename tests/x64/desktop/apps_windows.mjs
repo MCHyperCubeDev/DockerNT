@@ -88,6 +88,14 @@ try {
   await list.bringToFront();
   await picture(list, 'list-open');
 
+  // On a screen with another scale: as sharp as that is, and as large to the eye.
+  const id = await list.locator('.grid a', {hasText: /^\s*(Notepad|记事本)\s*$/}).first().getAttribute('href');
+  const fine = await (await browser.newContext({viewport: {width: 800, height: 500}, deviceScaleFactor: 2, storageState: await context.storageState()})).newPage();
+  await fine.goto(new URL(id, url).href);
+  await until('a tab on a screen of 200 %', fine, async () => { const l = await look(fine); return l.white > 0.7 && l.size === '1600x1000'; });
+  await fine.waitForTimeout(3000);
+  await picture(fine, 'sharp');
+
   await list.goto(url);
   await until('the whole desktop is there again', list, async () => (await look(list)).colours > 200);
   await list.waitForTimeout(3000);

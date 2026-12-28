@@ -395,8 +395,8 @@ NTSYS(NtGdiGetDeviceCaps) {
     case 40: case 42: return 36;  // ASPECTX, ASPECTY
     case 44: return 51;      // ASPECTXY
     case 121: return 2;      // COLORMGMTCAPS
-    case 88: return system_dpi();   // LOGPIXELSX
-    case 90: return system_dpi();   // LOGPIXELSY
+    case 88: return process_dpi();  // LOGPIXELSX
+    case 90: return process_dpi();  // LOGPIXELSY
     case 104: return 0;   // SIZEPALETTE
     case 108: return 24;  // COLORRES
     case 116: return 60;  // VREFRESH

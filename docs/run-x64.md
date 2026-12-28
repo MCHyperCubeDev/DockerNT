@@ -28,7 +28,7 @@ They show the address and the password of the page. `stop`, `reinstall` and `uni
 
 ## A tab for each program
 
-Point at the upper edge of the desktop and choose *A tab for each program*, or open `/apps`. It lists what the Start menu has; each
+Open `/apps`; the ball over the desktop leads there, too. It lists what the Start menu has; each
 program opens in a tab of the browser, which has its title and icon, with its menus and dialogs inside. The way back is *Whole desktop*:
 the windows are on it as they were. There is either the desktop or the tabs, whichever was opened last.
 
@@ -41,7 +41,7 @@ the windows are on it as they were. There is either the desktop or the tabs, whi
 
 Programs that use Direct3D 11, such as Edge and Chrome, draw with the graphics card of the computer whose browser shows the desktop,
 if that browser has WebGPU. Otherwise the processor draws, as it does with `?gpu=0` at the end of the page's address. Programs decide
-that when they start: close them and open them again after changing it. The bar at the upper edge of the page says whether the card draws,
+that when they start: close them and open them again after changing it. The ball at the side of the page opens what says whether the card draws,
 and if not, why.
 
 ## How the page gets the files of this computer

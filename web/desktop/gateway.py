@@ -8,12 +8,11 @@ WEBNT_PASSWORD or made up and printed; and without a certificate it only listens
 or give --cert and --key. Needs nothing but Python.
 
 What goes over the WebSocket. To the browser, text: the session's own lines (kernel/src/win32k/host.cpp), of which it
-uses q, p, w, n and x, "f <width> <height>" for the size of the screen, and "s <percent>" for how large Windows draws. To
-the browser, binary: what changed, always whole: x, y, width, height, the rows in a strip and the number of strips as 16-bit
+uses q, p, w, n and x, and "f <width> <height>" for the size of the screen. To the browser, binary: what changed, always whole: x, y, width, height, the rows in a strip and the number of strips as 16-bit
 little-endian numbers, the length of each strip as 32-bit ones, then the strips, their pixels (BGRX) deflated. Or four zeros,
 then sound: 48000 frames a second, left and right as 16-bit little-endian numbers. From the browser: "s 1" when it can play
 sound and "s 0" when not, "a" for each picture it has
-drawn, "z <width> <height>" for the size it wants, "g" when it can draw with WebGPU, and input lines (kernel/src/win32k/input.cpp).
+drawn, "z <width> <height> <DPI>" for the screen it wants, "g" when it can draw with WebGPU, and input lines (kernel/src/win32k/input.cpp).
 
 Where there is pntpicture (web/native/pictures.cpp), pictures of the desktop are what that makes: they begin with 65535 instead of an x,
 and only have what is new to the browser. "e <number>" from the browser comes back at once, with how busy the server's processor is in
@@ -65,6 +64,18 @@ PUBLIC = {'/text.js': ('text.js', SCRIPT)} | {
 # In the addresses of scripts and styles, another one whenever any of them changes. Some proxies (Cloudflare's, for one) let
 # browsers keep these for hours, whatever we say: a script of the last version would not understand this one's pictures.
 VERSION = hashlib.sha256(b''.join(f.read_bytes() for f in sorted([*HERE.glob('*.js'), *(HERE / 'ui').glob('*.[jc]s*')]))).hexdigest()[:12]
+
+
+def made_from():
+    """The version and the commit, which scripts/build_package.sh writes down. Nothing where this runs from the repository."""
+    try:
+        source = (HERE.parents[1] / 'SOURCE.txt').read_text()
+    except OSError:
+        return ''
+    found = re.search(r'dockerNT (\S+) .*?/tree/([0-9a-f]{7})', source, re.S)
+    return ' '.join(found.groups()) if found else ''
+
+
 STAY = 30 * 24 * 3600     # seconds until the password is asked for again
 QUIET = 0.25            # seconds without a new picture until rough ones are made better, a few at a time
 MOST = 1 << 20          # bytes in one message from the browser: the clipboard's text is the longest
@@ -88,7 +99,7 @@ def _ours():  # not os.getuid(): kernel/src/hostinfo.hpp, same_user
 OURS = _ours()
 PIECE = 1 << 18         # bytes that go on at a time between pntgpu and the browser
 # What a browser may say to the session. Starting programs (r) is not among it: that is what the desktop is for.
-ALLOWED = re.compile(r'(?:k \d{1,3} [01]|c \d{1,7}|m -?\d{1,5} -?\d{1,5} [0-7]|[wh] -?\d{1,5}|z \d{1,4} \d{1,4}|f|[tp] [^\r\n\0]*)')
+ALLOWED = re.compile(r'(?:k \d{1,3} [01]|c \d{1,7}|m -?\d{1,5} -?\d{1,5} [0-7]|[wh] -?\d{1,5}|z \d{1,4} \d{1,4}(?: \d{2,3})?|f|[tp] [^\r\n\0]*)')
 
 
 PACKERS = ThreadPoolExecutor(STRIPS)
@@ -543,7 +554,7 @@ class Gateway:
 
     def told(self):
         """What /state answers. setup.py, whose page waits for the desktop, has more to tell."""
-        return {'phase': 'desktop'}
+        return {'phase': 'desktop', 'made': made_from()}
 
     async def request(self, reader, writer, method, path, headers):
         if path == '/login' and method == 'POST':
@@ -647,9 +658,6 @@ class Gateway:
             session = Session(self.name)
         except OSError:
             return await web.send('x 0')
-        # How large Windows draws, in percent: the page shows as many of its pixels in one of the browser's.
-        dpi = os.environ.get('POCKETNT_DPI', '')
-        await web.send(f's {int(dpi) * 100 // 96 if dpi.isdigit() else 100}')
         gpus = Gpus(web.send, lambda: session.send('G'))
         dirty = None            # what changed and has not been sent
         lift_dirty = None       # the same in the picture of the window that is dragged

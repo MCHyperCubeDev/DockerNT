@@ -113,7 +113,7 @@ class Client:
                     known(n, self.c)
                 tell(f'n {len(windows)}\nh 1', self.c)
             elif kind == 'v':
-                self.window, w, h = map(int, rest.split())
+                self.window, w, h = map(int, rest.split()[:3])
                 if self.window not in windows:
                     return tell('e', self.c)
                 if self not in views:

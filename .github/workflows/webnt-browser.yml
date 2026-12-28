@@ -45,6 +45,7 @@ jobs:
           node tests/x64/desktop/gateway.mjs build/browser-tool
           node tests/x64/desktop/apps.mjs build/browser-tool
           node tests/x64/webgpu/late.mjs build/browser-tool
+          node tests/x64/webgpu/phone.mjs build/browser-tool
           node tests/x64/webgpu/wheel.mjs build/browser-tool
       - name: Upload original browser acceptance screenshot and replay
         if: always()
