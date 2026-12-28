@@ -29,11 +29,15 @@ function colour(p) {
 }
 
 const kTile = 64;
+// Tiles that were on the desktop and may come again (pictures.cpp: kKept), in memory only.
+const kKeptAcross = 32, kKeptDown = 64;
+let store = null;
+function stored(place) { return [place % kKeptAcross * kTile, Math.floor(place / kKeptAcross) * kTile, kTile, kTile]; }
 
 // Only what is new, as web/native/pictures.cpp packs it. Returns what paints it, all at once.
 async function changes(data) {
-  const [, moves, , photos, across] = new Uint16Array(data, 0, 6), [plain, jpeg] = new Uint32Array(data, 12, 2);
-  const places = new Uint16Array(data, 20, moves * 5 + photos * 2), at = 20 + places.byteLength;
+  const [, moves, keeps1, photos, across, shows] = new Uint16Array(data, 0, 6), keeps = keeps1 - 1, [plain, jpeg] = new Uint32Array(data, 12, 2);
+  const places = new Uint16Array(data, 20, moves * 5 + photos * 2 + (keeps + shows) * 3), at = 20 + places.byteLength;
   const [pixels, photo] = await Promise.all([
     plain ? inflate(new Uint8Array(data, at, plain)) : null,
     jpeg ? createImageBitmap(new Blob([new Uint8Array(data, at + plain, jpeg)], {type: 'image/jpeg'})) : null]);
@@ -59,6 +63,18 @@ async function changes(data) {
     }
   }
   return () => {
+    const kept = moves * 5 + photos * 2, shown = kept + keeps * 3;
+    if (keeps && !store) {
+      const sheet = document.createElement('canvas');
+      sheet.width = kKeptAcross * kTile;
+      sheet.height = kKeptDown * kTile;
+      store = sheet.getContext('2d');
+    }
+    for (let i = kept; i < shown; i += 3) {
+      const to = stored(places[i + 2]);
+      store.clearRect(...to);
+      store.drawImage(canvas, places[i] * kTile, places[i + 1] * kTile, kTile, kTile, ...to);
+    }
     if (moves) {  // all of them go equally far
       paint.save();
       paint.beginPath();
@@ -67,6 +83,12 @@ async function changes(data) {
       paint.globalCompositeOperation = 'copy';
       paint.drawImage(canvas, 0, places[4] - places[1]);
       paint.restore();
+      let [l, t, r, b] = [1e9, 1e9, 0, 0];
+      for (let i = 0; i < moves * 5; i += 5) {
+        const [x, y, width, height, to] = places.subarray(i, i + 5);
+        l = Math.min(l, x), t = Math.min(t, y, to), r = Math.max(r, x + width), b = Math.max(b, Math.max(y, to) + height);
+      }
+      ahead.moved(places[4] - places[1], [l, t, r, b]);
     }
     for (let i = 0; i < photos; ++i) {
       const x = places[moves * 5 + i * 2] * kTile, y = places[moves * 5 + i * 2 + 1] * kTile;
@@ -74,6 +96,15 @@ async function changes(data) {
     }
     photo?.close();
     for (const [image, x, y] of tiles) paint.putImageData(image, x, y);
+    const again = [];
+    for (let i = shown; i < shown + shows * 3; i += 3) {
+      const x = places[i] * kTile, y = places[i + 1] * kTile;
+      paint.clearRect(x, y, kTile, kTile);
+      paint.drawImage(store.canvas, ...stored(places[i + 2]), x, y, kTile, kTile);
+      again.push([x, y, kTile * kTile]);
+    }
+    if (!moves) ahead.redrawn([...again, ...tiles.map(([image, x, y]) => [x, y, image.width * image.height]),
+                               ...Array.from({length: photos}, (_, i) => [places[i * 2] * kTile, places[i * 2 + 1] * kTile, kTile * kTile])]);
   };
 }
 
@@ -99,6 +130,7 @@ async function draw(data) {
     send('a');
     return;
   }
+  if (next.length) ahead.remember();
   if (screen) {
     canvas.width = screen[0];
     canvas.height = screen[1];
@@ -113,6 +145,7 @@ async function draw(data) {
     next = [];
     arrange();
   }
+  ahead.drawn();
   document.documentElement.dataset.pictures = Number(document.documentElement.dataset.pictures || 0) + 1;
   send('a');
 }
@@ -130,36 +163,47 @@ function kept([gpu, surface, picture, serial, width, height, ...parts]) {
 
 // All that is to be seen now, from the back to the front: behind the desktop, and behind the window that is dragged.
 let onDesktop = [], onLift = [];
+let shows = 0;  // canvases that there have been
 function arrange() {
-  const there = new Set(), count = {};
-  const all = [[onDesktop, behind], [shown ? onLift : [], shown?.behind]].flatMap(([numbers, place]) =>
-    Array.from({length: Math.floor(numbers.length / 16)}, (_, i) => [place, ...numbers.slice(i * 16, i * 16 + 16)]));
-  for (const [place, gpu, surface, opaque, opacity, sx, sy, sw, sh, dx, dy, dw, dh, l, t, r, b] of all) {
-    const worker = gpus.get(gpu);
-    if (!worker || !(sw > 0 && sh > 0 && dw > 0 && dh > 0)) continue;
-    const part = `${gpu} ${surface}`, name = `${part} ${count[part] = (count[part] ?? 0) + 1}`;
+  const old = new Map(layers), all = [];
+  const take = (one, test) => {
+    if (one.layer) return;
+    const [name, layer] = [...old].find(([, l]) => l.gpu === one.gpu && test(l)) ?? [];
+    if (layer) old.delete(name), Object.assign(one, {name, layer});
+  };
+  for (const [numbers, box] of [[onDesktop, behind], [shown ? onLift : [], shown?.behind]]) for (let i = 0; i + 16 <= numbers.length; i += 16) {
+    const [gpu, surface, opaque, opacity, sx, sy, sw, sh, dx, dy, dw, dh, l, t, r, b] = numbers.slice(i, i + 16);
+    if (!gpus.has(gpu) || !(sw > 0 && sh > 0 && dw > 0 && dh > 0)) continue;
     const x = Math.floor(sx), y = Math.floor(sy), width = Math.ceil(sx + sw) - x, height = Math.ceil(sy + sh) - y;
-    let layer = layers.get(name);
-    const message = {show: name, surface, x, y, width, height, opaque: opaque === 1}, state = JSON.stringify(message);
-    if (!layer) {
-      layers.set(name, layer = {canvas: document.createElement('canvas'), gpu});
-      message.canvas = layer.canvas.transferControlToOffscreen();
-    }
-    if (layer.canvas.parentNode !== place) place.append(layer.canvas);
-    if (layer.state !== state) worker.postMessage(message, message.canvas ? [message.canvas] : []);
-    layer.state = state;
     // The canvas has a pixel for each of the surface's; from there to the page.
-    const kx = dw / sw, ky = dh / sh, left = dx + (x - sx) * kx, top = dy + (y - sy) * ky, style = layer.canvas.style;
-    style.zIndex = there.size;
+    const kx = dw / sw, ky = dh / sh;
+    all.push({place: box === behind && ahead.holder(i / 16) || box, gpu, surface, opaque, opacity, x, y, width, height, kx, ky,
+              left: dx + (x - sx) * kx, top: dy + (y - sy) * ky, clip: [l, t, r, b]});
+  }
+  // Programs often put another surface where one was. It gets the same canvas, which goes on showing the old one until the worker
+  // has the new one: it hears of that later than we do when it has much to draw.
+  const size = ([l, t, r, b]) => Math.max(0, r - l) * Math.max(0, b - t);
+  const shared = (p, q) => size([Math.max(p[0], q[0]), Math.max(p[1], q[1]), Math.min(p[2], q[2]), Math.min(p[3], q[3])]);
+  for (const one of all) take(one, l => l.surface === one.surface);
+  for (const one of all) take(one, l => l.width === one.width && l.height === one.height && l.left === one.left && l.top === one.top);
+  for (const one of all) take(one, l => shared(l.clip, one.clip) * 2 > Math.max(size(l.clip), size(one.clip)));
+  all.forEach(({name, layer, place, gpu, surface, opaque, opacity, x, y, width, height, kx, ky, left, top, clip}, order) => {
+    if (!layer) layers.set(name = `${gpu} ${++shows}`, layer = {canvas: document.createElement('canvas'), gpu});
+    const message = {show: name, surface, x, y, width, height, opaque: opaque === 1}, state = JSON.stringify(message);
+    if (!layer.state) message.canvas = layer.canvas.transferControlToOffscreen();
+    if (layer.canvas.parentNode !== place) place.append(layer.canvas);
+    if (layer.state !== state) gpus.get(gpu).postMessage(message, message.canvas ? [message.canvas] : []);
+    const style = layer.canvas.style, [l, t, r, b] = clip;
+    style.zIndex = order;
     style.opacity = opacity / 256;
     style.width = width * kx / scale + 'px';
     style.height = height * ky / scale + 'px';
     style.left = left / scale + 'px';
     style.top = top / scale + 'px';
     style.clipPath = `inset(${(t - top) / scale}px ${(left + width * kx - r) / scale}px ${(top + height * ky - b) / scale}px ${(l - left) / scale}px)`;
-    there.add(name);
-  }
-  for (const [name, layer] of layers) if (!there.has(name)) drop(name, layer);
+    Object.assign(layer, {state, surface, width, height, place, clip, left, top, kx, ky});
+  });
+  for (const [name, layer] of old) drop(name, layer);
 }
 function drop(name, layer) {
   gpus.get(layer.gpu)?.postMessage({hide: name});
@@ -184,6 +228,7 @@ function announced([number, width, height]) {
   canvas.style.height = height / scale + 'px';
   box.append(under, canvas);
   lift = {number, box, behind: under, paint: canvas.getContext('2d')};
+  ahead.confirmed();
 }
 
 function lifted([number, ...place]) {
@@ -192,6 +237,7 @@ function lifted([number, ...place]) {
     if (lift === shown) lift = null;
     shown = number && lift?.number === number ? lift : null;
     if (shown) over.append(shown.box);
+    ahead.arrived();
   }
   if (!shown) return;
   shown.place = place;
@@ -286,6 +332,16 @@ function told(line) {
     }
     break;
   }
+  case 'W': {
+    const [later, ...numbers] = rest.split(' ').map(Number);
+    if (later) {
+      next.push(() => ahead.plan(numbers));
+    } else {
+      ahead.remember();
+      ahead.plan(numbers);
+    }
+    break;
+  }
   case 'L':
     announced(rest.split(' ').map(Number));
     break;
@@ -360,6 +416,7 @@ function pointer(event) {
     follow();
   }
   if (line !== at) send(at = line);
+  ahead.pointer(event, x, y);
 }
 for (const type of ['pointermove', 'pointerdown', 'pointerup']) canvas.addEventListener(type, event => {
   if (type === 'pointerdown') {
@@ -383,6 +440,7 @@ canvas.addEventListener('wheel', event => {
     const whole = Math.trunc(turned[line]);
     turned[line] -= whole;
     if (whole) send(`${line} ${Math.max(-9999, Math.min(9999, whole))}`);
+    if (whole && line === 'w' && !event.ctrlKey && !event.shiftKey) ahead.turn(whole, Math.round(event.offsetX * scale), Math.round(event.offsetY * scale));
   }
 }, {passive: false});
 

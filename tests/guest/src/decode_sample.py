@@ -1,4 +1,4 @@
-"""Makes decode_sample.h: a second of VP9, and one of H.264, as a program gives them to a video decoder of Direct3D, frame by
+"""Makes decode_sample.h: a second each of VP9, H.264 and AV1, as a program gives them to a video decoder of Direct3D, frame by
 frame, and what has to come out. Half of the frames are not shown when they are decoded but later. Needs ffmpeg.
     python3 tests/guest/src/decode_sample.py > tests/guest/src/decode_sample.h"""
 import base64
@@ -7,6 +7,7 @@ import struct
 import subprocess
 import tempfile
 
+import av1
 import h264
 
 W, H, LAYERS = 128, 72, 12
@@ -23,7 +24,10 @@ def made():
         run('-i', 's.ivf', '-f', 'rawvideo', '-pix_fmt', 'nv12', 's.nv12')
         run('-i', 's.y4m', *'-c:v libx264 -preset slow -bf 3 -b:v 40k -g 14 -x264-params slices=2:cqm=jvt:info=0'.split(), 's.h264')
         run('-i', 's.h264', '-f', 'rawvideo', '-pix_fmt', 'nv12', 't.nv12')
-        return [(pathlib.Path(folder) / n).read_bytes() for n in ('s.ivf', 's.nv12', 's.h264', 't.nv12')]
+        run('-i', 's.y4m', *'-c:v libaom-av1 -b:v 40k -cpu-used 4 -lag-in-frames 19 -g 14'.split(), 'a.ivf')
+        run('-i', 'a.ivf', '-f', 'rawvideo', '-pix_fmt', 'nv12', 'a.nv12')
+        files = [(pathlib.Path(folder) / n).read_bytes() for n in ('s.ivf', 's.nv12', 's.h264', 't.nv12', 'a.ivf', 'a.nv12')]
+        return *files, list(av1.frames(f'{folder}/a.ivf', files[4]))
 
 
 def frames(ivf):
@@ -117,6 +121,21 @@ def avc(video, nv12):
     return steps, stream
 
 
+def av01(all, nv12):
+    """Before each frame come its parameters. It is all one tile."""
+    steps, stream = [], b''
+    look = looks(nv12)
+    for given, layer, shown in all:
+        if given:
+            params, data = given
+            assert params[912:916] == b'\1\0\0\0'
+            steps.append((layer, len(data), 0))
+            stream += params[:912] + data
+        if shown:
+            steps.append((layer, 0, next(look)))
+    return steps, stream
+
+
 def put(name, steps, stream):
     text = base64.b64encode(stream).decode()
     print(f'static const Step k{name}Steps[] = {{')
@@ -126,9 +145,10 @@ def put(name, steps, stream):
     print('\n'.join(f'    "{text[i:i + 150]}"' for i in range(0, len(text), 150)) + ';')
 
 
-ivf, nv12, video, nv12_2 = made()
+ivf, nv12, video, nv12_2, _, nv12_3, pictures = made()
 print('// Made by decode_sample.py.')
 print(f'enum {{ W = {W}, H = {H}, LAYERS = {LAYERS} }};')
 print('struct Step { int layer, bytes; unsigned sum; };  // to decode so many bytes, or to look at what is there')
 put('Vp9', *vp9(ivf, nv12))
 put('H264', *avc(video, nv12_2))
+put('Av1', *av01(pictures, nv12_3))

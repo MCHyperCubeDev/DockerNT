@@ -12,7 +12,9 @@
 #define CK(x) do { HRESULT h_ = (x); if (FAILED(h_)) return printf("%s: %08lx\n", #x, h_), 1; } while (0)
 
 static int letter(char c) { return c >= 'a' ? c - 'a' + 26 : c >= 'A' ? c - 'A' : c == '+' ? 62 : c == '/' ? 63 : c - '0' + 52; }
-static unsigned char g_stream[sizeof kVp9Stream > sizeof kH264Stream ? sizeof kVp9Stream : sizeof kH264Stream];
+static unsigned char g_stream[sizeof kVp9Stream + sizeof kH264Stream + sizeof kAv1Stream];
+
+static const GUID kAv1 = {0xb8be4ccb, 0xcf53, 0x46ba, {0x8d, 0x59, 0xd6, 0xb8, 0xa6, 0xda, 0x5d, 0x2a}};  // DXVA_ModeAV1_VLD_Profile0
 
 struct Video {
     const char* name;
@@ -36,7 +38,7 @@ static HRESULT give(ID3D11VideoContext* c, ID3D11VideoDecoder* d, D3D11_VIDEO_DE
 static int decode(const Video& video) {
     const char* kStream = video.stream;
     const UINT kHigh = video.height;
-    const bool avc = video.raw == 2;
+    const bool avc = video.raw == 2, av1 = !!IsEqualGUID(video.profile, kAv1);
     printf("%s\n", video.name);
     unsigned bits = 0;
     for (int i = 0; kStream[i] && kStream[i] != '='; ++i) {
@@ -106,12 +108,17 @@ static int decode(const Video& video) {
                     if (count) slices[count - 1].SliceBytesInBuffer = i - slices[count - 1].BSNALunitDataLocation;
                     slices[count++] = {i, s.bytes - i, 0};
                 }
+            } else if (av1) {
+                const UINT known = 912;  // DXVA_PicParams_AV1
+                CK(add(D3D11_VIDEO_DECODER_BUFFER_PICTURE_PARAMETERS, at, known));
+                at += known;
             } else {
                 DXVA_PicParams_VP9 p = {};
                 p.CurrPic.Index7Bits = (UCHAR)s.layer, p.width = W, p.height = H, p.StatusReportFeedbackNumber = 1;
                 CK(add(D3D11_VIDEO_DECODER_BUFFER_PICTURE_PARAMETERS, &p, sizeof p));
             }
-            CK(add(D3D11_VIDEO_DECODER_BUFFER_SLICE_CONTROL, slices, count * sizeof *slices));
+            const UINT tile[4] = {0, (UINT)s.bytes, 0, 0xFF};  // DXVA_Tile_AV1
+            CK(av1 ? add(D3D11_VIDEO_DECODER_BUFFER_SLICE_CONTROL, tile, sizeof tile) : add(D3D11_VIDEO_DECODER_BUFFER_SLICE_CONTROL, slices, count * sizeof *slices));
             CK(add(D3D11_VIDEO_DECODER_BUFFER_BITSTREAM, at, s.bytes));
             CK(vc->SubmitDecoderBuffers(decoder, given, b));
             CK(vc->DecoderEndFrame(decoder));
@@ -184,7 +191,8 @@ static int decode(const Video& video) {
 int main() {
     setvbuf(stdout, 0, _IONBF, 0);
     const Video videos[] = {{"VP9", D3D11_DECODER_PROFILE_VP9_VLD_PROFILE0, 1, H, kVp9Steps, ARRAYSIZE(kVp9Steps), kVp9Stream},
-                            {"H.264", D3D11_DECODER_PROFILE_H264_VLD_NOFGT, 2, (H + 15) & ~15, kH264Steps, ARRAYSIZE(kH264Steps), kH264Stream}};
+                            {"H.264", D3D11_DECODER_PROFILE_H264_VLD_NOFGT, 2, (H + 15) & ~15, kH264Steps, ARRAYSIZE(kH264Steps), kH264Stream},
+                            {"AV1", kAv1, 1, H, kAv1Steps, ARRAYSIZE(kAv1Steps), kAv1Stream}};
     int wrong = 0;
     for (auto& v : videos) {
         const int failed = decode(v);

@@ -29,7 +29,7 @@ concurrency:
 jobs:
   scenes:
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - name: Tools
@@ -86,3 +86,8 @@ jobs:
         env:
           WEBNT_GPU_PACK: 1  # as when the browser is somewhere else
         run: timeout 900 ./scripts/test_webgpu_x64.sh --traffic pnt build/browser-tool
+      - name: Videos from far away
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        env:
+          WEBNT_GPU_PACK: 1
+        run: timeout 1500 ./scripts/test_webgpu_x64.sh --video pnt build/browser-tool

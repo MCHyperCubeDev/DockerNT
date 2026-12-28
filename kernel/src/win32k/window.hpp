@@ -87,6 +87,13 @@ struct Window {
     bool server_proc = false;  // messages are handled by the kernel (menus)
     bool nc_active = false;    // the caption shows the window as active
     u8 pressed = 0;            // the caption button that is held down, as a hit test code
+    // Where it can be taken to drag it, from its corner: asked of the program when the pointer is there (message.cpp), and
+    // told to the display, which then need not wait for us to begin.
+    static constexpr u32 kGrabs = 8;
+    Rect grabs[kGrabs];
+    u32 grab_count = 0;
+    i32 grabs_w = 0, grabs_h = 0;  // the window's size then
+    u64 grabs_at = 0;              // when, in ms
     // DwmExtendFrameIntoClientArea: how far the frame shows through the client area where the program
     // left it transparent. Negative: everywhere.
     bool glass = false;
@@ -469,6 +476,7 @@ struct Display {
     u64 moving = 0;  // the window that is dragged at the moment, or moved with the arrow keys
     bool follows = false;            // it is where the pointer takes it: this far from there
     i32 grab_x = 0, grab_y = 0;
+    bool plans = false;  // the display wants to know where the windows are (host.cpp: plan)
     u64 lifted = 0;  // the same window while the display shows it by itself (host.cpp): moving it changes no picture
     std::atomic<u32> reading{0};  // a program looks at the screen's pixels
     std::atomic<u32> event_log{0};  // the event log service: 1 when a program wants it, 2 when it was started

@@ -47,7 +47,7 @@ try {
   const video = await new Promise(done => execFile('./pocketnt', ['--root', 'rootfs', '--log', 'out/decode.log', '-v', '--no-console', 'C:\\t\\decode.exe'],
     {cwd: dir, env: {...process.env, WEBNT_GPU: 'test.gpu'}, timeout: 60000}, (e, stdout, stderr) => done(stdout + stderr + (e ? `\nit ended with ${e.code ?? e.signal}` : ''))));
   console.log(video);
-  result(['VP9', 'H.264'].every(c => video.includes(`${c} by the browser: right`)), 'the browser decodes VP9 and H.264 for a program of Windows, and every picture is right');
+  result(['VP9', 'H.264', 'AV1'].every(c => video.includes(`${c} by the browser: right`)), 'the browser decodes VP9, H.264 and AV1 for a program of Windows, and every picture is right');
 
   // Windows on the desktop.
   const start = program => new Promise(done => {
@@ -94,6 +94,88 @@ try {
   await page.mouse.move(640, 500);
   for (let i = 0; i < 20; ++i) await page.mouse.wheel(0, i < 10 ? 120 : -120), await page.waitForTimeout(250);
   await picture('scrolled');
+
+  // From far away, what the mouse does is shown before the server knows of it: here it hears of everything 700 ms late.
+  const page3 = `data:text/html,<title>Lines</title><body style="font:16px/24px sans-serif;margin:20px"><script>for(let n=0;n<400;n++)document.write('<div>Line '+n+' of a page to scroll, '+(n*7919%25997)+'</div>')</script>`;
+  result(await start(['--run', chrome + page3, '--title', 'Lines', '--wait', '60', '--settle', '6']) === 0, 'a page to scroll opens');
+  await page.evaluate(() => { const now = socket.send.bind(socket); socket.send = line => setTimeout(() => now(line), 700); });
+  const look = async () => (await page.screenshot({type: 'png'})).toString('base64');
+  const alike = (a, b, x, y, width, height) => page.evaluate(async ([a, b, ...part]) => {  // how much, in percent
+    const [one, other] = await Promise.all([a, b].map(async data => {
+      const c = new OffscreenCanvas(1280, 800).getContext('2d');
+      c.drawImage(await createImageBitmap(new Blob([Uint8Array.from(atob(data), c => c.charCodeAt(0))])), 0, 0);
+      return new Uint32Array(c.getImageData(...part).data.buffer);
+    }));
+    return one.reduce((n, p, i) => n + (p === other[i]), 0) / one.length * 100;
+  }, [a, b, x, y, width, height]);
+  await page.waitForFunction(() => webntLine.away >= 700, null, {timeout: 30000});  // the page has noticed
+  await page.mouse.move(640, 450);
+  await page.waitForTimeout(3000);
+  await page.mouse.wheel(0, 100);
+  await page.waitForTimeout(5000);
+  const before = await look();
+  await page.mouse.wheel(0, 100);
+  await page.waitForTimeout(400);
+  const early = await look();
+  await page.waitForTimeout(5000);
+  const late = await look();
+  await picture('wheel');
+  const [moved, right] = [await alike(before, late, 20, 200, 400, 300), await alike(early, late, 20, 200, 400, 300)];
+  result(moved < 95 && right > 99.5, `the wheel moves Chrome's page before the server does it: ${right.toFixed(1)} % is right already, ${moved.toFixed(1)} % without`);
+  if (right <= 99.5) for (const w of page.workers()) console.log('panes', JSON.stringify(await w.evaluate(() => [...self.gpu?.shown ?? []].map(([name, {surface, looking, pointer, panes}]) => ({name, surface, looking, pointer, panes: panes?.all})))));
+
+  await page.mouse.dblclick(900, 14);  // no longer maximized
+  await page.waitForTimeout(5000);
+  await page.mouse.move(640, 300);
+  await page.waitForTimeout(3000);
+  const chromes = () => page.evaluate(() => ahead.windows.find(w => w.layers));
+  const window = await chromes();
+  console.log('window', JSON.stringify(window));
+  const grab = window?.grabs.toSorted((a, b) => b[2] - b[0] - a[2] + a[0])[0];
+  if (grab) {
+    const x = Math.round((grab[0] + grab[2]) / 2), y = Math.round((grab[1] + grab[3]) / 2);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 20, y + 15);
+    await page.mouse.move(x + 60, y + 40);
+    const box = await page.evaluate(() => { const all = [...document.querySelectorAll('#ahead canvas')]; return [all.length, all.at(-1)?.getBoundingClientRect().toJSON()]; });
+    await picture('ahead');
+    result(box[0] > 1 && Math.abs(box[1].x - window.rect[0] - 60) < 2 && Math.abs(box[1].y - window.rect[1] - 40) < 2, `Chrome's window goes with the pointer before the server knows: ${JSON.stringify(box)}`);
+    await page.mouse.up();
+    await page.waitForTimeout(5000);
+    const there = await chromes();
+    result(there?.rect[0] === window.rect[0] + 60 && there.rect[1] === window.rect[1] + 40 && await page.evaluate(() => !document.querySelector('#ahead canvas')), `and is there for the server too: ${there?.rect}`);
+    await picture('dragged');
+
+    // Put away with its button on the taskbar, and back.
+    const button = (await page.evaluate(() => ahead.buttons)).find(b => b.id === window.id);
+    console.log('button', JSON.stringify(button));
+    if (button) {
+      const press = async () => {
+        await page.mouse.move((button.rect[0] + button.rect[2]) / 2, (button.rect[1] + button.rect[3]) / 2);
+        await page.mouse.down();
+        await page.mouse.up();
+      };
+      const open = await look(), [l, t] = there.rect;
+      await press();
+      await page.waitForTimeout(5000);
+      const its = () => page.evaluate(id => ahead.windows.find(w => w.id === id), window.id);
+      result(!await its(), 'Chrome is put away');
+      await press();
+      await page.waitForTimeout(300);
+      const back = await alike(open, await look(), l + 20, t + 20, 400, 300);
+      console.log('ahead', JSON.stringify(await page.evaluate(() => [...document.querySelectorAll('#ahead canvas')].map(c => [c.width, c.height, c.style.left, c.style.top]))));
+      await picture('back');
+      result(back > 95, `it is back before the server knows: ${back.toFixed(1)} % as it was`);
+      await page.waitForTimeout(5000);
+      result(await its() && await page.evaluate(() => !document.querySelector('#ahead canvas')), 'and for the server too');
+    } else {
+      result(false, 'the taskbar says where its buttons are');
+    }
+  } else {
+    result(false, 'where Chrome can be dragged is known');
+  }
+  await page.evaluate(() => { delete socket.send; });
 
   // A page of which a small part moves all the time, seen from far away: the page hears of every picture half a second late.
   const page2 = `data:text/html,<title>Moving</title><body style="margin:0;background:%2300c040"><canvas id=c width=200 height=200 style="position:absolute;left:300px;top:200px"></canvas><script>let n=0;const p=c.getContext('2d');(function f(){p.fillStyle=n++%252?'red':'blue';p.fillRect(0,0,200,200);requestAnimationFrame(f)})()</script>`;

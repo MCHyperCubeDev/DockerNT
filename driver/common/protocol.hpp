@@ -141,8 +141,8 @@ struct DispatchCmd : Command { u32 x, y, z, pad; };
 struct QueryCmd : Command { u32 id, type; Place result; };  // CreateQuery and EndQuery say where the result goes
 struct CopyCountCmd : Command { u32 to, offset; Place counter; };
 // A compressed picture, for one layer of two images: brightness, and color. What DXVA has for it, one after the other: the
-// parameters (with H.264 the matrices are at their end), and the bytes of the video.
-enum class Codec : u32 { Vp9, H264 };
+// parameters (at their end are H.264's matrices, or the number of AV1's tiles and the size of each), and the bytes of the video.
+enum class Codec : u32 { Vp9, H264, Av1 };
 struct DecodeCmd : Command { u32 decoder; Codec codec; u32 image[2], layer, width, height, params, bytes; Place at; u32 pad; };
 // Video to RGB: a part of a picture, stretched to a part of an image. Within `area`, what is not covered is black.
 struct ConvertVideoCmd : Command { u32 from[2], from_layer, to, to_layer, bt601, full_range, pad; int32_t source[4], dest[4], area[4]; };

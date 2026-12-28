@@ -237,7 +237,8 @@ struct Ahead {
         }
     }
     bool too_far(u32 times) const {
-        const double way = std::min({quickest[0], quickest[1], .3});
+        // With a video it may be more: too few pictures would be seen of one, from far away.
+        const double way = std::min({quickest[0], quickest[1], plays() ? 1. : .3});
         const u32 more = quickest[0] > 1e8 ? 0 : u32(way * 60);
         return drawn > (6 + more * 6) * times || presents > (2 + more) * times || (bytes > (4u << 20) * times && sent.size() > 1);
     }
@@ -246,7 +247,8 @@ struct Ahead {
     // There pictures are left out instead (convert_video).
     Clock::time_point video;
     bool plays() const { return Clock::now() - video < std::chrono::seconds(1); }
-    void tell() const { behind(!too_far(1) ? 0 : plays() ? 40 : 200); }
+    // The program goes on with the display's next picture after that: 10 makes 30 pictures a second, and 40 makes 20.
+    void tell() const { behind(!too_far(1) ? 0 : !plays() ? 200 : too_far(2) ? 40 : 10); }
     bool hold() {
         tell();
         if (g_header->beats != beats) beats = g_header->beats, beat = Clock::now();
@@ -1469,6 +1471,7 @@ void decode(const DecodeCmd& k) {
     const u8* data = at(k.at) + k.params;
     std::string all;
     if (k.codec == Codec::H264 && !h264_headers(at(k.at), k.params, all)) return;
+    if (k.codec == Codec::Av1) all.assign(reinterpret_cast<const char*>(at(k.at)), k.params);  // the browser makes headers of them
     const u32 params = u32(all.size());
     all.append(reinterpret_cast<const char*>(data), k.bytes);
     static u32 stamp = 0;
@@ -2102,7 +2105,7 @@ void describe() {
         g_header->formats[i] = r;
     }
     g_header->max_samples = 4;
-    g_header->decodes = (can("decodes-vp9") ? 1u << u32(Codec::Vp9) : 0) | (can("decodes-h264") ? 1u << u32(Codec::H264) : 0);
+    g_header->decodes = (can("decodes-vp9") ? 1u << u32(Codec::Vp9) : 0) | (can("decodes-h264") ? 1u << u32(Codec::H264) : 0) | (can("decodes-av1") ? 1u << u32(Codec::Av1) : 0);
     g_header->timestamp_frequency = 1000000000;
 }
 
