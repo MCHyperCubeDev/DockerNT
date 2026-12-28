@@ -137,6 +137,7 @@ try {
   await second.goto(url);
   await until('who comes last has the desktop', async () => (await page.textContent('#say')).includes('another window'));
   await second.mouse.move(320, 1);
+  await until('the bar says who draws', async () => /^Graphics card: |^显卡：/.test(await second.textContent('#card')));
   await second.click('#logout');
   await second.waitForSelector('input[type=password]');
   assert.deepEqual(await context.cookies(), []);

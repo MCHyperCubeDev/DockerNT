@@ -475,7 +475,10 @@ self.onmessage = async ({data: {address}}) => {
   socket.onmessage = e => gpu ? gpu.run(e.data) : waiting.push(e.data);
   try {
     await opened;
-    socket.onclose = () => self.close();
+    socket.onclose = () => {
+      self.postMessage('ended');
+      self.close();
+    };
     gpu = await Gpu.open(m => { if (socket.readyState === WebSocket.OPEN) socket.send(m); }, Number(address.match(/\d+$/)[0]), socket.extensions.includes('permessage-deflate'));
     gpu.device.lost.then(() => socket.close());
     for (const m of waiting) gpu.run(m);
@@ -483,6 +486,7 @@ self.onmessage = async ({data: {address}}) => {
   } catch (e) {
     console.error('gpu.js', e);
     socket.close();
+    self.postMessage('ended');
     self.close();
   }
 };
