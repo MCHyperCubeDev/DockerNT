@@ -155,7 +155,7 @@ std::string numbers(char what, std::initializer_list<i32> v) {
 //                               the taskbar, each for a window; then for each window that is seen, from the front to the back: <id> <l> <t> <r> <b> <its shadow's width> <1 mixed with what is behind it | 2 cannot be clicked | 4 always in front>
 //                               <how many of b's pictures are in it> <n>, and l t r b, from its corner, of n places to drag it by.
 //                               Not told while a window is apart (L)
-//   n <windows>, p <text>, a 1 (a program records), y <0|1> (the screen has to stay on), s <verb> <path> (`programs`: the list that pntshell.exe programs has written), x <1 to start again>
+//   n <windows>, p <text>, a 1 (a program records), y <0|1> (the screen has to stay on), s <verb> <path> (`programs`, `wallpaper`: what pntshell.exe has written when it was started with that word), x <1 to start again>
 
 struct Client {
     int fd = -1;

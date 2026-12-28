@@ -38,6 +38,26 @@ try {
   assert.equal(await list.locator('.grid img').count(), 3);
   assert.ok(told.includes('0: z 0 0\n'));
 
+  // The picture of the desktop, with Mica over it. What is seen is asked of the screen: that has the brush, too.
+  const seen = async (x, y) => {
+    const shot = (await list.screenshot({clip: {x, y, width: 1, height: 1}})).toString('base64');
+    return list.evaluate(async shot => {
+      const c = new OffscreenCanvas(1, 1).getContext('2d'), i = new Image();
+      i.src = `data:image/png;base64,${shot}`;
+      await i.decode();
+      c.drawImage(i, 0, 0);
+      return [...c.getImageData(0, 0, 1, 1).data];
+    }, shot);
+  };
+  const mica = async () => { const {x, y, width} = await list.locator('#mica').boundingBox(); return seen(x + width / 2, y + 8); };
+  await until('the wallpaper', async () => { const [r, , b] = await seen(796, 300); return r > 150 && b < 90; });
+  const [r, g, b] = await mica();
+  assert.ok(r > b && Math.max(r, g, b) < 70, `Mica is dark, with a little of the wallpaper: ${[r, g, b]}`);
+  if (pictures) {
+    await list.waitForTimeout(500);
+    await list.screenshot({path: path.join(pictures, 'apps-mica.png')});
+  }
+
   const pixel = (page, x, y) => page.evaluate(([x, y]) => [...document.getElementById('screen').getContext('2d').getImageData(x, y, 1, 1).data].join(), [x, y]).catch(() => '');
   const click = async what => (await Promise.all([context.waitForEvent('page'), list.click(what)]))[0];
   const notepad = await click('.grid a:has-text("记事本")');
@@ -77,6 +97,12 @@ try {
   if (pictures) await notepad.screenshot({path: path.join(pictures, 'apps-note.png')});
   await notepad.click('#note button:last-of-type');
   assert.ok(await notepad.locator('#note').isHidden());
+
+  await notepad.keyboard.press('F6');
+  await list.bringToFront();
+  await until('another wallpaper is there at once', async () => { const [r, , b] = await seen(796, 300); return b > 150 && r < 90; });
+  await until('and in the Mica', async () => { const [r, , b] = await mica(); return b > r; });
+  await notepad.bringToFront();
 
   const from = told.length;
   await notepad.keyboard.press('F5');
@@ -132,6 +158,7 @@ try {
   await until('a tab ends the desktop', async () => (await desktop.textContent('#say')).includes('另一个窗口') && await pixel(notepad, 400, 300) === '32,64,192,255');
   await list.reload();
   await until('the list is there again', async () => await list.locator('.grid a').count() === 3 && await list.locator('#windows li').count() === 3);
+  await until('with the wallpaper', () => list.locator('#wallpaper').isVisible());
   console.log('PASS: each program in a tab, against a stand-in for the session');
 } finally {
   await browser.close();

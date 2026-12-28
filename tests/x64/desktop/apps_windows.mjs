@@ -38,7 +38,8 @@ try {
   await list.waitForSelector('#screen', {state: 'attached'});
   await list.goto(`${url}apps`);
   await until('the programs of the Start menu', list, async () => await list.locator('.grid a').count() > 10, 90);
-  await list.waitForTimeout(3000);
+  await until('the wallpaper', list, () => list.locator('#wallpaper').isVisible());
+  await list.waitForTimeout(2000);
   await picture(list, 'list');
   const names = await list.locator('.grid a').allTextContents(), icons = await list.locator('.grid img').count();
   console.log(`${names.length} programs, ${icons} icons: ${names.map(n => n.trim()).join(', ')}`);
@@ -87,6 +88,20 @@ try {
   console.log('ok      Notepad asks in its tab whether to save, and closes');
   await list.bringToFront();
   await picture(list, 'list-open');
+
+  // Another wallpaper, set in Windows: the last of those that come with it.
+  const paper = () => list.locator('#wallpaper').getAttribute('style');
+  const old = await paper(), prompt = await start(/Command Prompt|命令提示符/);
+  await until('a console', prompt, async () => (await look(prompt)).colours > 5);
+  await prompt.waitForTimeout(3000);
+  await prompt.keyboard.type('for /r C:\\Windows\\Web %f in (*.jpg) do @set f="%f"', {delay: 30});
+  await prompt.keyboard.press('Enter');
+  await prompt.keyboard.type('pntshell background %f%', {delay: 30});
+  await prompt.keyboard.press('Enter');
+  await until('another wallpaper is in the list at once', prompt, async () => await paper() !== old);
+  await list.bringToFront();
+  await list.waitForTimeout(1500);
+  await picture(list, 'wallpaper');
 
   // On a screen with another scale: as sharp as that is, and as large to the eye.
   const id = await list.locator('.grid a', {hasText: /^\s*(Notepad|记事本)\s*$/}).first().getAttribute('href');

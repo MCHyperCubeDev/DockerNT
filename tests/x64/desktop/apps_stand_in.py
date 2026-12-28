@@ -2,6 +2,7 @@
 """Stands in for the session's host where each program has a tab (apps.py), for apps.mjs: windows that can be started, looked at alone
 and closed. A window is one colour; where it is pressed it gets a yellow square. What it is told goes to stdout."""
 import array
+import base64
 import mmap
 import os
 import socket
@@ -14,6 +15,27 @@ import time
 HEADER = 4096
 PROGRAMS = {'C:\\menu\\Notepad.lnk': ('记事本', 'C:\\Windows\\notepad.exe', 0x2040C0), 'C:\\menu\\File Explorer.lnk': ('File Explorer', '', 0x20A040),
             'C:\\menu\\Nothing.lnk': ('Nothing', 'C:\\nothing.exe', 0)}
+# Two JPEGs of 64x36: an orange one and a blue one.
+PAPERS = (('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA0JCgsKCA0LCgsODg0PEyAVExISEyccHhcgLikxMC4pLSwzOko+MzZGNywtQFdBRkxOUlNSMj5aYVpQYEpRUk//2wBDAQ4ODh'
+          'MREyYVFSZPNS01T09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT0//wAARCAAkAEADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAA'
+          'AAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRk'
+          'dISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3'
+          '+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNO'
+          'El8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU'
+          '1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDjkqZKhSpkrgkejEmSp0qBKvadCtzf20DkhZZVQkdcEgVizZaGlpehX2ox+bCipFziSQ4BI9O/9ODVm8'
+          '8PX9lCZmEcqKCWMbE7R7ggfpXdIixoqIoVVGAoGAB6UtX7JNGH1mSZ5qlTJVjWII7bV7iKIYQMCB6ZAOB7c1XSuGas7HqU3zJM5NKmSoUqZK9GR5kSZKtW8rwTRzRNteNg'
+          'ynGcEciqqVOlYyN4np2k6tbapArxMFlx88RPzL6/Uc9anvb63sITLcyBeCVXPzN7Ad+teYJU6UOs0iFhU3voXbu6e9vJblxgyNnHoOw/AYpEqFKmSuSTuehBWVkcmlTJRR'
+          'XoyPLiTJU6UUVjI3iTJU6UUVjI3iTJUyUUVjI2if/Z'),
+          ('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA0JCgsKCA0LCgsODg0PEyAVExISEyccHhcgLikxMC4pLSwzOko+MzZGNywtQFdBRkxOUlNSMj5aYVpQYEpRUk//2wBDAQ4ODh'
+          'MREyYVFSZPNS01T09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT0//wAARCAAkAEADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAA'
+          'AAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRk'
+          'dISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3'
+          '+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNO'
+          'El8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU'
+          '1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDglqRajWpFr1InIyQVItRirmmW6XWpWttIWCTTJGxXqASAcVunZXZDVzU0fw3qWrRedAiRwc4klbAYjs'
+          'MZJ+uMcGrGo+FdU063Nw6xTRqCXMLE7B6kEA/lnoc16WiJHGscaqiKAFVRgADoAKWvK/tSqpXSVux1/VIWt1PG1qRav+IrWKz1+7ggG2MMGAwABuAbAx254qgtfR0ZqcVJ'
+          'dTzJrlbRhrUi1GtSLXlROtkgqe2mkt5454W2yRMHQ4zgg5FQCpFrojqZs9e0XW7PWLZXgdUmxl4C3zJjr9RyOf68VPqWpWmmW5mu5VXglUz8z+yjv1FePLUi1xLKoOV+bT'
+          't/wTf63JK1tS7qN6+o6hPeSDDStkD+6OgH4DAqJajWpFr26cVFJLZHDJtu7MNakWiivJidbJBUi0UV0RM2SLUi0UV0RM2SLUi0UV0RM2f/2Q=='))
 listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 listener.bind('\0' + sys.argv[1])
 listener.listen(9)
@@ -52,7 +74,16 @@ def closed(number):
                     tell('e', v.c)
 
 
+def papered(blue):
+    """The picture of the desktop is another one."""
+    with tempfile.NamedTemporaryFile('wb', suffix='.jpg', delete=False) as f:
+        f.write(base64.b64decode(PAPERS[blue]))
+    tell(f's wallpaper {f.name}')
+
+
 def start(program):
+    if program == 'wallpaper':
+        return papered(False)
     if program == 'programs':
         icon = '48 ' + 'c04020ff' * (48 * 48)
         with tempfile.NamedTemporaryFile('w', encoding='utf-8', suffix='.txt', delete=False) as f:
@@ -137,6 +168,8 @@ class Client:
                 threading.Timer(0.2, opened, ('第二个窗口', 'C:\\Windows\\notepad.exe', 0xA02080)).start()
             elif line == 'k 115 1':  # F4: it closes
                 closed(self.window)
+            elif line == 'k 117 1':  # F6: another wallpaper
+                papered(True)
             elif line == 'k 116 1':  # F5: it is minimized
                 tell('m', self.c)
         if line.startswith('r\t'):
