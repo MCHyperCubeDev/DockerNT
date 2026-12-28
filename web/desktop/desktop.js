@@ -259,12 +259,14 @@ function follow() {
   shown.box.style.transform = `translate(${left / scale}px, ${high / scale}px)`;
 }
 
+let ways;  // to get pictures of videos (gpu.js): the first worker has found out for all
 function program(number) {
   const address = `${socket.url.replace(/session$/, 'gpu/')}${number}`, worker = new Worker(`gpu.js${version}`, {name: `gpu ${number}`});
-  worker.postMessage({address});
+  worker.postMessage({address, ways});
   gpus.set(Number(number), worker);
   drawing.add(worker);
   worker.addEventListener('message', ({data}) => {
+    if (data.ways) ways = data.ways;
     if (data !== 'ended') return;
     drawing.delete(worker);
     say_who_draws();

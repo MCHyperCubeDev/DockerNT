@@ -13,6 +13,12 @@ const LIMITS = ['maxTextureDimension1D', 'maxTextureDimension2D', 'maxTextureDim
   'maxComputeWorkgroupStorageSize', 'maxComputeInvocationsPerWorkgroup', 'maxComputeWorkgroupSizeX', 'maxComputeWorkgroupSizeY', 'maxComputeWorkgroupSizeZ'];
 const VIDEO = ['vp09.00.51.08', 'avc1.640033', 'av01.0.13M.08'];  // of each Codec (driver/common/protocol.hpp)
 
+// A picture in each, 1280x720 as phones have small ones decoded by something else: brightness and color are SAMPLE on its left and right.
+const SAMPLES = ['gkmDQgBP8Cz2ADgkHBg+GABMYgxDr6R2j/jsqR0HX0jsL/w4AAAAABxnAnAPVu/hC8J1MpXqZKuUyVcpgqpTBUqCCCEAAAAAHGcCcA9W7+ELwnUylepkq5TJVymCqlMFSoIIIQAAAAAbEgbLq8CvRotCmCqlMFVJYKqSwVSleqUBBBCAEgbLq8CvRotCmCqlMFVJYKqSwVSleqUBBBCA',
+  'AAAAAWdkADKscgRAUAW7ARAAAAMAEAAAAwMg8YMYRgAAAAFo6EOPLIsAAAFliIEABX/+2OfzLJSj+rCY0wuW6pcOrL3cKlA0ZQztPJepmAAAAwAAAwAAAwLJ9JRR8baDwc/qYAAkLPkMWNfpkldQAAADAoIqAMQBcwb0FVB1ghGMMETB9AswS8IfECCcw/gl8OIL0GQD/xtBaQiAf2OwN3AAHjgADdwABu4ABBcAAgWAAVkAAKaAAF8gAEFwACPYABaQAAysAAqoAAaOAAU8AAOfAALGAAGfgAFjAADdwAC0gABu4ABaQABBcAAyMAAvkAApIAAfeAAZiAAVkTU=',
+  'EgAKCwAAAC1M/7Pf/5gEMjIQAI8AAACQAACADHWjDf4ZmoS2w4POsSwNHqUvdHNZAYt2s8UqwU1tUB0VLXKkbmuGQA=='];
+const SAMPLE = [[79, 108, 184], [94, 174, 103]];
+
 // The bits of a video's headers.
 class Bits {
   constructor() { this.bytes = []; this.count = 0; }
@@ -463,7 +469,7 @@ class Gpu {
     device.addEventListener('uncapturederror', e => { if (this.failures++ < 50) this.tell(e.error.message); });
   }
 
-  static async open(send, number, packed) {
+  static async open(send, number, packed, ways) {
     const adapter = await navigator.gpu?.requestAdapter({powerPreference: 'high-performance'});
     if (!adapter) throw new Error('no WebGPU');
     const requiredLimits = {};
@@ -471,20 +477,65 @@ class Gpu {
     const device = await adapter.requestDevice({requiredFeatures: WANTED.filter(f => adapter.features.has(f)), requiredLimits});
     const gpu = new Gpu(device, send);
     const features = [...device.features];
-    if (await Gpu.decodes(VIDEO[0])) features.push('decodes-vp9');
-    if (await Gpu.decodes(VIDEO[1])) features.push('decodes-h264');
-    if (await Gpu.decodes(VIDEO[2])) features.push('decodes-av1');
+    gpu.notes = [];
+    gpu.ways = ways ?? await Promise.all(VIDEO.map((_, codec) => gpu.way(codec)));
+    ['vp9', 'h264', 'av1'].forEach((name, codec) => gpu.ways[codec] && features.push(`decodes-${name}`));
     if (device.features.has('texture-formats-tier1') && await gpu.filters('r16unorm')) features.push('norm16-filterable');
     send('webgpu\n' + features.join('\n') + (packed ? '\npacked' : '') + `\nnumber ${number}\n` + LIMITS.map(l => `${l} ${device.limits[l]}`).join('\n') + '\n');
+    for (const n of gpu.notes) gpu.tell(n);
     return gpu;
   }
 
-  static async decodes(codec) {  // only on a secure page
+  // How pictures of this kind of video come from the decoder to the textures: 'planes' as they were decoded, or 'drawn' by the GPU,
+  // which is all that phones allow with those of their video chips. Nothing if neither works: then the server decodes.
+  async way(codec) {
     try {
-      return (await VideoDecoder.isConfigSupported({codec})).supported;
+      if (!(await VideoDecoder.isConfigSupported({codec: VIDEO[codec]})).supported) return;  // only on a secure page
     } catch {
-      return false;
+      return;
     }
+    let decoder, timer;
+    try {
+      const frame = await new Promise((output, error) => {
+        timer = setTimeout(() => error(new Error('no picture')), 3000);
+        decoder = new VideoDecoder({output, error});
+        decoder.configure({codec: VIDEO[codec], optimizeForLatency: true});
+        decoder.decode(new EncodedVideoChunk({type: 'key', timestamp: 0, data: Uint8Array.from(atob(SAMPLES[codec]), c => c.charCodeAt(0))}));
+        decoder.flush().catch(error);
+      });
+      const said = [];
+      try {
+        for (const way of ['planes', 'drawn']) try {
+          const seen = await this.sample(await this.planes(frame, way));
+          if (seen.every((side, i) => side.every((v, k) => Math.abs(v - SAMPLE[i][k]) < 25))) return way;
+          said.push(`${way}: ${seen.join(' | ')}`);
+        } catch (e) {
+          said.push(`${way}: ${e.message}`);
+        }
+      } finally {
+        frame.close();
+      }
+      this.notes.push(`video: ${VIDEO[codec]} is left to the server; ${said.join('; ')}`);
+    } catch (e) {
+      this.notes.push(`video: ${VIDEO[codec]} is left to the server; ${e.message}`);
+    } finally {
+      clearTimeout(timer);
+      if (decoder && decoder.state !== 'closed') decoder.close();
+    }
+  }
+  // What is in the textures then, on the left and on the right.
+  async sample(p) {
+    const d = this.device, usage = GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST;
+    const to = ['r8unorm', 'rg8unorm'].map((format, i) => d.createTexture({size: [1280 >> i, 720 >> i], format, usage}));
+    const buffer = d.createBuffer({size: 1024, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
+    this.store(p, to, 0, 1280, 720);
+    const e = d.createCommandEncoder();
+    for (let i = 0; i < 4; ++i) e.copyTextureToBuffer({texture: to[i & 1], origin: [(i < 2 ? 300 : 900) >> (i & 1), 300 >> (i & 1)]}, {buffer, offset: i * 256, bytesPerRow: 256}, [1, 1]);
+    d.queue.submit([e.finish()]);
+    await buffer.mapAsync(GPUMapMode.READ);
+    const b = new Uint8Array(buffer.getMappedRange().slice(0));
+    for (const o of [buffer, ...to]) o.destroy();
+    return [0, 512].map(at => [b[at], b[at + 256], b[at + 257]]);
   }
 
   async filters(format) {
@@ -634,7 +685,7 @@ class Gpu {
       try {
         let d = this.decoders.get(id);
         if (!d || d.state === 'closed') {
-          const output = f => this.decoded(f), error = e => this.undecoded(e.message);
+          const output = f => this.decoded(f, this.ways[codec]), error = e => this.undecoded(e.message);
           if (codec) {
             d = new (codec === 1 ? H264 : AV1)(output, error, stamp => this.pictures.get(stamp) === null);
           } else {
@@ -669,20 +720,13 @@ class Gpu {
     for (const [key, l] of this.late) if (!this.pictures.has(l.stamp)) this.late.delete(key);
     this.go();
   }
-  async decoded(frame) {
+  async decoded(frame, way) {
     const stamp = frame.timestamp;
     if (this.pictures.get(stamp) !== null) return frame.close();  // it has come before, or nobody wants it any more
     try {
-      // As it was decoded, so that nothing is lost on the way through RGB.
-      const {width, height} = frame.visibleRect, both = frame.format === 'NV12';
-      if (!both && frame.format !== 'I420') throw new Error(`pictures come as ${frame.format}`);
-      const w = width + 1 >> 1, h = height + 1 >> 1, layout = [{offset: 0, stride: width}, {offset: width * height, stride: both ? w * 2 : w}];
-      if (!both) layout.push({offset: width * height + w * h, stride: w});
-      const data = new Uint8Array(width * height + w * h * 2);
-      await frame.copyTo(data, {layout});
-      const color = both ? data.subarray(width * height) : new Uint8Array(w * h * 2);
-      if (!both) for (let i = 0, u = width * height, v = u + w * h; i < w * h; ++i) color[i * 2] = data[u + i], color[i * 2 + 1] = data[v + i];
-      if (this.pictures.has(stamp)) this.pictures.set(stamp, {width, height, data, color});
+      const p = await this.planes(frame, way);
+      if (this.pictures.has(stamp)) this.pictures.set(stamp, p);
+      else p.free?.();
     } catch (e) {
       return this.undecoded(e.message);
     } finally {
@@ -691,11 +735,64 @@ class Gpu {
     for (const [key, l] of this.late) if (l.stamp === stamp) this.fill(key, l);
     this.go();
   }
+  forget(stamp) {
+    this.pictures.get(stamp)?.free?.();
+    this.pictures.delete(stamp);
+  }
+  async planes(frame, way) {
+    const {width, height} = frame.visibleRect, w = width + 1 >> 1, h = height + 1 >> 1;
+    if (way === 'drawn') return this.drawn(frame, width, height, w, h);
+    // As it was decoded, so that nothing is lost on the way through RGB.
+    const both = frame.format === 'NV12';
+    if (!both && frame.format !== 'I420') throw new Error(`pictures come as ${frame.format}`);
+    const layout = [{offset: 0, stride: width}, {offset: width * height, stride: both ? w * 2 : w}];
+    if (!both) layout.push({offset: width * height + w * h, stride: w});
+    const data = new Uint8Array(width * height + w * h * 2);
+    await frame.copyTo(data, {layout});
+    const color = both ? data.subarray(width * height) : new Uint8Array(w * h * 2);
+    if (!both) for (let i = 0, u = width * height, v = u + w * h; i < w * h; ++i) color[i * 2] = data[u + i], color[i * 2 + 1] = data[v + i];
+    return {width, height, data, color};
+  }
+  // The GPU can show the picture, but only as RGB. From that, what it was made of.
+  drawn(frame, width, height, w, h) {
+    const d = this.device, space = frame.colorSpace, bt601 = ['smpte170m', 'bt470bg'].includes(space?.matrix) || !space?.matrix && height < 720;
+    const size = [frame.displayWidth, frame.displayHeight], usage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC;
+    const rgb = d.createTexture({size, format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING});
+    d.queue.copyExternalImageToTexture({source: frame}, {texture: rgb}, size);
+    const parts = [d.createTexture({size: [width, height], format: 'r8unorm', usage}), d.createTexture({size: [w, h], format: 'rg8unorm', usage})];
+    const e = d.createCommandEncoder(), sampler = this.helper('linear', () => d.createSampler({minFilter: 'linear', magFilter: 'linear'}));
+    parts.forEach((texture, i) => {
+      const pipeline = this.helper(`planes ${i} ${bt601} ${!!space?.fullRange}`, () => {
+        const [r, b] = bt601 ? [.299, .114] : [.2126, .0722], [range, low, colors] = space?.fullRange ? [1, 0, 1] : [219 / 255, 16 / 255, 224 / 255];
+        const module = this.shader(Gpu.whole + `@group(0) @binding(0) var rgb: texture_2d<f32>;
+@group(0) @binding(1) var s: sampler;
+@group(0) @binding(2) var<uniform> size: vec2<f32>;
+@fragment fn fragment(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    let c = textureSampleLevel(rgb, s, p.xy / size, 0.0).rgb;
+    let y = dot(c, vec3<f32>(${r}, ${1 - r - b}, ${b}));
+    return ${i ? `vec4<f32>(vec2<f32>((c.b - y) / ${2 * (1 - b)}, (c.r - y) / ${2 * (1 - r)}) * ${colors} + 128.0 / 255.0, 0.0, 1.0)` : `vec4<f32>(y * ${range} + ${low}, 0.0, 0.0, 1.0)`};
+}
+`);
+        return d.createRenderPipeline({layout: 'auto', vertex: {module}, fragment: {module, targets: [{format: texture.format}]}});
+      });
+      const buffer = d.createBuffer({size: 8, usage: GPUBufferUsage.UNIFORM, mappedAtCreation: true});
+      new Float32Array(buffer.getMappedRange()).set([texture.width, texture.height]);
+      buffer.unmap();
+      const pass = e.beginRenderPass({colorAttachments: [{view: texture.createView(), loadOp: 'clear', storeOp: 'store'}]});
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(0, d.createBindGroup({layout: pipeline.getBindGroupLayout(0), entries: [rgb.createView(), sampler, {buffer}].map((resource, binding) => ({binding, resource}))}));
+      pass.draw(3);
+      pass.end();
+    });
+    d.queue.submit([e.finish()]);
+    rgb.destroy();
+    return {width, height, parts, free: () => parts.forEach(t => t.destroy())};
+  }
   // From here on the texture is to have this picture.
   expect([, , y, color, layer, width, height, stamp]) {
     if (this.encoder) this.device.queue.submit([this.encoder.finish()]), this.encoder = null;  // that still means what was there before
     const key = y * 4096 + layer, before = this.late.get(key);
-    if (before) this.pictures.delete(before.stamp);  // nobody wanted to see it
+    if (before) this.forget(before.stamp);  // nobody wanted to see it
     this.late.delete(key);
     if (!this.pictures.has(stamp)) return;
     const l = {stamp, y, color, layer, width, height};
@@ -706,10 +803,21 @@ class Gpu {
     const p = this.pictures.get(stamp), to = [this.made.get(y), this.made.get(color)];
     this.pictures.delete(stamp);
     this.late.delete(key);
-    if (!to[0] || !to[1]) return;
+    if (!to[0] || !to[1]) return p.free?.();
+    this.store(p, to, layer, width, height);
+  }
+  store(p, to, layer, width, height) {
     width = Math.min(width, p.width), height = Math.min(height, p.height);
-    this.device.queue.writeTexture({texture: to[0], origin: [0, 0, layer]}, p.data, {bytesPerRow: p.width}, [width, height]);
-    this.device.queue.writeTexture({texture: to[1], origin: [0, 0, layer]}, p.color, {bytesPerRow: (p.width + 1 >> 1) * 2}, [Math.min(width + 1 >> 1, to[1].width), Math.min(height + 1 >> 1, to[1].height)]);
+    const sizes = [[width, height], [Math.min(width + 1 >> 1, to[1].width), Math.min(height + 1 >> 1, to[1].height)]], origin = [0, 0, layer];
+    if (!p.parts) {
+      this.device.queue.writeTexture({texture: to[0], origin}, p.data, {bytesPerRow: p.width}, sizes[0]);
+      this.device.queue.writeTexture({texture: to[1], origin}, p.color, {bytesPerRow: (p.width + 1 >> 1) * 2}, sizes[1]);
+      return;
+    }
+    const e = this.device.createCommandEncoder();
+    p.parts.forEach((texture, i) => e.copyTextureToTexture({texture}, {texture: to[i], origin}, sizes[i]));
+    this.device.queue.submit([e.finish()]);
+    p.free();
   }
   awaited(parts) {
     for (const [of, from, to] of parts ?? [])
@@ -1212,7 +1320,7 @@ importScripts(`scroll.js${self.location.search}`);  // what the wheel moves
 // The page starts one of these for each program that draws, with the address to get the lists from. What it says after that is
 // what is to be seen of the program's pictures.
 const early = [];
-self.onmessage = async ({data: {address}}) => {
+self.onmessage = async ({data: {address, ways}}) => {
   let gpu;
   self.onmessage = ({data}) => gpu ? gpu.page(data) : early.push(data);
   const socket = new WebSocket(address);
@@ -1226,7 +1334,8 @@ self.onmessage = async ({data: {address}}) => {
       self.postMessage('ended');
       self.close();
     };
-    gpu = await Gpu.open(m => { if (socket.readyState === WebSocket.OPEN) socket.send(m); }, Number(address.match(/\d+$/)[0]), socket.extensions.includes('permessage-deflate'));
+    gpu = await Gpu.open(m => { if (socket.readyState === WebSocket.OPEN) socket.send(m); }, Number(address.match(/\d+$/)[0]), socket.extensions.includes('permessage-deflate'), ways);
+    self.postMessage({ways: gpu.ways});
     self.gpu = gpu;  // to look at from outside: tests/x64/webgpu/video.mjs
     gpu.device.lost.then(() => socket.close());
     for (const m of waiting) gpu.take(m);
