@@ -3,10 +3,12 @@
 # that the image is in as well and that is root's for /data, a port and the settings,
 # and an HTTPS proxy in front that asks for another host. Then it is deployed again, also as a user that is not root and may
 # nothing. Needs nginx, openssl and, below build/browser-tool, playwright.
-#   tests/x64/cloud.sh OUT
+# With an older image as FIRST, that one installs Windows, and the second time this version comes to it.
+#   [FIRST=IMAGE] tests/x64/cloud.sh OUT
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 out=$1
+image=${FIRST:-webnt}
 mkdir -p "$out"
 folder=$(mktemp -d)
 WEBNT_PASSWORD=$(openssl rand -hex 12)
@@ -16,7 +18,7 @@ trap 'docker logs cloud 2>&1 | tail -40; docker rm -f cloud >/dev/null; sudo ngi
 
 deploy() {  # options of docker
     docker rm -f cloud >/dev/null 2>&1 || true
-    docker run -d --name cloud -p 127.0.0.1:9000:3000 --memory 4g --memory-swap 4g --cpus 1.25 -e PORT=3000 -e DOCKERNT_PASSWORD "$@" webnt
+    docker run -d --name cloud -p 127.0.0.1:9000:3000 --memory 4g --memory-swap 4g --cpus 1.25 -e PORT=3000 -e DOCKERNT_PASSWORD "$@" "$image"
     for _ in $(seq 60); do curl -sfo /dev/null http://127.0.0.1:9000/ && return; sleep 1; done
     echo "nobody answers"
     return 1
@@ -95,9 +97,15 @@ python3 tests/x64/choose.py http://127.0.0.1:9000 download "${2:-en-US}"
 kill $watching
 echo "most storage while it was installed: $(cat "$out/most_storage")"
 most
-in_browser
+if [[ $image == webnt ]]; then
+    in_browser
+    echo "ok      installed and shown, behind an HTTPS proxy"
+else
+    sleep 90  # its desktop starts, and makes accounts and caches of its own
+    echo "ok      installed by $image"
+    image=webnt
+fi
 most
-echo "ok      installed and shown, behind an HTTPS proxy"
 
 deploy -v "$folder/data:/data" --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp
 for what in state session desktop.js sound.js gpu.js gpu/1; do
@@ -107,4 +115,4 @@ in_browser
 node tests/x64/desktop/edge.mjs https://localhost:8443/ "$out" build/browser-tool
 most
 sudo du -sm "$folder/data" | cut -f1 | sed 's/$/ MB of storage are used/'
-echo "PASS: deployed twice, Windows installed once"
+echo "PASS: deployed twice${FIRST:+, first $FIRST}, Windows installed once"

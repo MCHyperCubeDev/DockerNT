@@ -25,7 +25,7 @@ struct Name {
     u16 atom = 0;
     std::u16string text;
 };
-Name read_name(u64 p);
+Name read_name(u64 p, bool large = false);  // a UNICODE_STRING, or a LARGE_STRING
 
 // ---- classes (class.cpp) ------------------------------------------------------------------
 
@@ -82,6 +82,7 @@ struct Window {
     Rect update;               // what is to be painted (screen coordinates); see set_update
     bool erase = false, ncpaint = false;
     bool destroying = false, dead = false;
+    bool telling = false;  // WM_DESTROY is with its procedure, which may destroy the window itself
     bool tell_size = false;  // WM_SIZE and WM_MOVE are due when it is first shown
     bool thin = false;         // of a program older than Windows Vista: fixed frames have no padding
     bool server_proc = false;  // messages are handled by the kernel (menus)
@@ -100,6 +101,7 @@ struct Window {
     Rect glass_margins;
     u64 menu = 0;              // HMENU of a top-level window
     u64 sysmenu = 0;           // its copy of the system menu, once asked for
+    bool has_sysmenu = false;  // it was made with WS_SYSMENU: the menu stays when the style goes, and says whether it can be closed
     smap<u16, u64> props;
     u64 owndc = 0;             // the DC of a CS_OWNDC window
     u64 icon = 0, icon_small = 0;  // WM_SETICON
@@ -125,6 +127,7 @@ struct Window {
     u8 layered = 0;            // LWA_COLORKEY 1, LWA_ALPHA 2, per-pixel 4
     u8 alpha = 255;
     u32 colorkey = 0;
+    bool own_picture = false;  // UpdateLayeredWindow gave all of it: what is painted into the window is not shown
 
     template <typename T>
     T& f(u64 off) const { return *gp<T>(pwnd + off); }
@@ -148,6 +151,29 @@ struct Window {
     Window* top();             // the top-level window this one is in
     std::u16string title() const { return str(text); }
 };
+// WS_EX_LAYOUTRTL: x counts from the right edge of its client area, for what it draws and where its children are.
+inline bool mirrored(const Window* w) { return (w->exstyle() & 0x400000) != 0; }
+inline Rect to_client(const Window* w, const Rect& r) {
+    const Rect& c = w->client();
+    if (mirrored(w)) return Rect{c.right - r.right, r.top - c.top, c.right - r.left, r.bottom - c.top};
+    return Rect{r.left - c.left, r.top - c.top, r.right - c.left, r.bottom - c.top};
+}
+inline Rect from_client(const Window* w, const Rect& r) {
+    const Rect& c = w->client();
+    if (mirrored(w)) return Rect{c.right - r.right, r.top + c.top, c.right - r.left, r.bottom + c.top};
+    return Rect{r.left + c.left, r.top + c.top, r.right + c.left, r.bottom + c.top};
+}
+// A point's x, as user32's ClientToScreen and ScreenToClient have it.
+inline i32 screen_x(const Window* w, i32 x) { return mirrored(w) ? w->client().right - x : w->client().left + x; }
+inline i32 client_x(const Window* w, i32 x) { return mirrored(w) ? w->client().right - x : x - w->client().left; }
+// Something as wide as the window, such as its frame, is laid out from the left and then turned with this.
+inline Rect in_frame(const Window* w, const Rect& r) {
+    const i32 axis = w->rect().left + w->rect().right;
+    return mirrored(w) ? Rect{axis - r.right, r.top, axis - r.left, r.bottom} : r;
+}
+Rect to_parent(Window* w, const Rect& r);  // screen coordinates to those of its parent's client area, where it is placed
+Rect from_parent(Window* w, const Rect& r);
+extern u32 g_default_layout;  // of windows without a parent: LAYOUT_RTL 1
 // Something changed that decides where windows can draw: device contexts look again.
 u64& layout_generation();
 
@@ -232,6 +258,7 @@ struct Queue {
     svector<Sent*> handling;  // taken off sent, being answered
     svector<Timer> timers;
     bool quit = false;
+    char16_t accent = 0;  // a dead key that waits for its letter
     i32 exit_code = 0;
     u32 wake = 0;  // QS_* bits not yet looked at
     u64 timers_seen = 0;  // when the program last looked; timers that ran out before are not news
@@ -287,6 +314,7 @@ enum ClientPfn {
     PFN_DesktopWndProc = 3, PFN_DefWindowProc = 4, PFN_HookCwp = 17, PFN_HookCwpRet = 18, PFN_DispatchHook = 19, PFN_DispatchDefWindowProc = 20, PFN_DispatchMessage = 21,
 };
 u64 client_pfn(Call& c, int index, bool ansi = false);
+void find_narrow_procedures();  // those of a 32-bit program, once
 
 // ---- painting (paint.cpp) -----------------------------------------------------------------
 
@@ -307,8 +335,8 @@ void update_now(Call& c, Window* w);
 void erase_now(Call& c, Window* w);
 // A part of the screen (screen coordinates) looks different: the host composes it again.
 void damage(const Rect& r);
-void damage(Window* w);  // the whole top-level window, with its shadow
-void damage_around(const Rect& r);  // where a window is or was, with its shadow
+Rect shadow_bounds(Rect r);  // where a window with this frame is or was, with its shadow
+void damage(Window* w);      // the whole top-level window, with its shadow
 // Where a window can draw: its rectangle or client area, less what covers it.
 std::vector<Rect> visible_region(Window* w, bool whole, bool clip_children, bool clip_siblings = true);
 
@@ -323,7 +351,7 @@ std::shared_ptr<Dc> dc_get(u64 hdc);
 // ---- icons and cursors (cursor.cpp) --------------------------------------------------------
 
 // Draws an icon at a surface position. False if the handle has no picture.
-bool draw_icon(Dc& d, u64 hicon, i32 x, i32 y, i32 cx, i32 cy, u32 flags = 3);
+bool draw_icon(Dc& d, u64 hicon, i32 x, i32 y, i32 cx, i32 cy, u32 flags = 3, bool flip = false);
 u32 cursor_shape(u64 hcursor);  // an IDC_* number, 0 for none, 1 for a program's own
 i32 icon_pixels(u64 hicon, std::vector<u32>& bgra);  // its width and height, 0 if it has none
 
@@ -349,6 +377,8 @@ u64 def_window_proc(Call& c, Window* w, u32 msg, u64 wp, u64 lp, bool ansi = fal
 u64 hit_test(Window* w, i32 x, i32 y);
 
 // ---- scroll bars (scroll.cpp) -------------------------------------------------------------
+
+bool bar_on_left(const Window* w);  // the vertical one
 
 struct ScrollState {
     i32 min = 0, max = 0, page = 0, pos = 0, track = 0;
@@ -382,6 +412,7 @@ u64 system_menu(Call& c, Window* w);
 
 struct Input {
     u8 keys[256] = {};  // bit 7: down; bit 0: toggled
+    char16_t types[256] = {};  // what the key types on the keyboard it is from, 0: what the layout says
     i32 x = 0, y = 0;
     u32 buttons = 0;
     u32 foreground = 0;  // thread
@@ -402,6 +433,14 @@ struct Input {
     // The left button's last press and the last key, in ms, for drawncaret.cpp.
     u64 click = 0, click_in = 0, typed = 0;
     i32 click_at_x = 0, click_at_y = 0;
+    // Raw input (rawinput.cpp): who wants it, and where the pointer was last said to be.
+    struct RawUser { u32 pid, tid; u16 usage; u32 flags; u64 hwnd; };
+    svector<RawUser> raw;
+    i32 said_x = 0, said_y = 0;
+    u64 warped = 0;  // ms: when a program last moved the pointer
+    // ClipCursor: where the thread keeps the mouse, until another one is in front. A finger still goes everywhere.
+    Rect clip;
+    u32 clip_tid = 0;
 };
 Input& input_state();
 // Shift 1, Ctrl 2, Alt 4, and of key_modifiers() Windows 8.
@@ -410,7 +449,14 @@ u32 key_modifiers(const u8* keys);  // as a thread sees it
 void set_key(u8* keys, u8 vk, bool down);
 void cursor_pos(i32& x, i32& y);
 void set_cursor_pos(i32 x, i32 y);
+Rect cursor_clip();                  // where the mouse can go: the screen, if no program says less
+void keep_in_clip(i32& x, i32& y);
 u64 mouse_keys();  // MK_* of the buttons and modifiers
+// What a mouse or keyboard did, for the programs that asked for it. True: the program in front wants no other messages of it.
+bool raw_move(i32 dx, i32 dy);
+bool raw_button(u32 flags, u32 data);  // RI_MOUSE_*
+bool raw_key(u8 vk, u32 scan, bool down);
+void raw_gone(u32 tid);
 // One line of input from outside (host.cpp): see the format there.
 void input_line(const std::string& line);
 
@@ -469,6 +515,9 @@ struct DisplayRequest {
 struct Display {
     i32 w = 0, h = 0;  // the screen
     u32 dpi = 96;      // of the screen, which is that of the display that came last (resize_screen)
+    u32 mode_pid = 0;  // the program that wanted a screen of another size, which w and h are then
+    u32 mode_bits = 32;         // what it hears of the colors: they stay as they are
+    i32 own_w = 0, own_h = 0;   // the size without it
     Rect dirty;
     ShmEvent ev;
     u64 background = 0, background_size = 0;  // the desktop's own pixels
@@ -481,6 +530,7 @@ struct Display {
     u64 lifted = 0;  // the same window while the display shows it by itself (host.cpp): moving it changes no picture
     std::atomic<u32> reading{0};  // a program looks at the screen's pixels
     std::atomic<u32> event_log{0};  // the event log service: 1 when a program wants it, 2 when it was started
+    std::atomic<u32> workstation{0};  // the same for the one that knows the names of the computer and its workgroup
     std::atomic<u32> services{0};  // Windows' services: 1 when a program wants them, 2 lsass runs, 3 all started
     std::atomic<u32> accounts{0};  // nt/accounts.cpp: kAccounts...
     std::atomic<u32> theme{0};     // the visual style: 1 wanted, 2 being loaded, 3 done
@@ -519,6 +569,8 @@ private:
     State* s_;
 };
 u32 clipboard_sequence();
+std::string clipboard_image();
+void clipboard_set_image(const std::string& line);
 bool clipboard_text(std::u16string& s);  // for the outside
 void clipboard_set_text(const std::u16string& s);
 void clipboard_gone(u32 pid);
@@ -536,6 +588,14 @@ i32 dp(i32 v);  // a length at 96 DPI, at that of the screen
 u32 process_dpi();
 void tell_dpi(Call& c, Window* w);  // on the window's own thread, after the screen's has changed
 void resize_screen(i32 w, i32 h, u32 dpi = 0);  // 0: as it is
+struct ScreenMode {
+    i32 w, h;
+    u32 bits;
+};
+std::vector<ScreenMode> screen_modes();       // those a program can choose from, the screen's own last
+bool set_screen_mode(const ScreenMode* mode);  // for this process, until it ends; null: the screen's own
+void mode_gone(u32 pid);
+void own_screen(i32 w, i32 h, u32 dpi = 0);  // the screen's own size is this now
 void fill_screen_metrics(u64 psi);  // sysparams.cpp
 void screen_in_monitor();           // shared.cpp
 bool main_window(Window* w);        // one a taskbar would list
