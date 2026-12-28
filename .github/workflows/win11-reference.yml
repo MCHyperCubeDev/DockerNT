@@ -21,3 +21,9 @@ jobs:
           name: win11-reference
           path: out
           retention-days: 14
+      - if: always()  # for who cannot get at the artifact, as scripts/lib_x64_pictures.sh does
+        shell: python
+        run: |
+          import base64, pathlib, textwrap
+          for f in sorted(pathlib.Path('out').iterdir()):
+              print(f'[file {f.name}]', *textwrap.wrap(base64.b64encode(f.read_bytes()).decode(), 4000), f'[end of {f.name}]', sep='\n')
