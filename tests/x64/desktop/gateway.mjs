@@ -23,8 +23,9 @@ const until = async (what, test) => {
 
 const host = spawn('python3', [path.join(here, 'stand_in.py'), name], {stdio: ['ignore', 'pipe', 'inherit']});
 host.stdout.on('data', d => told += d);
-const gateway = spawn('python3', [path.join(here, '../../../web/desktop/gateway.py'), name, '--port', port],
-                      {stdio: ['ignore', 'inherit', 'inherit'], env: {...process.env, WEBNT_PASSWORD: 'right & proper'}});
+const serve = () => spawn('python3', [path.join(here, '../../../web/desktop/gateway.py'), name, '--port', port],
+                          {stdio: ['ignore', 'inherit', 'inherit'], env: {...process.env, WEBNT_PASSWORD: 'right & proper', WEBNT_COOKIE: 'for this test'}});
+let gateway = serve();
 const browser = await chromium.launch();
 try {
   await until('the gateway answers', () => fetch(url).then(r => r.ok, () => false));
@@ -349,6 +350,22 @@ try {
   await pocket.close();
   await second.reload();
   await until("the computer's again", () => told.trimEnd().split('\n').findLast(l => l.startsWith('z ')) === 'z 640 480 96');
+
+  // A second connection for what is small: when the first one stops, the desktop goes on.
+  await second.evaluate(() => { webntLine.away = 50; open_twin(); });
+  await until('a second connection', () => second.evaluate(() => twin?.readyState === WebSocket.OPEN));
+  await second.evaluate(() => { socket.send = () => {}, socket.onmessage = () => {}; });
+  const colour = () => second.evaluate(() => String(document.getElementById('screen').getContext('2d').getImageData(620, 460, 1, 1).data));
+  for (const [what, is] of [['down', '255,255,0,255'], ['up', '0,255,255,255']]) {
+    await second.keyboard[what]('F8');
+    await until(`a key is ${what}, and answered, while the first connection stands still`, async () => await colour() === is);
+  }
+  // The gateway goes away for a while.
+  const began = await second.evaluate(() => performance.timeOrigin);
+  gateway.kill();
+  await second.waitForSelector('text=Connecting again');
+  gateway = serve();
+  await until('the page is there again by itself', () => second.evaluate(began => performance.timeOrigin !== began && document.documentElement.dataset.pictures > 0, began).catch(() => false));
   await second.click('#ball');
 
   await second.click('#logout');
