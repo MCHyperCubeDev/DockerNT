@@ -9,7 +9,7 @@
 #include <cstring>
 
 #include "../boot.hpp"
-#include "../log.hpp"
+#include "../registry.hpp"
 #include "../syscall.hpp"
 #include "window.hpp"
 
@@ -26,6 +26,7 @@ constexpr u64 kByFinger = 0xFF515780;    // the extra information of a mouse mes
 constexpr u64 kDevice = 0x10021;         // the touch screen's handle
 constexpr u32 PT_POINTER = 1, PT_TOUCH = 2;
 constexpr u32 kMost = 10;
+constexpr bool kHandles = false;  // for now
 
 struct Contact {
     enum Mode : u8 { Pointer, Mouse, Ignored } mode = Pointer;
@@ -184,6 +185,7 @@ enum : u32 { GID_ZOOM = 3, GID_PAN = 4, GID_TWOFINGERTAP = 6 };
 
 // Offers a gesture to the window and those it is in. False when none of them wants it.
 bool tell_gesture(Call& c, u64 hwnd, u32 id, u32 flags, i32 x, i32 y, u64 arguments) {
+    if (!kHandles) return false;
     for (int guard = 0; guard < 32; ++guard) {
         Window* w = window(hwnd);
         if (!w || w->tid != static_cast<u32>(c.th->tid)) return false;
@@ -200,7 +202,6 @@ bool tell_gesture(Call& c, u64 hwnd, u32 id, u32 flags, i32 x, i32 y, u64 argume
         const u64 parent = w->child() && w->parent() ? w->parent()->hwnd : 0;
         touch().g.unwanted = false;
         send_message(c, w, WM_GESTURE, id, h);
-        log_recent_syscalls(8);
         close_input(h, TYPE_GESTUREINFO);
         if (!touch().g.unwanted) return true;
         if (!parent || parent == desktop()->hwnd) return false;
@@ -382,8 +383,12 @@ void touch_points(u32 most) {
     Input& in = input_state();
     const bool there = in.touch_points != 0;
     in.touch_points = std::min(most, kMost);
-    if (const u64 psi = server_info())
-        for (int i : {94, 95}) *gp<i32>(psi + srv::aiSysMet + 4u * static_cast<u32>(i)) = sys_metric(i);
+    // Where user32 looks for SM_DIGITIZER and SM_MAXIMUMTOUCHES, and other programs, too.
+    if (std::shared_ptr<RegNode> key; nt_success(reg_open(u"\\REGISTRY\\MACHINE\\SOFTWARE\\Microsoft\\Windows\\Tablet PC", false, key)) && key) {
+        const u32 values[] = {in.touch_points ? 1u : 0u, in.touch_points ? 0xC1u : 0u, in.touch_points};  // a touch screen, for several fingers, ready
+        const char16_t* const names[] = {u"IsTabletPC", u"DeviceKind", u"MaximumTouchPoints"};
+        for (int i = 0; i < 3; ++i) reg_set_value(*key, names[i], reg::REG_DWORD, reinterpret_cast<const u8*>(&values[i]), 4);
+    }
     if (there != (in.touch_points != 0))
         for (u64 h : touch().listeners)
             if (Window* w = window(h)) post_message(w, 0x238 /*WM_POINTERDEVICECHANGE*/, there ? 2 : 1 /*it has gone, come*/, kDevice);
@@ -584,7 +589,7 @@ u64 default_pointer(Call& c, Window* w, u32 msg, u64 wp, u64 lp) {
     const Msg* seen = w->tid == static_cast<u32>(c.th->tid) ? seen_finger(q, id) : nullptr;
     if (!seen || seen->message != msg) return 0;
     const Msg m = *seen;
-    if (wants_touch(w->hwnd)) tell_touch(c, w, m, id);
+    if (kHandles && wants_touch(w->hwnd)) tell_touch(c, w, m, id);
     else if (msg == WM_POINTERDOWN) finger_came(c, w, m, id);
     else if (msg == WM_POINTERUPDATE) finger_moved(c, q, m, id);
     else finger_went(c, m, id);

@@ -292,7 +292,7 @@ NTSYS(NtUserVkKeyScanEx) {
 //   w <delta>           the mouse wheel, in WHEEL_DELTA units of 120; positive is away
 //   h <delta>           the same sideways; positive is to the right
 //   p <utf-8 text>      the clipboard's text, from outside; \\n and \\\\ are escapes
-//   T <count>           the user's screen feels so many fingers
+//   T <count>           the user's screen feels so many fingers, 0 if it feels none
 //   F <ms> {<finger> <x> <y> <state> <width> <height> <pressure>}...   fingers on the screen: when, by any clock, and of each that
 //                       has news: its number, its place and size in screen pixels, how hard it presses (0 to 1024), and
 //                       1 it has come, 2 it is there, 3 it has gone, 4 it was taken away (what it began is not to happen)

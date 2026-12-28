@@ -434,7 +434,7 @@ socket.onclose = () => last.then(() => { say.textContent = ended || text('The co
 
 socket.onopen = () => {
   listen();
-  if (navigator.maxTouchPoints) send(`T ${Math.min(10, navigator.maxTouchPoints)}`);
+  send(`T ${Math.min(10, navigator.maxTouchPoints)}`);
 };
 
 // Programs draw with this computer's GPU when it has one. A browser that only pretends to is slower than the server.

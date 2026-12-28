@@ -53,13 +53,13 @@ jobs:
           ./scripts/desktop_picture.py test /tmp/desktop.png --wait 90
       - name: Messages
         run: ./scripts/test_x64_touch.sh pnt
-#      - name: Programs
-#        if: success() || failure()
-#        run: |
-#          ./scripts/get_x64_chrome.sh pnt
-#          npm --prefix build/browser-tool install --no-save --ignore-scripts --no-audit --no-fund playwright@1.66.1
-#          build/browser-tool/node_modules/.bin/playwright install --with-deps chromium >/dev/null
-#          node tests/x64/desktop/touch_windows.mjs http://127.0.0.1:8080/ pnt test build/browser-tool
-#      - if: always()
-#        run: |
-#          grep -a -A9 'GESTURE\|NtUserMessageCall([0-9a-f]*, 119' pnt/out/desktop.log | head -60; grep -aE '\[touch\]|not implemented|crash' pnt/out/desktop.log | sed -E 's/of [0-9]+,/of N,/' | sort | uniq -c | sort -nr | head -60 | cut -c1-250
+      - name: Programs
+        if: success() || failure()
+        run: |
+          ./scripts/get_x64_chrome.sh pnt
+          npm --prefix build/browser-tool install --no-save --ignore-scripts --no-audit --no-fund playwright@1.66.1
+          build/browser-tool/node_modules/.bin/playwright install --with-deps chromium >/dev/null
+          node tests/x64/desktop/touch_windows.mjs http://127.0.0.1:8080/ pnt test build/browser-tool
+      - if: always()
+        run: |
+          grep -a -A9 'GESTURE\|NtUserMessageCall([0-9a-f]*, 119' pnt/out/desktop.log | head -60; grep -aE '\[touch\]|not implemented|crash' pnt/out/desktop.log | sed -E 's/of [0-9]+,/of N,/' | sort | uniq -c | sort -nr | head -60 | cut -c1-250
