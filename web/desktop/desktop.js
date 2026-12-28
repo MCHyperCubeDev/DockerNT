@@ -300,10 +300,14 @@ const kPointers = {0: 'none', 32513: 'text', 32514: 'wait', 32515: 'crosshair', 
 // How far away the server is, and how busy: for the ball, too. The quickest answer lately, as others wait behind pictures.
 const answers = [];
 setInterval(() => { if (!document.hidden) send(`e ${Math.round(performance.now())}`); }, 2000);
-function answered(then, busy) {
+let arrived = null, rate = 0;  // how many bytes there had been at the last answer, and when it came; bytes a second since
+function answered(then, busy, bytes) {
+  const now = performance.now();
+  if (arrived && now > arrived.at) rate = Math.max(0, bytes - arrived.bytes) * 1000 / (now - arrived.at);
+  arrived = {bytes, at: now};
   answers.push(Math.round(performance.now()) - then);
   if (answers.length > 5) answers.shift();
-  window.webntLine = {away: Math.min(...answers), busy};
+  window.webntLine = {away: Math.min(...answers), busy, rate};
   dispatchEvent(new Event('webnt-line'));
 }
 
@@ -314,9 +318,22 @@ let ended = '';
 const kMost = 3840, kMostPixels = 3840 * 2160;  // more is enlarged by the browser; as in host.hpp
 const asked_scale = Number(new URLSearchParams(location.search).get('scale')) / 100;  // for a slow server: 100 is a pixel for each of the page's
 let scale = 1, sharp = 1;
+// Where data costs money: fewer pixels on screens that have many, and fewer pictures a second (gateway.py). Kept in this browser.
+let saving = false;
+try { saving = localStorage.getItem('dockernt-saving') === '1'; } catch { /* there is no storage */ }
+const kSavingScale = 1.5;
+window.webntSaving = {
+  get on() { return saving; },
+  turn(on) {
+    saving = on;
+    try { localStorage.setItem('dockernt-saving', on ? '1' : '0'); } catch { /* there is no storage */ }
+    send(`l ${on ? 1 : 0}`);
+    size();
+  },
+};
 function sharpest() {
   const wanted = asked_scale >= 0.5 && asked_scale <= 5 ? asked_scale : devicePixelRatio || 1;
-  return Math.min(wanted, kMost / innerWidth, kMost / innerHeight, Math.sqrt(kMostPixels / (innerWidth * innerHeight)));
+  return Math.min(wanted, saving ? kSavingScale : Infinity, kMost / innerWidth, kMost / innerHeight, Math.sqrt(kMostPixels / (innerWidth * innerHeight)));
 }
 function adopt() {
   window.webntScreen = `${canvas.width} × ${canvas.height}, ${Math.round(sharp * 100)}%`;
@@ -439,7 +456,10 @@ const later = () => {
   resizing = setTimeout(size, 150);
 };
 addEventListener('resize', later);
-socket.addEventListener('open', size);
+socket.addEventListener('open', () => {
+  if (saving) send('l 1');
+  size();
+});
 // The page may get to a screen with another scale without having another size.
 (function watch() {
   matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener('change', () => { later(); watch(); }, {once: true});

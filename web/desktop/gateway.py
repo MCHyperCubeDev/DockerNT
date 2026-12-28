@@ -16,7 +16,8 @@ drawn, "z <width> <height> <DPI>" for the screen it wants, "g" when it can draw 
 
 Where there is pntpicture (web/native/pictures.cpp), pictures of the desktop are what that makes: they begin with 65535 instead of an x,
 and only have what is new to the browser. "e <number>" from the browser comes back at once, with how busy the server's processor is in
-percent, or -1.
+percent, or -1, and how many bytes have gone to browsers. "l 1" from it asks for fewer pictures a second, where data costs
+money, "l 0" for all again.
 
 A window that is dragged is held apart by the browser, which then only needs to be told where it is. "L <number> <width> <height>"
 announces its picture, which comes like the others but with the highest bit of the number of strips set. "M", "B" and "b" are the
@@ -74,6 +75,7 @@ def made_from():
 
 STAY = 30 * 24 * 3600     # seconds until the password is asked for again
 QUIET = 0.25            # seconds without a new picture until rough ones are made better, a few at a time
+SAVING = 20             # pictures a second at most for a browser that asks for fewer
 MOST = 1 << 20          # bytes in one message from the browser: the clipboard's text is the longest
 STRIPS = max(1, min(4, os.cpu_count() or 1))  # of a large picture, packed at the same time
 
@@ -389,6 +391,8 @@ class Line:
 class WebSocket:
     """RFC 6455, as much as a browser needs."""
 
+    sent = 0    # bytes, by all of them
+
     def __init__(self, reader, writer):
         self.reader, self.writer = reader, writer
 
@@ -400,6 +404,7 @@ class WebSocket:
         n = len(body)
         head = bytes([0x80 | kind])
         head += bytes([n]) if n < 126 else struct.pack('>BH', 126, n) if n < 65536 else struct.pack('>BQ', 127, n)
+        WebSocket.sent += len(head) + len(body)
         self.writer.write(head + body)
         await self.writer.drain()
 
@@ -658,6 +663,7 @@ class Gateway:
         packer = await Pictures.start()
         processor = Processor()
         listens = False
+        saving = False          # the browser pays for what it gets: fewer pictures
         wake = asyncio.Event()
 
         await session.send('L')
@@ -703,17 +709,20 @@ class Gateway:
                 wake.set()
 
         async def from_browser():
-            nonlocal listens
+            nonlocal listens, saving
             while (text := await web.receive()) is not None:
                 if text == 'a':
                     way.drawn()
                     wake.set()
                 elif re.fullmatch(r'e \d{1,15}', text):
-                    await web.send(f'{text} {processor.busy()}')
+                    await web.send(f'{text} {processor.busy()} {WebSocket.sent}')
                 elif text in ('g', 'g 0') and not gpus.server:
                     self.gpus = gpus
                     await gpus.start(self.name, text == 'g' and os.environ.get('WEBNT_GPU') != '0')
                     await session.send('G')  # should a program not have noticed yet that the last one has gone
+                elif text in ('l 0', 'l 1'):
+                    saving = text == 'l 1'
+                    wake.set()
                 elif text in ('s 0', 's 1'):
                     listens = text == 's 1'
                     if listens and not session.sound:
@@ -723,6 +732,7 @@ class Gateway:
 
         async def pictures():
             nonlocal dirty, layout, plan, packing, lift_dirty, lift_there, lift_shown
+            due = 0.0
             better, quiet = False, 0.0  # something was sent only roughly; from when on it may be sent better
             while True:
                 try:
@@ -741,6 +751,12 @@ class Gateway:
                     continue
                 if not (dirty or lift_dirty) or not session.memory or not way.ready():
                     continue
+                if saving:  # what changes meanwhile comes with the next one
+                    now = time.monotonic()
+                    if now < due:
+                        asyncio.get_running_loop().call_later(due - now, wake.set)
+                        continue
+                    due = now + 1 / SAVING
                 if lift_dirty:
                     (l, t, r, b), lift_dirty, lift = lift_dirty, None, session.lift
                     pixels, number = await session.pixels(l, t, r - l, b - t, lift)

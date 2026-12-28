@@ -5,8 +5,8 @@ const text = window.webntText;
 <script setup>
 // Over the desktop, at one of its sides: a ball that says how many pictures a second there are. It goes where it is dragged and from
 // there to the nearer side. A click on it opens what there is to do and to know.
-import {computed, nextTick, onMounted, reactive, ref} from 'vue';
-import {Button} from 'winuionweb';
+import {computed, onMounted, reactive, ref} from 'vue';
+import {Border, Button, Flyout, StackPanel, TextBlock, ToggleSwitch} from 'winuionweb';
 
 const kSize = 52, kEdge = 6, kStill = 6;  // pixels: how large it is, how far from the side, and how far a click may move
 const keys = document.getElementById('keys');
@@ -15,15 +15,14 @@ const keys = document.getElementById('keys');
 const clamp = (v, least, most) => Math.max(least, Math.min(Math.max(least, most), v));
 const place = reactive({right: true, down: 0.4, x: 0, y: 0});
 try { Object.assign(place, JSON.parse(localStorage.getItem('dockernt-ball') ?? '{}')); } catch { /* there is no storage */ }
-const dragged = ref(false), open = ref(false), quiet = ref(false), panel = ref(), spot = reactive({x: 0, y: 0});
+const dragged = ref(false), open = ref(false), quiet = ref(false), panel = ref(), ball = ref();
 function settle() {
   place.x = place.right ? innerWidth - kSize - kEdge : kEdge;
   place.y = clamp((innerHeight - kSize) * place.down, kEdge, innerHeight - kSize - kEdge);
-  if (open.value) beside();
 }
 settle();
 addEventListener('resize', settle);
-let press = null, resting = 0;
+let press = null, resting = 0, moved = false;
 function rest() {
   quiet.value = false;
   clearTimeout(resting);
@@ -33,6 +32,7 @@ rest();
 function down(event) {
   if (event.button) return;
   event.currentTarget.setPointerCapture(event.pointerId);
+  moved = false;
   press = {id: event.pointerId, x: event.clientX, y: event.clientY, left: place.x, top: place.y};
   rest();
 }
@@ -40,8 +40,8 @@ function move(event) {
   if (event.pointerId !== press?.id) return;
   const dx = event.clientX - press.x, dy = event.clientY - press.y;
   if (!dragged.value && Math.hypot(dx, dy) < kStill) return;
-  dragged.value = true;
-  open.value = false;
+  dragged.value = moved = true;
+  if (open.value) panel.value.Hide(false);
   place.x = clamp(press.left + dx, 0, innerWidth - kSize);
   place.y = clamp(press.top + dy, 0, innerHeight - kSize);
 }
@@ -49,10 +49,7 @@ function up(event) {
   if (event.pointerId !== press?.id) return;
   press = null;
   rest();
-  if (!dragged.value) {
-    if (event.type === 'pointerup') toggle_panel();
-    return;
-  }
+  if (!dragged.value) return;
   dragged.value = false;
   place.right = place.x + kSize / 2 > innerWidth / 2;
   place.down = clamp(place.y / Math.max(1, innerHeight - kSize), 0, 1);
@@ -61,20 +58,20 @@ function up(event) {
 }
 
 // ---- what it opens ----
-function beside() {
-  const {offsetWidth: w, offsetHeight: h} = panel.value ?? {offsetWidth: 0, offsetHeight: 0};
-  spot.x = clamp(place.right ? place.x - w - 8 : place.x + kSize + 8, 8, innerWidth - w - 8);
-  spot.y = clamp(place.y + kSize / 2 - h / 2, 8, innerHeight - h - 8);
-}
+// On the click, which comes last of all: on pointerup, what opens would be under the finger when its click arrives.
+const clicked = () => { if (!moved) toggle_panel(); };
 async function toggle_panel() {
-  open.value = !open.value;
-  if (!open.value) return;
-  await nextTick();
-  beside();
+  if (open.value) return panel.value.Hide(false);
+  open.value = true;
+  await panel.value.ShowAt(ball.value, {Placement: place.right ? 'Left' : 'Right'});
 }
-function close() {
+function closed() {
   open.value = false;
   rest();
+  if (!document.activeElement || document.activeElement === document.body || document.activeElement === ball.value) keys.focus({preventScroll: true});
+}
+function close() {
+  panel.value.Hide(false);
   keys.focus({preventScroll: true});
 }
 
@@ -91,10 +88,16 @@ async function toggle_full() {
 // The keyboard on the screen of a phone or a tablet (web/desktop/desktop.js).
 const touched = matchMedia('(any-pointer: coarse)').matches, typing = ref(false);
 addEventListener('webnt-typing', () => { typing.value = window.webntTyping.on; });
-function toggle_typing() {
-  open.value = false;
-  rest();
-  window.webntTyping.turn(!typing.value);
+function turn_typing(on) {
+  if (on === typing.value) return;
+  panel.value.Hide(false);
+  window.webntTyping.turn(on);
+}
+const saving = ref(window.webntSaving.on);
+function turn_saving(on) {
+  if (on === saving.value) return;
+  saving.value = on;
+  window.webntSaving.turn(on);
 }
 
 // ---- what it says ----
@@ -105,61 +108,75 @@ const card = ref(window.webntCard);
 addEventListener('webnt-card', () => { card.value = window.webntCard; });
 const drawn = computed(() => {
   switch (card.value?.card) {
-  case 'ready': return card.value.programs ? text(`Graphics card: draws for ${card.value.programs}`, `显卡：正在绘制 ${card.value.programs} 个程序`)
-                                           : text('Graphics card: ready, no program uses it', '显卡：可用，还没有程序使用');
-  case 'off': return text('Graphics card: turned off (gpu=0)', '显卡：已关闭（gpu=0）');
-  case 'insecure': return text('Graphics card: needs HTTPS', '显卡：需要用 HTTPS 打开');
-  case 'unsupported': return text('Graphics card: this browser has no WebGPU', '显卡：这个浏览器不支持 WebGPU');
-  case 'none': return text('Graphics card: the browser offers none', '显卡：浏览器没有提供显卡');
+  case 'ready': return card.value.programs ? text(`Draws for ${card.value.programs}`, `正在绘制 ${card.value.programs} 个程序`) : text('Ready, no program uses it', '可用，还没有程序使用');
+  case 'off': return text('Turned off (gpu=0)', '已关闭（gpu=0）');
+  case 'insecure': return text('Needs HTTPS', '需要用 HTTPS 打开');
+  case 'unsupported': return text('This browser has no WebGPU', '这个浏览器不支持 WebGPU');
+  case 'none': return text('The browser offers none', '浏览器没有提供显卡');
   }
   return '';
 });
 const line = ref(window.webntLine);
 addEventListener('webnt-line', () => { line.value = window.webntLine; });
-const away = computed(() => line.value ? text(`Network: ${line.value.away} ms`, `网络延迟：${line.value.away} 毫秒`) : '');
-const busy = computed(() => line.value?.busy >= 0 ? text(`Server's processor: ${line.value.busy} %`, `服务器处理器：${line.value.busy}%`) : '');
+const amount = n => n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB/s` : `${Math.round(n / 1e3)} KB/s`;
 const size = ref('');
-const measure = () => { size.value = window.webntScreen ? text(`Screen: ${window.webntScreen}`, `画面：${window.webntScreen}`) : ''; };
+const measure = () => { size.value = window.webntScreen ?? ''; };
 addEventListener('webnt-screen', measure);
 onMounted(measure);
 // What runs here, for pictures of it that people send.
 const made = ref('');
 fetch('/state').then(r => r.json()).then(state => { made.value = state.made ?? ''; }).catch(() => {});
 const leave = ref();
+const facts = computed(() => [
+  ['fps', text('Pictures a second', '帧率'), `${fps.value} FPS`],
+  ['line', 'Ping', line.value && `${line.value.away} ms`],
+  ['rate', text('Download', '下载流量'), line.value && amount(line.value.rate)],
+  ['card', text('GPU', 'GPU 状态'), drawn.value],
+  ['busy', text("Server's processor", '服务器处理器'), line.value?.busy >= 0 && `${line.value.busy}%`],
+  ['size', text('Screen', '画面'), size.value],
+  ['made', text('Version', '版本'), made.value],
+].filter(([, , value]) => value));
 </script>
 
 <template>
-  <div v-if="open" class="away" @pointerdown.prevent="close" @contextmenu.prevent></div>
-  <div v-if="open" id="panel" ref="panel" role="dialog" aria-label="dockerNT" :style="{left: spot.x + 'px', top: spot.y + 'px'}" @keydown.esc="close">
-    <div class="tiles">
-      <Button v-if="touched" id="typing" @Click="toggle_typing">{{ typing ? text('Hide keyboard', '收起输入法') : text('Keyboard', '打开输入法') }}</Button>
-      <Button v-if="can" id="full" @Click="toggle_full">{{ full ? text('Leave full screen', '退出全屏') : text('Full screen', '全屏') }}</Button>
-      <form ref="leave" method="post" action="/logout" @submit.prevent><Button id="logout" @Click="leave.submit()">{{ text('Log out', '退出登录') }}</Button></form>
-    </div>
-    <p>{{ text(`Pictures a second: ${fps}`, `每秒画面：${fps}`) }}</p>
-    <p v-if="away" id="line">{{ away }}</p>
-    <p v-if="busy">{{ busy }}</p>
-    <p v-if="drawn" id="card">{{ drawn }}</p>
-    <p v-if="size" id="size">{{ size }}</p>
-    <p v-if="made" id="made">dockerNT {{ made }}</p>
-  </div>
+  <!-- It does not take the focus when it opens: no ring around a switch for a finger, and the keyboard stays as it is. -->
+  <Flyout ref="panel" :AllowFocusOnInteraction="false" @Closed="closed">
+    <StackPanel id="panel" :Spacing="16" Width="264">
+      <div class="facts">
+        <template v-for="[id, name, value] in facts" :key="id">
+          <TextBlock :Text="name" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+          <TextBlock :id="id" :Text="value" TextWrapping="Wrap" />
+        </template>
+      </div>
+      <ToggleSwitch v-if="touched" id="typing" :Header="text('Touch keyboard', '触摸键盘')" :IsOn="typing" :OnContent="text('On', '开')" :OffContent="text('Off', '关')" @update:IsOn="turn_typing" />
+      <ToggleSwitch id="saving" :Header="text('Save mobile data', '移动数据优化')" :IsOn="saving" :OnContent="text('On', '开')" :OffContent="text('Off', '关')" @update:IsOn="turn_saving" />
+      <form ref="leave" class="buttons" method="post" action="/logout" @submit.prevent>
+        <Button v-if="can" id="full" @Click="toggle_full">{{ full ? text('Leave full screen', '退出全屏') : text('Full screen', '全屏') }}</Button>
+        <Button id="logout" @Click="leave.submit()">{{ text('Log out', '退出登录') }}</Button>
+      </form>
+    </StackPanel>
+  </Flyout>
   <!-- It never takes the focus from what the keyboard types into. -->
-  <button id="ball" type="button" :class="{dragged, quiet: quiet && !open}" :style="{transform: `translate(${place.x}px, ${place.y}px)`}"
+  <button id="ball" ref="ball" type="button" :class="{dragged, quiet: quiet && !open}" :style="{transform: `translate(${place.x}px, ${place.y}px)`}"
           :aria-expanded="open" :aria-label="text('Controls', '控制')" @pointerdown="down" @pointermove="move" @pointerup="up" @pointercancel="up"
-          @mousedown.prevent @contextmenu.prevent @keydown.enter.prevent="toggle_panel" @keydown.space.prevent="toggle_panel">
-    <span><b>{{ fps }}</b>FPS</span>
+          @click="clicked" @mousedown.prevent @contextmenu.prevent>
+    <Border Width="52" Height="52" CornerRadius="26" BorderThickness="1" BorderBrush="{ThemeResource SurfaceStrokeColorFlyoutBrush}"
+            Background="{ThemeResource AcrylicBackgroundFillColorDefaultBrush}">
+      <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
+        <TextBlock :Text="String(fps)" Style="{ThemeResource BodyStrongTextBlockStyle}" HorizontalAlignment="Center" />
+        <TextBlock Text="FPS" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" HorizontalAlignment="Center" />
+      </StackPanel>
+    </Border>
   </button>
 </template>
 
 <style scoped>
-#ball { position: fixed; left: 0; top: 0; width: 52px; height: 52px; padding: 6px; border: 0; border-radius: 15px; background: rgba(30, 30, 30, .72); color: #fff; cursor: pointer; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; box-shadow: 0 2px 10px rgba(0, 0, 0, .35); transition: transform .28s cubic-bezier(.2, .9, .3, 1.15), opacity .4s }
+/* Only where things are: how they look is the library's. */
+#ball { position: fixed; left: 0; top: 0; padding: 0; border: 0; border-radius: 50%; background: none; color: inherit; font: inherit; cursor: pointer; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; transition: transform .25s cubic-bezier(0, 0, 0, 1), opacity .25s }
 #ball.dragged { transition: opacity .1s }
-#ball.quiet { opacity: .45 }
+#ball.quiet { opacity: .5 }
 #ball:hover, #ball:focus-visible { opacity: 1 }
-#ball span { display: grid; align-content: center; justify-items: center; width: 40px; height: 40px; border-radius: 50%; background: rgba(255, 255, 255, .2); box-shadow: 0 0 0 3px rgba(255, 255, 255, .12); font: 8px/9px system-ui, sans-serif }
-#ball b { font-size: 15px; line-height: 16px; font-variant-numeric: tabular-nums }
-.away { position: fixed; inset: 0; touch-action: none }
-#panel { position: fixed; box-sizing: border-box; width: max-content; max-width: min(320px, calc(100vw - 16px)); max-height: calc(100vh - 16px); overflow: auto; padding: 14px; border-radius: 14px; color: #fff; background: rgba(44, 44, 44, .96); box-shadow: 0 8px 28px rgba(0, 0, 0, .45); font: 13px/20px system-ui, sans-serif }
-.tiles { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px }
+.facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px }
+.buttons { display: flex; gap: 8px }
 @media (prefers-reduced-motion: reduce) { #ball { transition: none } }
 </style>
