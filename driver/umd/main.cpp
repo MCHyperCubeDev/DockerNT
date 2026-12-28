@@ -1241,8 +1241,6 @@ SIZE_T WINAPI small(Handle, const void*) { return 64; }
 HRESULT WINAPI no_protection(Handle, const GUID*, const GUID*, void*) { return HRESULT(0x8876087A); }
 
 void WINAPI no_capabilities(Handle, UINT, UINT size, void* data) { memset(data, 0, size); }
-struct ConversionArgs { UINT from, from_colors, to, to_colors; BOOL supported; };
-void WINAPI no_conversion(Handle, Handle, ConversionArgs* a) { a->supported = FALSE; }
 void WINAPI no_private_data(Handle, const GUID*, const GUID*, const GUID*, UINT* in, UINT* out) { *in = *out = 0; }
 
 constexpr GUID kNoEncryption = {0x1b81bed0, 0xa0c7, 0x11d3, {0xb9, 0x84, 0x00, 0xc0, 0x4f, 0x2e, 0x73, 0xc5}};  // DXVA_NoEncrypt
@@ -1423,6 +1421,17 @@ void WINAPI set_colors(Handle, Handle o, UINT stream, const UINT* space) {
     p.bt601 = !(*space & 4);
     p.full_range = (*space >> 4 & 3) == 2;
 }
+// WDDM 2.0 calls this in place of that, with a D3DDDI_COLOR_SPACE_TYPE: 5, 6 and 7 are BT.601, 8 and 9 BT.709.
+void WINAPI set_color_space(Handle, Handle o, UINT stream, UINT space) {
+    if (stream) return;
+    auto& p = *static_cast<Processor*>(o.p);
+    p.bt601 = space >= 5 && space <= 7;
+    p.full_range = space == 5 || space == 7 || space == 9 || space == 11;
+}
+struct ConversionArgs { UINT from, from_colors, to, to_colors; BOOL supported; };
+void WINAPI can_convert(Handle, Handle, ConversionArgs* a) {
+    a->supported = a->from == kNv12 && a->from_colors >= 5 && a->from_colors <= 9 && is_shown(a->to) && !a->to_colors;
+}
 HRESULT WINAPI convert_video(Handle h, Handle o, Handle view, UINT, UINT count, const ProcessorStream* s) {
     if (!count || !s->enable || !s->view.p) return S_OK;
     Use u(h);
@@ -1485,7 +1494,8 @@ HRESULT WINAPI sub_object(Handle h, UINT id, SIZE_T size, void* in, SIZE_T, void
     t[ContentProtectionCaps] = fn(no_protection);
     if (id == 3) {
         t[QueryVideoCapabilities] = fn(no_capabilities);
-        t[CheckVideoProcessorFormatConversion] = fn(no_conversion);
+        t[CheckVideoProcessorFormatConversion] = fn(can_convert);
+        t[VideoProcessorSetStreamColorSpace1] = fn(set_color_space);
         t[GetCryptoSessionPrivateDataSize] = fn(no_private_data);
     }
     return S_OK;

@@ -62,7 +62,8 @@ enum VideoFn {
     CreateVideoDecoderOutputView, DestroyVideoDecoderOutputView, CalcPrivateVideoProcessorInputViewSize, CreateVideoProcessorInputView,
     DestroyVideoProcessorInputView, CalcPrivateVideoProcessorOutputViewSize, CreateVideoProcessorOutputView, DestroyVideoProcessorOutputView,
     ContentProtectionCaps = 58, CalcPrivateCryptoSessionSize = 60, CalcPrivateAuthenticatedChannelSize = 71, kVideoFunctions = 81,
-    QueryVideoCapabilities = 84, CheckVideoProcessorFormatConversion = 85, GetCryptoSessionPrivateDataSize = 93, kVideoFunctions2 = 94  // WDDM 2.0
+    QueryVideoCapabilities = 84, CheckVideoProcessorFormatConversion = 85,
+    VideoProcessorSetStreamColorSpace1 = 90, GetCryptoSessionPrivateDataSize = 93, kVideoFunctions2 = 94  // WDDM 2.0
 };
 
 struct DecoderDesc { GUID profile; UINT width, height, format; };  // D3D11_1DDI_VIDEO_DECODER_DESC
