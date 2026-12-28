@@ -206,6 +206,7 @@ try {
   await page.goto(url);
   await looks_right(page, 'computer again', 1);
   if (session) {
+    await page.mouse.click(960, 540);  // a browser lets a page that was just loaded make no sound before that
     const until = async (what, test) => {
       let heard;
       for (let i = 0; i < 150; ++i) {
