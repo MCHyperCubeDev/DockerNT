@@ -47,7 +47,7 @@ try {
   const video = await new Promise(done => execFile('./pocketnt', ['--root', 'rootfs', '--log', 'out/decode.log', '-v', '--no-console', 'C:\\t\\decode.exe'],
     {cwd: dir, env: {...process.env, WEBNT_GPU: 'test.gpu'}, timeout: 60000}, (e, stdout, stderr) => done(stdout + stderr + (e ? `\nit ended with ${e.code ?? e.signal}` : ''))));
   console.log(video);
-  result(['VP9', 'H.264'].every(c => video.includes(`${c} by the browser: right`)), 'the browser decodes VP9 and H.264 for a program of Windows, and every picture is right');
+  result(['VP9', 'H.264', 'AV1'].every(c => video.includes(`${c} by the browser: right`)), 'the browser decodes VP9, H.264 and AV1 for a program of Windows, and every picture is right');
 
   // Windows on the desktop.
   const start = program => new Promise(done => {

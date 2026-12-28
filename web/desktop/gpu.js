@@ -11,9 +11,9 @@ const LIMITS = ['maxTextureDimension1D', 'maxTextureDimension2D', 'maxTextureDim
   'maxColorAttachmentBytesPerSample', 'maxStorageBuffersPerShaderStage', 'maxStorageTexturesPerShaderStage', 'maxSampledTexturesPerShaderStage',
   'maxSamplersPerShaderStage', 'maxUniformBuffersPerShaderStage', 'maxDynamicUniformBuffersPerPipelineLayout', 'maxBindingsPerBindGroup',
   'maxComputeWorkgroupStorageSize', 'maxComputeInvocationsPerWorkgroup', 'maxComputeWorkgroupSizeX', 'maxComputeWorkgroupSizeY', 'maxComputeWorkgroupSizeZ'];
-const VIDEO = ['vp09.00.51.08', 'avc1.640033'];  // of each Codec (driver/common/protocol.hpp)
+const VIDEO = ['vp09.00.51.08', 'avc1.640033', 'av01.0.13M.08'];  // of each Codec (driver/common/protocol.hpp)
 
-// The bits of H.264's headers.
+// The bits of a video's headers.
 class Bits {
   constructor() { this.bytes = []; this.count = 0; }
   put(value, bits) {
@@ -153,6 +153,289 @@ class H264 {
   }
 }
 
+// AV1. Direct3D's drivers get what the headers say, and the browser wants headers, so here are new ones. Every frame is shown at
+// once: a program says of none that is kept for later when its time has come, it just uses the texture. In which of the eight
+// places a frame is kept is only seen from what the next one finds there, so each waits for the next, unless somebody wants to
+// see it before: then it goes without being kept, and once more later.
+class AV1 {
+  constructor(output, error, wanted) {
+    this.wanted = wanted;
+    this.places = Array(8).fill(null);  // what the browser's decoder has there
+    this.decoder = new VideoDecoder({output, error});
+    this.decoder.configure({codec: VIDEO[2], optimizeForLatency: true});
+  }
+  get state() { return this.decoder.state; }
+  decode(stamp, params, data) {
+    const now = AV1.read(params, data);
+    if (this.next) {
+      const last = this.next;
+      this.next = null;
+      this.give(last, now.map.reduce((kept, of, i) => kept | (of === last.texture) << i, 0));
+    } else if (now.type && !this.places.some(p => p)) {
+      throw new Error('it begins in the middle');
+    }
+    now.stamp = stamp;
+    if (now.type === 0 && now.shown) this.give(now, 255);
+    else this.next = now;
+  }
+  give(f, kept) {
+    // A key frame that is not shown is kept in some places only, which cannot be said of one that is.
+    const type = f.type === 0 ? kept === 255 || !this.places.some(p => p) ? 0 : 2 : f.type === 2 ? 2 : 1;
+    const data = AV1.unit(f, type, kept, this.places);
+    if (!f.given || kept) this.decoder.decode(new EncodedVideoChunk({type: type ? 'delta' : 'key', timestamp: f.stamp, data}));
+    f.given = true;
+    for (let i = 0; i < 8; ++i) if (kept >> i & 1) this.places[i] = {texture: f.texture, hint: f.hint, motion: f.motion};
+  }
+  hurry() { if (this.next && !this.next.given && this.wanted(this.next.stamp)) this.give(this.next, 0); }
+  flush() {
+    this.hurry();
+    return this.decoder.flush();
+  }
+  close() { this.decoder.close(); }
+
+  static still = [0, 0, 65536, 0, 0, 65536];  // no motion
+  static read(params, data) {  // DXVA_PicParams_AV1, the number of tiles and the size of each
+    const v = new DataView(params.buffer, params.byteOffset, params.byteLength), u8 = i => v.getUint8(i), i8 = i => v.getInt8(i), u16 = i => v.getUint16(i, true), u32 = i => v.getUint32(i, true);
+    const list = (n, f) => Array.from({length: n}, (_, i) => f(i)), tools = u32(280), tool = i => tools >> i & 1, format = u8(284), loop = u8(553), segments = u8(606), grain = u16(746);
+    const tiles = list(u32(912), i => u32(916 + i * 4));
+    const refs = list(7, i => 288 + i * 36);
+    const f = {
+      width: u32(0), height: u32(4), most: [u32(8), u32(12)], texture: u8(16), depth: u8(18), profile: u8(19), columns: list(u8(20), i => u16(24 + i * 2)), rows: list(u8(21), i => u16(152 + i * 2)), context: u16(22),
+      large: tool(0), intraEdge: tool(1), interintra: tool(2), masked: tool(3), warped: tool(4), dual: tool(5), joint: tool(6), screen: tool(7), whole: tool(8), cdefs: tool(9), restores: tool(10), grainy: tool(11),
+      blockCopy: tool(12), precise: tool(13), switchable: tool(14), filterIntra: tool(15), noEndUpdate: tool(16), noUpdate: tool(17), compound: tool(18), skips: tool(19), reduced: tool(20), scaled: tool(21),
+      transform: tools >> 22 & 3, usesMotion: tool(24), hasMotion: tool(25),
+      type: format & 3, shown: format >> 2 & 1, mono: format >> 6 & 1, primary: u8(285), hint: u8(286), hintBits: u8(287),
+      refs: refs.map(at => u8(at + 33)), motion: refs.map(at => { const type = u8(at + 32) >> 1 & 3; return {type, params: type ? list(6, k => v.getInt32(at + 8 + k * 4, true)) : AV1.still}; }),
+      map: list(8, i => u8(540 + i)),
+      levels: list(4, i => u8(548 + i)), sharpness: u8(552), loopDeltas: loop & 1, blockLoop: loop >> 3 & 1, blockLoops: loop >> 2 & 1, deltas: list(10, i => i8(554 + i)), blockLoopScale: u8(564),
+      restore: list(3, i => u8(565 + i)), unit: list(3, i => u16(568 + i * 2)),
+      blockQ: u8(576) & 1, blockQScale: u8(576) >> 1 & 3, q: u8(577), qDeltas: list(5, i => i8(578 + i)), matrices: list(3, i => u8(583 + i)),  // y dc, u dc, v dc, u ac, v ac
+      damping: u8(588) & 3, cdefBits: u8(588) >> 2 & 3, cdef: list(8, i => [u8(589 + i), u8(597 + i)]), filter: u8(605),
+      segmented: segments & 1, newMap: segments >> 1 & 1, mapInTime: segments >> 3 & 1, features: list(8, i => u8(610 + i)), values: list(8, i => list(8, k => v.getInt16(618 + i * 16 + k * 2, true))),
+      grain: {on: grain & 1, scaling: grain >> 1 & 3, fromLuma: grain >> 3 & 1, lag: grain >> 4 & 3, shift: grain >> 6 & 3, scale: grain >> 8 & 3, overlap: grain >> 10 & 1, clip: grain >> 11 & 1, seed: u16(748),
+        points: [[750, 778], [779, 799], [800, 820]].map(([at, n]) => list(u8(n), i => [u8(at + i * 2), u8(at + i * 2 + 1)])), factors: [821, 845, 870].map(at => list(25, i => u8(at + i))),
+        mix: [[u8(895), u8(896), u16(900)], [u8(897), u8(898), u16(902)]]},
+      tiles, data,
+    };
+    if (f.scaled) throw new Error('AV1 in other widths than it is shown');
+    if (tiles.length !== f.columns.length * f.rows.length || tiles.reduce((a, b) => a + b, 0) !== data.length) throw new Error('AV1 with tiles missing');
+    return f;
+  }
+
+  static signed(b, v, bits) { b.put(v & (1 << bits) - 1, bits); }
+  static below(b, v, n) {  // a number less than n
+    const w = 32 - Math.clz32(n), m = (1 << w) - n;
+    if (v < m) b.put(v, w - 1);
+    else b.put(v + m >> 1, w - 1).put(v + m & 1, 1);
+  }
+  static block(b, kind, more = []) {  // a header with its size, and what follows it
+    while (b.count & 7) b.put(0, 1);
+    const size = b.bytes.length + more.reduce((sum, m) => sum + m.length, 0), out = [kind << 3 | 2];
+    for (let n = size; ; n >>= 7) if (n > 127) out.push(n & 127 | 128); else { out.push(n); break; }
+    return [Uint8Array.from(out), Uint8Array.from(b.bytes), ...more];
+  }
+  static sequence(f) {
+    const b = new Bits().put(f.profile, 3).flags(0, 0, 0, 0).put(0, 5).put(0, 12).put(13, 5).put(0, 1);
+    const [w, h] = f.most.map(n => 32 - Math.clz32(n - 1 || 1));
+    b.put(w - 1, 4).put(h - 1, 4).put(f.most[0] - 1, w).put(f.most[1] - 1, h);
+    b.flags(0, f.large, f.filterIntra, f.intraEdge, f.interintra, f.masked, 1, f.dual, f.hintBits);
+    if (f.hintBits) b.flags(f.joint, f.hasMotion);
+    b.flags(1, 1);
+    if (f.hintBits) b.put(f.hintBits - 1, 3);
+    b.flags(0, f.cdefs, f.restores, f.depth > 8);
+    if (f.profile !== 1) b.flags(f.mono);
+    b.flags(0, 0);  // its colors are the program's business
+    if (!f.mono) b.put(0, 2).flags(1);
+    return AV1.block(b.flags(f.grainy, 1), 1);
+  }
+  static unit(f, type, kept, places) {
+    const b = new Bits(), intra = type !== 1, log = n => n > 1 ? 32 - Math.clz32(n - 1) : 0;  // so many bits have n values
+    const later = (x, y) => { const m = 1 << f.hintBits - 1, d = x - y; return f.hintBits ? (d & m - 1) - (d & m) : 0; };
+    // The place of each frame it is made from, here. That may be another than in the video.
+    const refs = intra ? [] : f.refs.map(i => {
+      const of = f.map[i], at = places[i]?.texture === of ? i : places.findIndex(p => p?.texture === of);
+      if (at < 0 || of === undefined) throw new Error('AV1 without a frame that it needs');
+      return at;
+    });
+    const resized = f.width !== f.most[0] || f.height !== f.most[1];
+    b.flags(0).put(type, 2).flags(1);
+    if (type) b.flags(0);
+    b.flags(f.noUpdate, f.screen);
+    if (f.screen) b.flags(f.whole);
+    b.flags(resized).put(f.hint, f.hintBits);
+    const primary = intra ? 7 : f.primary;
+    if (type === 1) b.put(primary, 3);
+    if (type) b.put(kept, 8);
+    if (!intra) {
+      if (f.hintBits) b.flags(0);
+      for (const r of refs) b.put(r, 3);
+      if (resized) b.put(0, 7);
+    }
+    if (resized) for (const i of [0, 1]) b.put([f.width, f.height][i] - 1, 32 - Math.clz32(f.most[i] - 1 || 1));
+    b.flags(0);
+    if (intra) {
+      if (f.screen) b.flags(f.blockCopy);
+    } else {
+      if (!(f.screen && f.whole)) b.flags(f.precise);
+      b.flags(f.filter === 4);
+      if (f.filter !== 4) b.put(f.filter, 2);
+      b.flags(f.switchable);
+      if (f.hintBits && f.hasMotion) b.flags(f.usesMotion);
+    }
+    if (!f.noUpdate) b.flags(f.noEndUpdate);
+
+    // Tiles.
+    const size = f.large ? 5 : 4, [columns, rows] = [f.width, f.height].map(n => 2 * (n + 7 >> 3) + (1 << size) - 1 >> size), widest = f.large ? 32 : 64, area = 4096 * 2304 >> 2 * (size + 2);
+    const doubling = (block, target) => { let k = 0; while (block << k < target) ++k; return k; };
+    const least = Math.max(doubling(area, rows * columns), doubling(widest, columns));
+    b.flags(0);
+    let at = 0;
+    for (const w of f.columns) AV1.below(b, w - 1, Math.min(columns - at, widest)), at += w;
+    const tallest = Math.max(1, Math.floor((least ? rows * columns >> least + 1 : rows * columns) / Math.max(...f.columns)));
+    at = 0;
+    for (const h of f.rows) AV1.below(b, h - 1, Math.min(rows - at, tallest)), at += h;
+    const many = log(f.columns.length) + log(f.rows.length);
+    if (many) b.put(f.context, many).put(3, 2);
+
+    // How coarse it is.
+    const delta = v => { b.flags(v); if (v) AV1.signed(b, v, 7); };
+    b.put(f.q, 8);
+    const [y, u, v, u2, v2] = f.qDeltas;
+    delta(y);
+    if (!f.mono) {
+      const both = u !== v || u2 !== v2;
+      b.flags(both);
+      delta(u), delta(u2);
+      if (both) delta(v), delta(v2);
+    }
+    const matrices = f.matrices[0] !== 255;
+    b.flags(matrices);
+    if (matrices) for (const m of f.matrices) b.put(m, 4);
+    b.flags(f.segmented);
+    if (f.segmented) {
+      if (primary !== 7) {
+        b.flags(f.newMap);
+        if (f.newMap) b.flags(f.mapInTime);
+        b.flags(1);
+      }
+      for (let i = 0; i < 8; ++i) for (let k = 0; k < 8; ++k) {
+        const has = f.features[i] >> k & 1, bits = [8, 6, 6, 6, 6, 3, 0, 0][k];
+        b.flags(has);
+        if (has && k < 5) AV1.signed(b, f.values[i][k], bits + 1);
+        else if (has) b.put(f.values[i][k], bits);
+      }
+    }
+    if (f.q) b.flags(f.blockQ);
+    if (f.q && f.blockQ) {
+      b.put(f.blockQScale, 2);
+      if (!f.blockCopy) b.flags(f.blockLoop);
+      if (!f.blockCopy && f.blockLoop) b.put(f.blockLoopScale, 2).flags(f.blockLoops);
+    }
+    const exact = !f.qDeltas.some(d => d) && f.values.every((s, i) => !Math.min(255, Math.max(0, f.q + (f.segmented && f.features[i] & 1 ? s[0] : 0))));
+
+    // What smooths it.
+    if (!exact && !f.blockCopy) {
+      b.put(f.levels[0], 6).put(f.levels[1], 6);
+      if (!f.mono && (f.levels[0] || f.levels[1])) b.put(f.levels[2], 6).put(f.levels[3], 6);
+      b.put(f.sharpness, 3).flags(f.loopDeltas);
+      if (f.loopDeltas) {
+        b.flags(1);
+        for (const d of f.deltas) b.flags(1), AV1.signed(b, d, 7);
+      }
+      if (f.cdefs) {
+        b.put(f.damping, 2).put(f.cdefBits, 2);
+        for (let i = 0; i < 1 << f.cdefBits; ++i) for (const s of f.mono ? [f.cdef[i][0]] : f.cdef[i]) b.put(s & 63, 4).put(s >> 6, 2);
+      }
+      if (f.restores) {
+        const planes = f.mono ? 1 : 3, used = f.restore.slice(0, planes);
+        for (const r of used) b.put([0, 2, 3, 1][r], 2);
+        if (used.some(r => r)) {
+          // The size of a plane that has none may not be said.
+          const luma = used[0] ? f.unit[0] : Math.max(6, ...[1, 2].filter(i => used[i]).map(i => f.unit[i]));
+          if (f.large) b.flags(luma > 7);
+          else b.flags(luma > 6), luma > 6 && b.flags(luma > 7);
+          const color = [1, 2].find(i => used[i]);
+          if (color) b.flags(f.unit[color] < (f.large ? Math.max(7, luma) : luma));
+        }
+      }
+    }
+    if (!exact) b.flags(f.transform === 2);
+
+    // What it is made from.
+    if (!intra) {
+      b.flags(f.compound);
+      if (f.compound && f.hintBits) {
+        const hints = refs.map(r => places[r].hint), before = hints.filter(h => later(h, f.hint) < 0), after = hints.some(h => later(h, f.hint) > 0);
+        const last = before.reduce((a, h) => a === null || later(h, a) > 0 ? h : a, null);
+        if (last !== null && (after || before.some(h => later(h, last) < 0))) b.flags(f.skips);
+      }
+      b.flags(f.warped);
+    }
+    b.flags(f.reduced);
+    const past = primary === 7 ? null : places[refs[primary]].motion;
+    if (!intra) f.motion.forEach((m, i) => {
+      b.flags(m.type);
+      if (!m.type) return;
+      b.flags(m.type === 2);
+      if (m.type !== 2) b.flags(m.type === 1);
+      const say = k => {
+        const coarse = m.type === 1 && !f.precise, [reach, precision] = k > 1 ? [12, 15] : m.type === 1 ? [coarse ? 8 : 9, coarse ? 2 : 3] : [12, 6];
+        const less = 16 - precision, one = k === 2 || k === 5 ? 65536 : 0, most = 1 << reach;
+        const from = ((past ? past[i].params[k] : AV1.still[k]) >> less) - (one >> less), to = m.params[k] - one >> less;
+        AV1.near(b, to + most, 2 * most + 1, from + most);
+      };
+      if (m.type >= 2) say(2), say(3);
+      if (m.type === 3) say(4), say(5);
+      say(0), say(1);
+    });
+
+    if (f.grainy) {
+      const g = f.grain, [luma, ...colors] = g.points, points = p => { b.put(p.length, 4); for (const [x, y] of p) b.put(x, 8).put(y, 8); };
+      b.flags(g.on);
+      if (g.on) {
+        b.put(g.seed, 16);
+        if (type === 1) b.flags(1);
+        points(luma);
+        if (!f.mono) b.flags(g.fromLuma);
+        const none = f.mono || g.fromLuma || !luma.length;
+        if (!none) colors.forEach(points);
+        const count = 2 * g.lag * (g.lag + 1), some = colors.map(c => !none && c.length > 0);
+        b.put(g.scaling, 2).put(g.lag, 2);
+        if (luma.length) for (const c of g.factors[0].slice(0, count)) b.put(c, 8);
+        for (const i of [0, 1]) if (g.fromLuma || some[i]) for (const c of g.factors[i + 1].slice(0, count + (luma.length > 0))) b.put(c, 8);
+        b.put(g.shift, 2).put(g.scale, 2);
+        for (const i of [0, 1]) if (some[i]) b.put(g.mix[i][0], 8).put(g.mix[i][1], 8).put(g.mix[i][2], 9);
+        b.flags(g.overlap, g.clip);
+      }
+    }
+
+    while (b.count & 7) b.put(0, 1);
+    if (f.tiles.length > 1) b.put(0, 8);
+    const more = [];
+    at = 0;
+    f.tiles.forEach((n, i) => {
+      if (i < f.tiles.length - 1) more.push(new Uint8Array([n - 1, n - 1 >> 8, n - 1 >> 16, n - 1 >> 24]));
+      more.push(f.data.subarray(at, at += n));
+    });
+    const all = [...type ? [] : AV1.sequence(f), ...AV1.block(b, 6, more)], out = new Uint8Array(all.reduce((sum, p) => sum + p.length, 0));
+    at = 0;
+    for (const p of all) out.set(p, at), at += p.length;
+    return out;
+  }
+  // v, which is less than n and probably near r.
+  static near(b, v, n, r) {
+    const recenter = (r, x) => x > 2 * r ? x : x >= r ? 2 * (x - r) : 2 * (r - x) - 1;
+    let x = 2 * r <= n ? recenter(r, v) : recenter(n - 1 - r, n - 1 - v), less = 0;
+    for (let i = 0; ; ++i) {
+      const bits = i ? i + 2 : 3, a = 1 << bits;
+      if (n <= less + 3 * a) return AV1.below(b, x - less, n - less);
+      b.flags(x >= less + a);
+      if (x < less + a) return void b.put(x - less, bits);
+      less += a;
+    }
+  }
+}
+
 const frame = self.requestAnimationFrame?.bind(self) ?? (f => setTimeout(f, 16));
 
 class Gpu {
@@ -190,6 +473,7 @@ class Gpu {
     const features = [...device.features];
     if (await Gpu.decodes(VIDEO[0])) features.push('decodes-vp9');
     if (await Gpu.decodes(VIDEO[1])) features.push('decodes-h264');
+    if (await Gpu.decodes(VIDEO[2])) features.push('decodes-av1');
     if (device.features.has('texture-formats-tier1') && await gpu.filters('r16unorm')) features.push('norm16-filterable');
     send('webgpu\n' + features.join('\n') + (packed ? '\npacked' : '') + `\nnumber ${number}\n` + LIMITS.map(l => `${l} ${device.limits[l]}`).join('\n') + '\n');
     return gpu;
@@ -351,8 +635,8 @@ class Gpu {
         let d = this.decoders.get(id);
         if (!d || d.state === 'closed') {
           const output = f => this.decoded(f), error = e => this.undecoded(e.message);
-          if (codec === 1) {
-            d = new H264(output, error, stamp => this.pictures.get(stamp) === null);
+          if (codec) {
+            d = new (codec === 1 ? H264 : AV1)(output, error, stamp => this.pictures.get(stamp) === null);
           } else {
             if (!key) throw new Error('it begins in the middle');
             d = new VideoDecoder({output, error});
@@ -361,7 +645,7 @@ class Gpu {
           this.decoders.set(id, d);
         }
         const params = w[i + 10], data = new Uint8Array(message, i * 4 + 44 + params, w[i + 9]);
-        if (codec === 1) {
+        if (codec) {
           d.decode(stamp, new Int32Array(message, i * 4 + 44, params >> 2), data);
           continue;
         }

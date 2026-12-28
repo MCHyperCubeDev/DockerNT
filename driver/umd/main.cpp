@@ -1126,10 +1126,12 @@ HRESULT no_protection(Handle, const GUID*, const GUID*, void*) { return HRESULT(
 
 constexpr GUID kNoEncryption = {0x1b81bed0, 0xa0c7, 0x11d3, {0xb9, 0x84, 0x00, 0xc0, 0x4f, 0x2e, 0x73, 0xc5}};  // DXVA_NoEncrypt
 constexpr GUID kProfiles[] = {{0x463707f8, 0xa1d0, 0x4585, {0x87, 0x6d, 0x83, 0xaa, 0x6d, 0x60, 0xb8, 0x9e}},
-                             {0x1b81be68, 0xa0c7, 0x11d3, {0xb9, 0x84, 0x00, 0xc0, 0x4f, 0x2e, 0x73, 0xc5}}};  // of each Codec
+                             {0x1b81be68, 0xa0c7, 0x11d3, {0xb9, 0x84, 0x00, 0xc0, 0x4f, 0x2e, 0x73, 0xc5}},
+                             {0xb8be4ccb, 0xcf53, 0x46ba, {0x8d, 0x59, 0xd6, 0xb8, 0xa6, 0xda, 0x5d, 0x2a}}};  // of each Codec
 enum { PictureParameters = 1, Matrices = 5, SliceControl = 6, Bitstream = 7 };
 constexpr UINT kDecoderBuffers[] = {PictureParameters, SliceControl, Bitstream, Matrices};  // the last only with H.264
 constexpr u32 kMatrices = 224;                                                              // DXVA_Qmatrix_H264
+constexpr u32 kAv1Params = 912;                                                             // DXVA_PicParams_AV1
 
 int codec_of(Handle h, const GUID& profile) {
     for (u32 i = 0; i < ARRAYSIZE(kProfiles); ++i)
@@ -1168,12 +1170,13 @@ struct Decoder {
     Codec codec;
     ViewObject* to;           // of the frame that is being put together
     std::vector<u8>*params, *matrices, *bytes;
+    std::vector<u32>* tiles;  // the size of each, with AV1
 };
 SIZE_T size_decoder(Handle, const void*) { return sizeof(Decoder); }
 HRESULT create_decoder(Handle h, const DecoderDesc* a, Handle to, Handle) {
     if (!can_decode(h, *a)) return E_INVALIDARG;
     Use u(h);
-    *static_cast<Decoder*>(to.p) = {u.c.new_id(Decoders), a->width, a->height, Codec(codec_of(h, a->profile)), nullptr, new std::vector<u8>, new std::vector<u8>, new std::vector<u8>};
+    *static_cast<Decoder*>(to.p) = {u.c.new_id(Decoders), a->width, a->height, Codec(codec_of(h, a->profile)), nullptr, new std::vector<u8>, new std::vector<u8>, new std::vector<u8>, new std::vector<u32>};
     return S_OK;
 }
 void destroy_decoder(Handle h, Handle o) {
@@ -1184,11 +1187,12 @@ void destroy_decoder(Handle h, Handle o) {
     delete d.params;
     delete d.matrices;
     delete d.bytes;
+    delete d.tiles;
 }
 HRESULT begin_frame(Handle, Handle o, const BeginFrameArgs* a) {
     auto& d = *static_cast<Decoder*>(o.p);
     d.to = static_cast<ViewObject*>(a->view.p);
-    d.params->clear(), d.matrices->clear(), d.bytes->clear();
+    d.params->clear(), d.matrices->clear(), d.bytes->clear(), d.tiles->clear();
     return S_OK;
 }
 // A frame can come in several goes, when it is larger than the buffer.
@@ -1206,12 +1210,14 @@ HRESULT submit_buffers(Handle h, Handle o, UINT count, const DecoderBuffer* b) {
         if (b[i].type == SliceControl) slices = p, slice_bytes = b[i].size;
         if (b[i].type == Bitstream) bits = p, room = b[i].size;
     }
-    struct Short { u32 at, bytes; u16 chopped; };  // DXVA_Slice_VPx_Short
-    constexpr u32 kShort = 10;
-    for (u32 i = 0; bits && i + kShort <= slice_bytes; i += kShort) {
-        Short s;
-        memcpy(&s, slices + i, kShort);
-        if (s.at > room) return E_INVALIDARG;
+    struct Piece { u32 at, bytes; };  // so begin DXVA_Slice_VPx_Short and DXVA_Slice_H264_Short, and DXVA_Tile_AV1
+    const bool tiles = d.codec == Codec::Av1;
+    const u32 each = tiles ? 16 : 10;
+    for (u32 i = 0; bits && i + each <= slice_bytes; i += each) {
+        Piece s;
+        memcpy(&s, slices + i, sizeof s);
+        if (s.at > room || (tiles && s.bytes > room - s.at)) return E_INVALIDARG;
+        if (tiles) d.tiles->push_back(s.bytes);
         d.bytes->insert(d.bytes->end(), bits + s.at, bits + s.at + min_u(s.bytes, room - s.at));  // less than all of it when it goes on in the next
     }
     return S_OK;
@@ -1224,6 +1230,12 @@ void end_frame(Handle h, Handle o) {
     if (d.codec == Codec::H264) {
         d.matrices->resize(kMatrices, 16);  // 16 is what changes nothing
         d.params->insert(d.params->end(), d.matrices->begin(), d.matrices->end());
+    }
+    if (d.codec == Codec::Av1) {
+        d.params->resize(kAv1Params);
+        d.tiles->insert(d.tiles->begin(), u32(d.tiles->size()));
+        const u8* t = reinterpret_cast<const u8*>(d.tiles->data());
+        d.params->insert(d.params->end(), t, t + d.tiles->size() * sizeof(u32));
     }
     const u32 params = u32(d.params->size()), bytes = u32(d.bytes->size());
     Slice s = u.c.take(params + bytes, Upload);
