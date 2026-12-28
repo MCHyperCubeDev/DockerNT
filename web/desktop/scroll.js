@@ -25,12 +25,14 @@ class Pane {
     return x >= l && x < r && y >= t && y < b;
   }
   get left() { return this.turns.reduce((all, t) => all + t.left, 0); }
+  // How long nothing may come of the wheel: longer before anything is known of the place, as nothing wrong is shown meanwhile.
+  get late() { return this.away + (this.gain ? 1 : 2) * Pane.kLate; }
   // Whether pictures have to be looked at for what has moved.
-  busy(now) { return this.turns.length > 0 || Math.abs(this.shown) >= 0.5 || now - this.last < this.away + Pane.kLate ||
+  busy(now) { return this.turns.length > 0 || Math.abs(this.shown) >= 0.5 || now - this.last < this.late ||
                        now - this.moved < Pane.kSettled && now - this.last < this.away + Pane.kLongest; }
 
   learn(now) {
-    if (this.turned && now - this.last > this.away + (this.moved > this.last ? Pane.kSettled : Pane.kLate) && now - this.moved > Pane.kSettled) {
+    if (this.turned && now - this.last > (this.moved > this.last ? this.away + Pane.kSettled : this.late) && now - this.moved > Pane.kSettled) {
       const gain = this.went / this.turned;
       // Less than before: it has come to an end on the way.
       if (gain > Math.max(0.01, this.gain * 0.95)) this.gain = this.gain && gain > this.gain * 2 ? this.gain : gain;

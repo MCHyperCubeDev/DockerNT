@@ -108,6 +108,7 @@ try {
     }));
     return one.reduce((n, p, i) => n + (p === other[i]), 0) / one.length * 100;
   }, [a, b, x, y, width, height]);
+  await page.waitForFunction(() => webntLine.away >= 700, null, {timeout: 30000});  // the page has noticed
   await page.mouse.move(640, 450);
   await page.waitForTimeout(3000);
   await page.mouse.wheel(0, 100);
@@ -121,6 +122,7 @@ try {
   await picture('wheel');
   const [moved, right] = [await alike(before, late, 20, 200, 400, 300), await alike(early, late, 20, 200, 400, 300)];
   result(moved < 95 && right > 99.5, `the wheel moves Chrome's page before the server does it: ${right.toFixed(1)} % is right already, ${moved.toFixed(1)} % without`);
+  if (right <= 99.5) for (const w of page.workers()) console.log('panes', JSON.stringify(await w.evaluate(() => [...self.gpu?.shown ?? []].map(([name, {surface, looking, pointer, panes}]) => ({name, surface, looking, pointer, panes: panes?.all})))));
 
   await page.mouse.dblclick(900, 14);  // no longer maximized
   await page.waitForTimeout(5000);
