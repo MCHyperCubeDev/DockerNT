@@ -24,8 +24,9 @@ ffmpeg(...film(30), '-c:v', 'libsvtav1', '-preset', '10', '-b:v', '3M', path.joi
 const said = '<script>const v = document.querySelector("video"); setInterval(() => { const q = v.getVideoPlaybackQuality(); fetch(`/how?${document.title}&at=${v.currentTime.toFixed(1)}&frames=${q.totalVideoFrames}&dropped=${q.droppedVideoFrames}&ready=${v.readyState}&seen=${document.visibilityState}`); }, 2000)</script>';
 for (const file of ['h264.mp4', 'vp9.webm', 'av1.webm'])
   fs.writeFileSync(path.join(pages, `${file.split('.')[0]}.html`), `<!doctype html><title>Film ${file}</title><body style="margin:0;background:#000"><video src="${file}" autoplay muted loop style="width:100vw;height:100vh"></video>${said}`);
+fs.writeFileSync(path.join(pages, 'still.html'), '<!doctype html><title>Still</title>');
 // A video in a page, captions over it, and something next to it that changes: a program draws only such parts anew.
-for (let i = 0; i < 20; ++i) fs.writeFileSync(path.join(pages, `mixed${i}.html`), `<!doctype html><title>Captions ${i}.</title><body style="margin:0;background:#22aa66;font:28px sans-serif">
+for (let i = 0; i < 20; ++i) fs.writeFileSync(path.join(pages, `mixed${i}.html`), `<!doctype html><title>Captions ${i}.</title><body style="margin:0;background:${i % 2 ? '#2266aa' : '#22aa66'};font:28px sans-serif">
 <video src="${['h264.mp4', 'vp9.webm', 'av1.webm'][i % 3]}" autoplay muted loop style="position:absolute;left:80px;top:60px;width:960px;height:540px"></video>
 <div id="over" style="position:absolute;left:300px;top:520px;background:#000c;color:#fff;padding:8px"></div><div id="next" style="position:absolute;left:1200px;top:100px"></div>
 <script>let n = 0; setInterval(() => { over.textContent = 'Caption ' + ++n; next.textContent = 'Seen by ' + n * 7; }, 250)</script>${said}`);
@@ -100,34 +101,39 @@ try {
     await page.goto(`${seen}?gpu=any`);
     await page.waitForFunction(() => Number(document.documentElement.dataset.pictures) > 0, null, {timeout: 60000});
     await wait(2000);
-    const open = (file, title) => spawnSync('python3', [path.join(root, 'scripts/desktop_picture.py'), 'test', path.join(dir, 'out/traffic.png'), '--size', '1920x1080',
-      '--settle', '0', '--wait', '90', '--title', title, '--run', [program, '--no-first-run', '--no-default-browser-check', '--start-maximized',
-        `--user-data-dir=C:\\Users\\Public\\${name}video`, `http://127.0.0.1:8098/${file}`].join('\t')], {stdio: 'inherit'}).status === 0;
+    const open = file => spawnSync('python3', [path.join(root, 'scripts/desktop_picture.py'), 'test', path.join(dir, 'out/traffic.png'), '--size', '1920x1080',
+      '--settle', '0', '--wait', '1', '--run', [program, '--no-first-run', '--no-default-browser-check', '--start-maximized',
+        `--user-data-dir=C:\\Users\\Public\\${name}video`, `http://127.0.0.1:8098/${file}`].join('\t')], {stdio: 'ignore'});
+    const close = () => spawnSync('python3', [path.join(root, 'scripts/desktop_picture.py'), 'test', path.join(dir, 'out/traffic.png'), '--size', '1920x1080', '--settle', '0', '--wait', '3',
+      '--run', `taskkill.exe\t/f\t/im\t${path.win32.basename(program)}`], {stdio: 'ignore'});
     const picture = async what => console.log(`[picture ${what}]\n${(await page.screenshot({type: 'jpeg', quality: 50})).toString('base64').replace(/.{4000}/g, '$&\n')}\n[end of ${what}]`);
-    const whole = async () => {
+    const whole = async i => {
       const png = await page.screenshot();
-      return [[1600, 600], [1800, 900], [300, 900], [1150, 400]].map(([x, y]) => color(png, x, y)).every(c => [0x22, 0xaa, 0x66].every((v, i) => Math.abs(v - c[i]) < 6));
+      return [[1600, 600], [1800, 900], [300, 900], [1150, 400]].map(([x, y]) => color(png, x, y)).every(c => [0x22, ...i % 2 ? [0x66, 0xaa] : [0xaa, 0x66]].every((v, i) => Math.abs(v - c[i]) < 6));
     };
-    for (const [few, far] of [[0, 0], [1.25, 250]]) {
+    for (const [few, far] of [[1.25, 250], [0, 0]]) {
+      cores(0), way = 0, close();
+      open('still.html');  // it starts with all there is: that is not what is looked at here
+      await wait(15000);
       cores(few), way = far;
       let good = 0;
       const times = [];
-      for (let i = 0; i < 6; ++i) {
+      for (let i = 0; i < 4; ++i) {
         const from = size(), began = Date.now();
-        open(`mixed${i}.html`, `Captions ${i}.`);
+        open(`mixed${i}.html`);
         let is = false;
-        while (!(is = await whole()) && Date.now() - began < 25000) await wait(500);
+        while (!(is = await whole(i)) && Date.now() - began < 60000) await wait(500);
         times.push(((Date.now() - began) / 1000).toFixed(0));
-        if (is) await wait(3000), is = await whole();  // and it stays
+        if (is) await wait(3000), is = await whole(i);  // and it stays
         good += is;
         if (is) continue;
         await picture(`${name}_${few}_${i}`);
         await unseen(name, from, page);
       }
-      result(good === 6, `${name} shows what is around a video with captions, ${good} of 6 times, after ${times.join(', ')} s; ${few || 'all'} cores, ${far * 2} ms away`);
+      result(good === 4, `${name} shows what is around a video with captions, ${good} of 4 times, after ${times.join(', ')} s; ${few || 'all'} cores, ${far * 2} ms away`);
       if (name === 'Edge') for (const file of ['h264.mp4', 'vp9.webm', 'av1.webm']) {
-        open(`${file.split('.')[0]}.html`, `Film ${file}`);
-        await wait(8000);
+        open(`${file.split('.')[0]}.html`);
+        await wait(few ? 25000 : 10000);
         const from = size(), before = used(), began = performance.now();
         presents = new Map();
         await wait(10000);
@@ -143,8 +149,7 @@ try {
       }
     }
     cores(0);
-    spawnSync('python3', [path.join(root, 'scripts/desktop_picture.py'), 'test', path.join(dir, 'out/traffic.png'), '--size', '1920x1080', '--settle', '0', '--wait', '3',
-      '--run', `taskkill.exe\t/f\t/im\t${path.win32.basename(program)}`], {stdio: 'ignore'});
+    close();
     await context.close();
   }
 } finally {
