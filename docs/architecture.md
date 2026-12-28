@@ -247,8 +247,10 @@ devices, because it asks a device for an interface that is not documented.
 
 On a Linux computer there is no AAudio. There `pntsound` leaves the mix in the session's memory, at the speed of
 the sound, and who shows the session asks the host for it (`S` in `win32k/host.cpp`): `web/desktop/gateway.py` sends
-it to the browser as plain samples, 1.5 Mbit/s while something plays and nothing during silence. Programs that
-record get silence there.
+it to the browser over connections of their own (`/sound`), so that it does not wait behind pictures. `pntopus`
+(`web/native/sounds.cpp`) packs it to 32 to 96 kbit/s; without that program, or for a browser without WebCodecs, it goes as plain
+samples, 1.5 Mbit/s. `sound.js` keeps as much as the line's unevenness asks for. Where that is much, a second connection carries the
+same sound, and what comes first is played. Programs that record get silence there.
 
 ## Graphics
 
@@ -287,6 +289,15 @@ A present stays in the browser as it was until the page has heard of it from the
 viewer. It remembers what the browser shows. What has only moved up or down is moved by the browser; of the rest the tiles of 64 x 64
 pixels that differ are sent, with a palette where they have few colors. When answers take longer than 30 ms, photographs come as JPEG
 first, and better when nothing else has changed for a while. Without that program the gateway sends what has changed as it is.
+
+**Lines that are slow or lose packets.** Everything goes over TCP, because hosters pass nothing else on, and TCP stops for each lost
+packet. The gateway measures what the line carries (`Line`) and keeps only so much on the way that an answer to the mouse does not wait
+behind old pictures: first there are fewer pictures, then coarser ones. Messages of up to 4 KB, the keyboard's and the mouse's too, go
+over a second connection as well when the server is far away (`Twin`). When the connection is lost, the page comes back by itself.
+
+**Pictures a second.** Programs are told the refresh rate of the user's screen, 60 to 120 (`H` in `win32k/host.cpp`), and `pntgpu`
+lets as many pictures be on the way as the distance needs, and fewer when the browser falls behind. It stays at 60 when data costs
+money or the server's processor is busy.
 
 **Direct3D 12** runs on WARP with display driver model 2: programs submit command lists to queues, wait
 for fences in shared memory, and use the GPU's addresses, which for WARP are those of the process
