@@ -36,12 +36,18 @@ ffmpeg('-f', 'lavfi', '-i', 'mandelbrot=s=1920x1080:r=30', '-t', '8', '-c:v', 'l
 // The same as VP9. The browser decodes both for them (web/desktop/gpu.js).
 fs.writeFileSync(path.join(pages, 'vp9.html'), fs.readFileSync(path.join(pages, 'video.html'), 'utf8').replace('Moving video', 'Moving VP9').replace('video.mp4', 'video.webm'));
 ffmpeg('-i', path.join(pages, 'video.mp4'), '-c:v', 'libvpx-vp9', '-b:v', '4M', '-deadline', 'realtime', '-cpu-used', '8', '-row-mt', '1', '-auto-alt-ref', '1', '-lag-in-frames', '16', '-pix_fmt', 'yuv420p', path.join(pages, 'video.webm'));
+// A page with a video in it, captions over that, and something next to it that changes: a program draws only such parts anew.
+fs.writeFileSync(path.join(pages, 'mixed.html'), `<!doctype html><title>Video with captions</title><body style="margin:0;background:#22aa66;font:28px sans-serif">
+<video src="video.mp4" autoplay muted loop style="position:absolute;left:80px;top:60px;width:960px;height:540px"></video>
+<div id="over" style="position:absolute;left:300px;top:520px;background:#000c;color:#fff;padding:8px"></div><div id="next" style="position:absolute;left:1200px;top:100px"></div>
+<script>let n = 0; setInterval(() => { over.textContent = 'Caption ' + ++n; next.textContent = 'Seen by ' + n * 7; }, 250)</script>`);
 const server = spawn('python3', ['-m', 'http.server', '8099', '--bind', '127.0.0.1', '--directory', pages], {stdio: ['ignore', 'ignore', fs.openSync(path.join(dir, 'out/pages.log'), 'w')]});
 
 const browser = await chromium.launch({channel: 'chromium', args: [
   '--use-gl=angle', '--use-angle=swiftshader', '--use-vulkan=swiftshader', '--use-webgpu-adapter=swiftshader', '--enable-features=Vulkan',
   '--enable-unsafe-webgpu', '--enable-unsafe-swiftshader', '--disable-dev-shm-usage']});
 const small = png => execFileSync('ffmpeg', ['-loglevel', 'error', '-i', '-', '-vf', 'scale=192:108:flags=area', '-pix_fmt', 'gray', '-f', 'rawvideo', '-'], {input: png});
+const color = (png, x, y) => [...execFileSync('ffmpeg', ['-loglevel', 'error', '-i', '-', '-vf', `crop=1:1:${x}:${y}`, '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-'], {input: png})];
 const difference = (a, b) => a.reduce((sum, v, i) => sum + Math.abs(v - b[i]), 0) / a.length;
 const log = path.join(dir, 'out/desktop.log');
 const programs = {
@@ -115,6 +121,13 @@ try {
       if (gpu !== '0' && !vp9.presents) await stopped(name, gpu, begun, page);
       console.log(fs.readFileSync(path.join(dir, 'out/pages.log'), 'utf8').match(/how\?\S+/g)?.slice(-16).join('\n'));
       if (gpu !== '0') for (const [codec, {video}] of [['H.264', avc], ['VP9', vp9]]) result(video > 0, `${name} leaves decoding ${codec} to the browser, ${(video / 1e6).toFixed(1)} MB in 10 seconds`);
+      if (gpu !== '0') {
+        await measure('to mixed', 8, async () => { open('mixed.html', 'Video with captions'); });
+        const mixed = await measure('captions', 8), png = await page.screenshot(), around = [[1600, 600], [1800, 900], [300, 900], [1150, 400]].map(([x, y]) => color(png, x, y));
+        const shown = (await page.screenshot({type: 'jpeg', quality: 50})).toString('base64').replace(/.{4000}/g, '$&\n');
+        console.log(`[picture ${name}_mixed]\n${shown}\n[end of ${name}_mixed]\n${JSON.stringify(around)}`);
+        result(mixed.video > 0 && around.every(c => [0x22, 0xaa, 0x66].every((v, i) => Math.abs(v - c[i]) < 6)), `${name} shows what is around a video with captions`);
+      }
       const jpeg = await page.screenshot({type: 'jpeg', quality: 50});
       console.log(`[picture ${name}_${gpu}]\n${jpeg.toString('base64').replace(/.{4000}/g, '$&\n')}\n[end of ${name}_${gpu}]`);
       result((await page.evaluate(() => document.querySelectorAll('#behind canvas').length) > 0) === (gpu !== '0'), `${name} is drawn ${gpu === '0' ? 'by the processor' : 'by the browser\'s GPU'}`);

@@ -706,6 +706,7 @@ NTSYS(NtGdiDdDDIPresent) {
         if (!g_work_done.wait_for(lk, std::chrono::milliseconds(500), [&] { return ctx->pending == 0 && ctx->work.empty(); }))
             PN_INFO("[dxgk] a frame is not ready after 500 ms");
     }
+    if (kept_picture(*src)) room_for_kept();
     std::vector<u32> made;
     if (deep) to_8_bits(a, src->memory, made);
     if (!(flags & 1) && !*gp<u64>(p + 8)) return present_composed(c.th, p, flags, src, rgba, made);  // not Blt

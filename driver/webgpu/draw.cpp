@@ -1804,8 +1804,10 @@ void run(const Command* c) {
             once("a copy from format " + n(from->is.format) + " to " + n(to->is.format));
             break;
         }
+        // Within one image, as DirectComposition does for what is not drawn anew: WebGPU does not copy within a layer, or a volume.
+        const bool within = from == to && k.from_mip == k.to_mip && !from->t.deep && from->is.samples == 1 && (to3 || (k.from_layer < k.to_layer + k.d && k.to_layer < k.from_layer + k.d));
         g_out.put(To::CopyTexture, {from->id, k.from_mip, k.fx, k.fy, from3 ? k.fz : k.from_layer, to->id, k.to_mip, k.x, k.y, to3 ? k.z : k.to_layer, w, h, k.d,
-                                    from->t.name == to->t.name ? 0u : (w / from->t.f.block * from->t.f.bytes + 255) & ~255u, h / from->t.f.block});
+                                    from->t.name == to->t.name && !within ? 0u : (w / from->t.f.block * from->t.f.bytes + 255) & ~255u, h / from->t.f.block});
         break;
     }
     case Op::Resolve: {

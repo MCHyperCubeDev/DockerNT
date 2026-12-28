@@ -57,17 +57,27 @@ try {
   await start(['--run', 'C:\\t\\layers.exe', '--title', 'layers', '--wait', '40']);
   await page.waitForTimeout(3000);
   await picture('layers');
-  const png = (await page.screenshot({type: 'png'})).toString('base64');
-  const at = await page.evaluate(async png => {
+  const colors = async places => page.evaluate(async ([png, places]) => {
     const image = await createImageBitmap(new Blob([Uint8Array.from(atob(png), c => c.charCodeAt(0))]));
     const c = new OffscreenCanvas(image.width, image.height).getContext('2d');
     c.drawImage(image, 0, 0);
-    return [[120, 120], [300, 120], [120, 260], [300, 260], [600, 120], [700, 120], [600, 260], [700, 260], [370, 180], [450, 180], [530, 180]].map(([x, y]) => [...c.getImageData(x, y, 1, 1).data].slice(0, 3));
-  }, png);
+    return places.map(([x, y]) => [...c.getImageData(x, y, 1, 1).data].slice(0, 3));
+  }, [(await page.screenshot({type: 'png'})).toString('base64'), places]);
+  const near = (at, expected) => expected.every((e, i) => e.every((v, k) => Math.abs(v - at[i][k]) <= 2));
+  const at = await colors([[120, 120], [300, 120], [120, 260], [300, 260], [600, 120], [700, 120], [600, 260], [700, 260], [370, 180], [450, 180], [530, 180]]);
   const expected = [[255, 0, 0], [0, 255, 0], [128, 0, 0], [0, 128, 0], [0, 0, 255], [255, 255, 255], [0, 0, 128], [128, 128, 128], [255, 200, 0], [255, 200, 0], [255, 200, 0]];
   console.log(JSON.stringify(at));
-  result(expected.every((e, i) => e.every((v, k) => Math.abs(v - at[i][k]) <= 2)), 'windows that the browser\'s GPU draws, and one over them');
+  result(near(at, expected), 'windows that the browser\'s GPU draws, and one over them');
   result(await page.evaluate(() => document.querySelectorAll('#behind canvas').length) === 2, 'their pictures stay in the browser');
+
+  // Surfaces of which only parts are drawn anew.
+  await start(['--run', 'C:\\t\\pieces.exe', '--title', 'pieces two', '--wait', '40', '--settle', '6']);
+  await page.waitForTimeout(2000);
+  await picture('pieces');
+  const red = [255, 0, 0], green = [0, 255, 0], blue = [0, 0, 255], yellow = [255, 255, 0];
+  const parts = await colors([[110, 410], [130, 430], [170, 430], [170, 450], [260, 480], [310, 510], [370, 570], [390, 590], [310, 410], [505, 405], [525, 425], [775, 575], [625, 475], [650, 450]]);
+  console.log(JSON.stringify(parts));
+  result(near(parts, [red, green, green, yellow, yellow, yellow, blue, red, red, red, green, green, green, red]), 'what is not drawn anew of a surface stays');
 
   // Chrome, which draws all of itself with Direct3D 11 (by ANGLE). The page is from this computer.
   const page1 = `data:text/html,<title>Drawn</title><body style="margin:0;background:%2300c040"><div style="width:200px;height:3000px;background:linear-gradient(red,blue)"></div>`;
