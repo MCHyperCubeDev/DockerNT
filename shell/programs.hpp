@@ -26,6 +26,12 @@ int list_for_android();
 // What the version information of a program calls it.
 std::wstring description(const std::wstring &path);
 
+// For a display that has no Start menu of ours (web/desktop/apps.py). Writes all of them to a file in UTF-8, a line for each: its path,
+// its name, the program that it opens (empty where that is not known), then the size of its icon and the icon, BGRA in hexadecimal.
+bool write(const std::wstring &file);
+// Starts the one with this path, and returns when that is done.
+int start(const wchar_t *path);
+
 // The paths of the pinned ones, in order; kept in the registry.
 std::vector<std::wstring> pins();
 void set_pins(const std::vector<std::wstring> &paths);

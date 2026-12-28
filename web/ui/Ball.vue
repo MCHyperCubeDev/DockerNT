@@ -76,6 +76,9 @@ function close() {
 }
 
 const full = ref(false), can = document.fullscreenEnabled;
+// The desktop, or a tab of the browser to each program (gateway.py: /apps and /app/...).
+const tab = location.pathname.startsWith('/app/');
+const go = path => location.assign(path);
 document.addEventListener('fullscreenchange', () => { full.value = !!document.fullscreenElement; });
 async function toggle_full() {
   close();
@@ -108,6 +111,7 @@ const card = ref(window.webntCard);
 addEventListener('webnt-card', () => { card.value = window.webntCard; });
 const drawn = computed(() => {
   switch (card.value?.card) {
+  case 'tab': return text('This tab is drawn by the server', '标签页里由服务器处理器绘制');
   case 'ready': return card.value.programs ? text(`Draws for ${card.value.programs}`, `正在绘制 ${card.value.programs} 个程序`) : text('Ready, no program uses it', '可用，还没有程序使用');
   case 'off': return text('Turned off (gpu=0)', '已关闭（gpu=0）');
   case 'insecure': return text('Needs HTTPS', '需要用 HTTPS 打开');
@@ -152,6 +156,8 @@ const facts = computed(() => [
       <ToggleSwitch id="saving" :Header="text('Save mobile data', '移动数据优化')" :IsOn="saving" :OnContent="text('On', '开')" :OffContent="text('Off', '关')" @update:IsOn="turn_saving" />
       <form ref="leave" class="buttons" method="post" action="/logout" @submit.prevent>
         <Button v-if="can" id="full" @Click="toggle_full">{{ full ? text('Leave full screen', '退出全屏') : text('Full screen', '全屏') }}</Button>
+        <Button id="apps" @Click="go('/apps')">{{ tab ? text('All programs', '全部程序') : text('Tabs mode', '多标签页模式') }}</Button>
+        <Button v-if="tab" id="desktop" @Click="go('/')">{{ text('Desktop mode', '桌面模式') }}</Button>
         <Button id="logout" @Click="leave.submit()">{{ text('Log out', '退出登录') }}</Button>
       </form>
     </StackPanel>
@@ -177,6 +183,6 @@ const facts = computed(() => [
 #ball.quiet { opacity: .5 }
 #ball:hover, #ball:focus-visible { opacity: 1 }
 .facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px }
-.buttons { display: flex; gap: 8px }
+.buttons { display: flex; flex-wrap: wrap; gap: 8px }
 @media (prefers-reduced-motion: reduce) { #ball { transition: none } }
 </style>

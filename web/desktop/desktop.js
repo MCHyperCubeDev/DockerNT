@@ -6,7 +6,7 @@ const canvas = document.getElementById('screen');
 const keys = document.getElementById('keys');
 const say = document.getElementById('say');
 const paint = canvas.getContext('2d');
-const socket = new WebSocket(location.origin.replace(/^http/, 'ws') + '/session');
+const socket = new WebSocket(location.origin.replace(/^http/, 'ws') + (app ? app.address : '/session'));
 socket.binaryType = 'arraybuffer';
 const send = line => { if (socket.readyState === WebSocket.OPEN) socket.send(line); };
 
@@ -139,6 +139,7 @@ async function draw(data) {
     say.textContent = '';
     screen = null;
     adopt();
+    app?.sized(canvas.width / scale, canvas.height / scale);
   }
   show();
   if (next.length) {
@@ -412,8 +413,10 @@ function told(line) {
     ended = text('Windows has ended.', 'Windows 已结束运行。');
     break;
   case 't':
-    ended = text('The desktop is open in another window.', '桌面已在另一个窗口中打开。');
+    ended = app ? app.taken() : text('The desktop is open in another window.', '桌面已在另一个窗口中打开。');
     break;
+  default:
+    app?.told(line);
   }
 }
 
@@ -443,7 +446,7 @@ socket.onmessage = ({data}) => {
   }
   last = last.then(() => typeof data === 'string' ? told(data) : draw(data)).catch(error => console.error(error));
 };
-socket.onclose = () => last.then(() => { say.textContent = ended || text('The connection was lost. Reload the page to connect again.', '连接已断开，刷新页面可重新连接。'); });
+socket.onclose = () => last.then(() => { if (!app?.over) say.textContent = ended || text('The connection was lost. Reload the page to connect again.', '连接已断开，刷新页面可重新连接。'); });
 
 socket.onopen = listen;
 
@@ -451,9 +454,9 @@ socket.onopen = listen;
 socket.addEventListener('open', async () => {
   const wanted = new URLSearchParams(location.search).get('gpu');  // 0: never; any: also one that pretends
   const adapter = wanted === '0' ? null : await navigator.gpu?.requestAdapter({powerPreference: 'high-performance'}).catch(() => null);
-  const able = adapter && (wanted === 'any' || !adapter.info?.isFallbackAdapter);
+  const able = !app && adapter && (wanted === 'any' || !adapter.info?.isFallbackAdapter);
   send(able ? 'g' : 'g 0');
-  say_who_draws(able ? 'ready' : wanted === '0' ? 'off' : !isSecureContext ? 'insecure' : !navigator.gpu ? 'unsupported' : 'none');
+  say_who_draws(able ? 'ready' : app ? 'tab' : wanted === '0' ? 'off' : !isSecureContext ? 'insecure' : !navigator.gpu ? 'unsupported' : 'none');
 });
 
 let resizing = 0, again = 0;
@@ -469,14 +472,17 @@ const later = () => {
   resizing = setTimeout(size, 150);
 };
 addEventListener('resize', later);
-socket.addEventListener('open', () => {
+function wishes() {
   if (saving) send('l 1');
   size();
-});
+}
+socket.addEventListener('open', wishes);
 // The page may get to a screen with another scale without having another size.
 (function watch() {
   matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener('change', () => { later(); watch(); }, {once: true});
 })();
+
+app?.start({send, listen, wishes});
 
 // ---- the mouse ----
 
