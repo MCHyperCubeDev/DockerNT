@@ -3,6 +3,7 @@
 import {spawn} from 'node:child_process';
 import {createRequire} from 'node:module';
 import {strict as assert} from 'node:assert';
+import {existsSync} from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {ears, hear} from './listen.mjs';
@@ -10,6 +11,7 @@ import {ears, hear} from './listen.mjs';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const {chromium} = createRequire(path.resolve(process.argv[2] ?? '.', 'x.js'))('playwright');
 const name = `webnt-test-${process.pid}`, port = 20000 + process.pid % 20000, url = `http://127.0.0.1:${port}/`;
+const packed = process.env.WEBNT_PICTURES !== '0' && existsSync(path.join(here, '../../../build/linux-x64/pntpicture'));
 let told = '';
 const until = async (what, test) => {
   for (let i = 0; i < 100; ++i) {
@@ -34,7 +36,9 @@ try {
 
   const context = await browser.newContext({viewport: {width: 640, height: 480}});
   await ears(context);
-  const page = await context.newPage();
+  const page = await context.newPage(), sockets = [], scripts = [];
+  context.on('request', r => { if (/\.(js|css)(\?|$)/.test(r.url())) scripts.push(r.url()); });
+  page.on('websocket', s => sockets.push(s));
   page.on('pageerror', e => { throw e; });
   await page.goto(url);
   await page.fill('input[type=password]', 'wrong');
@@ -81,6 +85,33 @@ try {
   assert.ok(colours >= 3, `${colours} colours came`);
   assert.equal(torn, 0, 'a picture was shown that was not whole');
   console.log('ok      only whole pictures, while all of it changes all the time');
+
+  // Scrolled up and down: every pixel is what it was made to be, whether it was sent, or moved by the page itself.
+  let bytes = 0;
+  sockets.forEach(s => s.on('framereceived', ({payload}) => { if (typeof payload !== 'string' && payload.readUInt16LE(4)) bytes += payload.length; }));
+  const wrong = by => page.evaluate(by => {
+    const d = document.getElementById('screen').getContext('2d').getImageData(0, 0, 640, 480).data;
+    let wrong = 0;
+    for (let y = 40; y < 440; ++y) for (let x = 0; x < 640; ++x) {
+      const n = y + by, m = n % 300, i = (y * 640 + x) * 4;
+      let p = ((x >> 3) + n) % 5 ? 0xF0F0F0 : Number(BigInt(n) * 2654435761n >> 8n & 0xFFFFFFn), a = 255;
+      if (m >= 100 && m < 200 && x >= 200 && x < 400) p = (x + n) % 256 << 16 | (x * 3 + n) % 256 << 8 | (x + n * 5) % 256;
+      if (m >= 220 && m < 240 && x >= 450 && x < 500) [p, a] = x % 2 ? [(x - 450) << 8 | n % 128, 127] : [0, 0];
+      // What can be seen through is kept multiplied, so not every colour comes back.
+      const near = (shown, should) => a === 255 ? shown === should : Math.abs(shown * a / 255 - should) <= 1.5;
+      if (d[i + 3] !== a || a && !(near(d[i], p >> 16) && near(d[i + 1], p >> 8 & 255) && near(d[i + 2], p & 255))) ++wrong;
+    }
+    return wrong;
+  }, by);
+  const sizes = [];
+  for (const by of [0, 30, 60, 330, 300, 201, 1000, 999]) {
+    bytes = 0;
+    await page.keyboard.insertText(`page ${by}`);
+    await until(`the page at ${by}`, async () => await wrong(by) === 0);
+    sizes.push(bytes);
+  }
+  if (packed) assert.ok(sizes[1] < sizes[0] / 3 && sizes[7] < sizes[0] / 5, `scrolling costs less than the page: ${sizes}`);
+  console.log(`ok      scrolling, in bytes: ${sizes}`);
 
   // A window that is dragged is where the pointer is at once, though the session never says where it goes; and at no moment
   // is it missing or there twice.
@@ -138,6 +169,14 @@ try {
   await until('who comes last has the desktop', async () => (await page.textContent('#say')).includes('another window'));
   await second.mouse.move(320, 1);
   await until('the bar says who draws', async () => /^Graphics card: |^显卡：/.test(await second.textContent('#card')));
+  const [worker] = await Promise.all([second.waitForEvent('worker'), second.evaluate(() => program('999'))]);
+  scripts.push(worker.url());
+  for (const what of ['text.js', 'desktop.js', 'ui/desktop.js', 'ui/login.js', 'ui/style.css', 'gpu.js'])  // Playwright does not see an audio worklet's
+    assert(scripts.some(s => s.startsWith(`${url}${what}?v=`)), what);
+  // The bundler has a hash in the names of the others.
+  assert.deepEqual(scripts.filter(s => !/\?v=[0-9a-f]{12}$/.test(s) && !/-[\w-]{8}\.js$/.test(s)), []);
+  console.log('ok      scripts have another address in each version');
+
   await second.click('#logout');
   await second.waitForSelector('input[type=password]');
   assert.deepEqual(await context.cookies(), []);

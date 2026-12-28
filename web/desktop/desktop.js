@@ -1,6 +1,7 @@
 // The desktop in the browser: gateway.py has what goes over the wire.
 'use strict';
 
+const version = new URL(document.currentScript.src).search;  // for the scripts that this one loads: gateway.py, VERSION
 const canvas = document.getElementById('screen');
 const keys = document.getElementById('keys');
 const say = document.getElementById('say');
@@ -19,25 +20,82 @@ async function inflate(bytes) {
 let next = [];      // what is to change together with the next picture of the desktop
 let screen = null;  // the size it is to have when the first picture of that size is there: until then the old one stays
 
-async function draw(data) {
+// How much is seen of what is behind is in the fourth byte. The colours are multiplied already, which a canvas does itself.
+function colour(p) {
+  const a = 255 - (p >>> 24);
+  if (a === 255) return 0xff000000 | (p & 0xff) << 16 | p & 0xff00 | p >>> 16 & 0xff;
+  if (!a) return 0;
+  return a << 24 | Math.min(255, (p & 0xff) * 255 / a) << 16 | Math.min(255, (p >>> 8 & 0xff) * 255 / a) << 8 | Math.min(255, (p >>> 16 & 0xff) * 255 / a);
+}
+
+const kTile = 64;
+
+// Only what is new, as web/native/pictures.cpp packs it. Returns what paints it, all at once.
+async function changes(data) {
+  const [, moves, , photos, across] = new Uint16Array(data, 0, 6), [plain, jpeg] = new Uint32Array(data, 12, 2);
+  const places = new Uint16Array(data, 20, moves * 5 + photos * 2), at = 20 + places.byteLength;
+  const [pixels, photo] = await Promise.all([
+    plain ? inflate(new Uint8Array(data, at, plain)) : null,
+    jpeg ? createImageBitmap(new Blob([new Uint8Array(data, at + plain, jpeg)], {type: 'image/jpeg'})) : null]);
+  const tiles = [];
+  if (pixels) {
+    const bytes = new Uint8Array(pixels.buffer), words = new Uint16Array(pixels.buffer), whole = new Uint32Array(pixels.buffer);
+    const palette = new Uint32Array(256);
+    let count = 0;
+    for (let i = 0; i < bytes.length;) {
+      const [column, row, , , added, how] = words.subarray(i / 2, i / 2 + 6), [x, y, width, height] = bytes.subarray(i + 4, i + 8);
+      const image = new ImageData(width, height), to = new Uint32Array(image.data.buffer);
+      i += 12;
+      if (how === 256) {
+        for (let n = 0; n < to.length; ++n) to[n] = colour(whole[i / 4 + n]);
+        i += to.length * 4;
+      } else {
+        if (how) count = 0;
+        for (let n = 0; n < added; ++n, i += 4) palette[count++] = colour(whole[i / 4]);
+        for (let n = 0; n < to.length; ++n) to[n] = palette[bytes[i + n]];
+        i += to.length + 3 & ~3;
+      }
+      tiles.push([image, column * kTile + x, row * kTile + y]);
+    }
+  }
+  return () => {
+    if (moves) {  // all of them go equally far
+      paint.save();
+      paint.beginPath();
+      for (let i = 0; i < moves * 5; i += 5) paint.rect(places[i], places[i + 4], places[i + 2], places[i + 3]);
+      paint.clip();
+      paint.globalCompositeOperation = 'copy';
+      paint.drawImage(canvas, 0, places[4] - places[1]);
+      paint.restore();
+    }
+    for (let i = 0; i < photos; ++i) {
+      const x = places[moves * 5 + i * 2] * kTile, y = places[moves * 5 + i * 2 + 1] * kTile;
+      paint.drawImage(photo, i % across * kTile, Math.floor(i / across) * kTile, kTile, kTile, x, y, kTile, kTile);
+    }
+    photo?.close();
+    for (const [image, x, y] of tiles) paint.putImageData(image, x, y);
+  };
+}
+
+// The desktop's picture, or that of the window that is dragged: a part of it, packed as it is.
+async function part_of(data) {
   const [x, y, width, height, rows, kind] = new Uint16Array(data, 0, 6), strips = kind & 0x7fff;
   let at = 12 + strips * 4;
   const parts = await Promise.all([...new Uint32Array(data, 12, strips)].map(async length => {
     const pixels = await inflate(new Uint8Array(data, (at += length) - length, length));
     const all = new Uint32Array(pixels.buffer);
-    for (let i = 0; i < all.length; ++i) {
-      const p = all[i];
-      // The fourth byte is how much is seen of what is behind. The colours are multiplied already, which a canvas does itself.
-      const a = 255 - (p >>> 24);
-      if (a === 255) all[i] = 0xff000000 | (p & 0xff) << 16 | p & 0xff00 | p >>> 16 & 0xff;
-      else if (!a) all[i] = 0;
-      else all[i] = a << 24 | Math.min(255, (p & 0xff) * 255 / a) << 16 | Math.min(255, (p >>> 8 & 0xff) * 255 / a) << 8 | Math.min(255, (p >>> 16 & 0xff) * 255 / a);
-    }
+    for (let i = 0; i < all.length; ++i) all[i] = colour(all[i]);
     return new ImageData(pixels, width);
   }));
+  const lifted = kind !== strips;
+  return [() => parts.forEach((part, i) => (lifted ? lift?.paint : paint)?.putImageData(part, x, y + i * rows)), lifted];
+}
+
+async function draw(data) {
+  const [show, lifted] = new Uint16Array(data, 0, 1)[0] === 65535 ? [await changes(data)] : await part_of(data);
   // All at once from here on, so that the browser never shows a part of it.
-  if (kind !== strips) {  // of the window that is dragged
-    parts.forEach((part, i) => lift?.paint.putImageData(part, x, y + i * rows));
+  if (lifted) {
+    show();
     send('a');
     return;
   }
@@ -49,7 +107,7 @@ async function draw(data) {
     say.textContent = '';
     screen = null;
   }
-  parts.forEach((part, i) => paint.putImageData(part, x, y + i * rows));
+  show();
   if (next.length) {
     for (const change of next) change();
     next = [];
@@ -156,7 +214,7 @@ function follow() {
 }
 
 function program(number) {
-  const address = `${socket.url.replace(/session$/, 'gpu/')}${number}`, worker = new Worker('gpu.js', {name: `gpu ${number}`});
+  const address = `${socket.url.replace(/session$/, 'gpu/')}${number}`, worker = new Worker(`gpu.js${version}`, {name: `gpu ${number}`});
   worker.postMessage({address});
   gpus.set(Number(number), worker);
   drawing.add(worker);
@@ -180,12 +238,25 @@ function say_who_draws(now = card) {
 // The numbers of the system's pointers (IDC_*); 0 is none.
 const kPointers = {0: 'none', 32513: 'text', 32514: 'wait', 32515: 'crosshair', 32642: 'nwse-resize', 32643: 'nesw-resize', 32644: 'ew-resize',
                    32645: 'ns-resize', 32646: 'move', 32648: 'not-allowed', 32649: 'pointer', 32650: 'progress', 32651: 'help'};
+// How far away the server is, and how busy: for the bar, too. The quickest answer lately, as others wait behind pictures.
+const answers = [];
+setInterval(() => { if (!document.hidden) send(`e ${Math.round(performance.now())}`); }, 2000);
+function answered(then, busy) {
+  answers.push(Math.round(performance.now()) - then);
+  if (answers.length > 5) answers.shift();
+  window.webntLine = {away: Math.min(...answers), busy};
+  dispatchEvent(new Event('webnt-line'));
+}
+
 let ended = '';
 let scale = 1;  // pixels of Windows in one of the page's: sharp where that is the screen's scale too
 
 function told(line) {
   const rest = line.slice(2);
   switch (line[0]) {
+  case 'e':
+    answered(...rest.split(' ').map(Number));
+    break;
   case 's':
     scale = Number(rest) / 100;
     size();
@@ -238,7 +309,7 @@ function told(line) {
 // Browsers play nothing before the user has pressed something. Until then no sound is asked for.
 let player = null;
 const audio = new AudioContext({sampleRate: 48000});
-audio.audioWorklet.addModule('/sound.js').then(() => {
+audio.audioWorklet.addModule(`/sound.js${version}`).then(() => {
   player = new AudioWorkletNode(audio, 'player', {numberOfInputs: 0, outputChannelCount: [2]});
   player.connect(audio.destination);
   listen();

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """How many pictures a second the gateway shows to someone far away, and how old they are: a viewer without a browser, behind a
-line with a delay and a bandwidth, looks at the film of stand_in.py.
+line with a delay and a bandwidth, looks at the film of stand_in.py. The pictures are sent as they are: this is about how many
+are on the way, and pictures.py about how they are packed.
 
     tests/x64/desktop/far.py [gateway.py]
 """
@@ -105,7 +106,7 @@ async def main():
     failed = False
     for delay, megabits, fewest, oldest in LINES:
         host = subprocess.Popen([sys.executable, HERE / 'stand_in.py', NAME], stdout=subprocess.DEVNULL)
-        gateway = subprocess.Popen([sys.executable, GATEWAY, NAME, '--port', str(PORT)], env=dict(os.environ, WEBNT_PASSWORD='p' * 12, WEBNT_COOKIE='c'),
+        gateway = subprocess.Popen([sys.executable, GATEWAY, NAME, '--port', str(PORT)], env=dict(os.environ, WEBNT_PASSWORD='p' * 12, WEBNT_COOKIE='c', WEBNT_PICTURES='0'),
                                    stderr=subprocess.DEVNULL)
         try:
             for _ in range(100):

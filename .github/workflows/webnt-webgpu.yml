@@ -36,7 +36,7 @@ jobs:
         run: |
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet  # room for Windows with Edge, and Chrome
           sudo apt-get update -q
-          sudo apt-get install -y -q ninja-build ccache zlib1g-dev p7zip-full ffmpeg gdb
+          sudo apt-get install -y -q ninja-build ccache zlib1g-dev libjpeg-turbo8-dev libdeflate-dev p7zip-full ffmpeg gdb
           pip install --break-system-packages ziglang==0.17.0
           printf '#!/bin/sh\nexec python3 -m ziglang "$@"\n' | sudo tee /usr/local/bin/zig >/dev/null
           sudo chmod +x /usr/local/bin/zig
