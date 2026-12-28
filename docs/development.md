@@ -159,6 +159,7 @@ Environment variables for debugging:
 | `POCKETNT_GPU_LOG=1` | `pntgpu` logs every command it is given |
 | `WEBNT_GPU=0` | for `run_desktop_x64.sh`: programs never draw with the browser's GPU |
 | `WEBNT_GPU_PACK=1` | for `gateway.py`: packs what goes to the browser's GPU, which it does by itself unless the page's address is this computer's; 0: never |
+| `WEBNT_PICTURES=0` | for `gateway.py`: does without `pntpicture`, which packs the desktop's picture |
 | `WEBNT_GPU_TRAFFIC=1` | `pntgpu` (x64) logs every second how much it sent, and what |
 | `POCKETNT_GPU_OLD=1` | `pntgpu` does without what Vulkan 1.1 lacks |
 | `POCKETNT_GPU_MEMORY=imported` | this way of sharing memory with the GPU and no other: `exported`, `plain`, `dmabuf` or `imported` |

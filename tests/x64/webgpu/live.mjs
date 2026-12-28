@@ -84,6 +84,28 @@ try {
   await page.mouse.move(640, 500);
   for (let i = 0; i < 20; ++i) await page.mouse.wheel(0, i < 10 ? 120 : -120), await page.waitForTimeout(250);
   await picture('scrolled');
+
+  // A page of which a small part moves all the time, seen from far away: the page hears of every picture half a second late.
+  const page2 = `data:text/html,<title>Moving</title><body style="margin:0;background:%2300c040"><canvas id=c width=200 height=200 style="position:absolute;left:300px;top:200px"></canvas><script>let n=0;const p=c.getContext('2d');(function f(){p.fillStyle=n++%252?'red':'blue';p.fillRect(0,0,200,200);requestAnimationFrame(f)})()</script>`;
+  await page.evaluate(() => { const now = window.kept; window.kept = numbers => setTimeout(() => now(numbers), 500); });
+  result(await start(['--run', chrome + page2, '--title', 'Moving', '--wait', '60', '--settle', '6']) === 0, 'a page that moves opens');
+  for (let i = 0; i < 6; ++i) {  // each time all of the window is drawn again
+    await page.keyboard.press(i % 2 ? 'Control+Shift+Tab' : 'Control+Tab');
+    await page.waitForTimeout(1500);
+  }
+  await page.waitForTimeout(2000);
+  await picture('late');
+  const shot = (await page.screenshot({type: 'png'})).toString('base64');
+  const empty = await page.evaluate(async png => {  // how much shows the page behind the desktop
+    const image = await createImageBitmap(new Blob([Uint8Array.from(atob(png), c => c.charCodeAt(0))]));
+    const c = new OffscreenCanvas(image.width, image.height).getContext('2d');
+    c.drawImage(image, 0, 0);
+    const d = c.getImageData(0, 0, image.width, image.height - 60).data;
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4) n += d[i] === 0x20 && d[i + 1] === 0x20 && d[i + 2] === 0x20;
+    return n / d.length * 400;
+  }, shot);
+  result(empty < 2, `nothing of the window is empty when the page hears of its pictures late: ${empty.toFixed(1)} %`);
 } finally {
   await browser.close();
 }

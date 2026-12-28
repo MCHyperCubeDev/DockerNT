@@ -15,6 +15,10 @@ then sound: 48000 frames a second, left and right as 16-bit little-endian number
 sound and "s 0" when not, "a" for each picture it has
 drawn, "z <width> <height>" for the size it wants, "g" when it can draw with WebGPU, and input lines (kernel/src/win32k/input.cpp).
 
+Where there is pntpicture (web/native/pictures.cpp), pictures of the desktop are what that makes: they begin with 65535 instead of an x,
+and only have what is new to the browser. "e <number>" from the browser comes back at once, with how busy the server's processor is in
+percent, or -1.
+
 A window that is dragged is held apart by the browser, which then only needs to be told where it is. "L <number> <width> <height>"
 announces its picture, which comes like the others but with the highest bit of the number of strips set. "M", "B" and "b" are the
 session's own lines with a 1 or a 0 in front: with a 1 they count from the next picture of the desktop on.
@@ -54,6 +58,7 @@ PUBLIC = {'/text.js': ('text.js', SCRIPT)} | {
     f'/ui/{f.name}': (f'ui/{f.name}', SCRIPT if f.suffix == '.js' else 'text/css; charset=utf-8')
     for f in (HERE / 'ui').glob('*') if f.suffix in ('.js', '.css')}
 STAY = 30 * 24 * 3600     # seconds until the password is asked for again
+QUIET = 0.25            # seconds without a new picture until rough ones are made better, a few at a time
 MOST = 1 << 20          # bytes in one message from the browser: the clipboard's text is the longest
 STRIPS = max(1, min(4, os.cpu_count() or 1))  # of a large picture, packed at the same time
 
@@ -75,6 +80,8 @@ ALLOWED = re.compile(r'(?:k \d{1,3} [01]|c \d{1,7}|m -?\d{1,5} -?\d{1,5} [0-7]|[
 
 
 PACKERS = ThreadPoolExecutor(STRIPS)
+PICTURES = next((str(f) for f in (HERE.parents[1] / 'pntpicture', HERE.parents[1] / 'build/linux-x64/pntpicture') if os.access(f, os.X_OK)), None)
+NOTHING = struct.pack('<6H2I', 65535, 0, 1, 0, 0, 0, 0, 0)  # a picture without anything new, for what waits for the next one
 
 
 def packed(pixels):
@@ -94,6 +101,86 @@ def around(part, more):
     x, y, w, h = more
     l, t, r, b = part or (x, y, x + w, y + h)
     return min(l, x), min(t, y), max(r, x + w), max(b, y + h)
+
+
+class Pictures:
+    """The process that knows what the browser shows, and packs what is new (web/native/pictures.cpp)."""
+
+    @classmethod
+    async def start(cls):
+        """None when there is no such program, or it does not run here: then pictures are packed as they are."""
+        if not PICTURES or os.environ.get('WEBNT_PICTURES') == '0':
+            return None
+        self = cls()
+        self.size, self.memory = 0, None
+        self.fd = os.memfd_create('pictures')
+        try:
+            self.process = await asyncio.create_subprocess_exec(PICTURES, str(self.fd), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, pass_fds=(self.fd,))
+        except OSError:
+            os.close(self.fd)
+            return None
+        return self
+
+    def ask(self, *numbers):
+        self.process.stdin.write(struct.pack('<8i', *numbers, *[0] * (8 - len(numbers))))
+
+    async def answer(self):
+        size, left = struct.unpack('<2I', await self.process.stdout.readexactly(8))
+        return await self.process.stdout.readexactly(size), left
+
+    async def picture(self, pixels, x, y, w, h, width, height, rough):
+        """The message for the browser; empty when it has all of that already."""
+        if len(pixels) > self.size:
+            if self.memory:
+                self.memory.close()
+            self.size = max(len(pixels), width * height * 4)
+            os.ftruncate(self.fd, self.size)
+            self.memory = mmap.mmap(self.fd, self.size)
+        self.memory[:len(pixels)] = pixels
+        self.ask(1, x, y, w, h, width, height, rough)
+        return (await self.answer())[0]
+
+    async def better(self, most):
+        """Some of what was sent roughly, and whether there is more."""
+        self.ask(2, most)
+        return await self.answer()
+
+    def forget(self):
+        self.ask(3)
+
+    def close(self):
+        with contextlib.suppress(ProcessLookupError):
+            self.process.kill()
+        if self.memory:
+            self.memory.close()
+        os.close(self.fd)
+
+
+class Processor:
+    """How much of the processor time we may have is used, by all of the container."""
+    FOLDER = Path('/sys/fs/cgroup')
+
+    def __init__(self):
+        self.before = self.used()
+        self.percent = -1
+
+    def used(self):
+        try:
+            return time.monotonic(), int(re.search(r'usage_usec (\d+)', (self.FOLDER / 'cpu.stat').read_text())[1]) / 1e6
+        except (OSError, TypeError):
+            return None
+
+    def busy(self):
+        now = self.used()
+        if now and self.before and now[0] - self.before[0] > 1:
+            try:
+                most, span = (self.FOLDER / 'cpu.max').read_text().split()
+                share = int(most) / int(span)
+            except (OSError, ValueError):  # "max", or there is no such file: all of them
+                share = len(os.sched_getaffinity(0))
+            self.percent = min(100, round((now[1] - self.before[1]) / (now[0] - self.before[0]) / share * 100))
+            self.before = now
+        return self.percent
 
 
 class Session:
@@ -191,22 +278,24 @@ class Session:
         with self.still():
             return rows_of(lift[5], lift[4], lift[3], x, y, w, h), lift[0]
 
-    async def picture(self, x, y, w, h, lift=None):
-        """What goes to the browser, and the number of the lift."""
+    async def pixels(self, x, y, w, h, lift=None):
+        """A part of the picture, and the number of the lift."""
         loop = asyncio.get_running_loop()
         try:
             copied = await (loop.run_in_executor(None, self.copy_lift, lift, x, y, w, h) if lift else loop.run_in_executor(None, self.copy, x, y, w, h))
         except (ValueError, TypeError, OSError):  # another frame has come meanwhile
             copied = None
-        if copied is None:
-            return None, 0
-        pixels, number = copied
+        return copied or (None, 0)
+
+    async def packed(self, pixels, x, y, w, h, lift=False):
+        """What goes to the browser."""
+        loop = asyncio.get_running_loop()
         rows = h if w * h < 1 << 16 else -(-h // STRIPS)
         whole = memoryview(pixels)
         strips = await asyncio.gather(*(loop.run_in_executor(PACKERS, packed, whole[at:at + rows * w * 4])
                                         for at in range(0, len(pixels), rows * w * 4)))
         head = struct.pack(f'<6H{len(strips)}I', x, y, w, h, rows, len(strips) | (0x8000 if lift else 0), *map(len, strips))
-        return b''.join([head, *strips]), number
+        return b''.join([head, *strips])
 
     def forget(self):
         if self.memory:
@@ -232,6 +321,7 @@ class Line:
     LEAST, MOST_PICTURES = 1 << 17, 40
     WAIT = 0.04         # seconds that a picture may take longer than the quickest one
     LATELY = 10         # seconds
+    FAR = 0.03          # seconds for an answer: from there on photographs come roughly first
 
     def __init__(self):
         self.sent = collections.deque()  # when, and how many bytes
@@ -240,6 +330,10 @@ class Line:
         self.held = False    # the budget was too small for what there was
         self.cut = 0.0       # when it was last made smaller
         self.quickest = [(0.0, float('inf'))] * 2  # of this span of time and of the one before
+
+    def far(self):
+        """Whether it takes long, as far as is known."""
+        return min(q for _, q in self.quickest) > self.FAR
 
     def ready(self):
         if len(self.sent) < 2:
@@ -544,6 +638,8 @@ class Gateway:
         layout = None           # where the browser's own pictures go: with the holes for them, or right before them
         packing = False
         way = Line()
+        packer = await Pictures.start()
+        processor = Processor()
         listens = False
         wake = asyncio.Event()
 
@@ -555,6 +651,8 @@ class Gateway:
                 for line in lines:
                     if line.startswith('f '):
                         dirty = (0, 0, session.width, session.height)
+                        if packer:
+                            packer.forget()  # the page empties its canvas
                         await web.send(f'f {session.width} {session.height}')
                     elif line.startswith('d '):
                         dirty = around(dirty, map(int, line.split()[1:5]))
@@ -587,6 +685,8 @@ class Gateway:
                 if text == 'a':
                     way.drawn()
                     wake.set()
+                elif re.fullmatch(r'e \d{1,15}', text):
+                    await web.send(f'{text} {processor.busy()}')
                 elif text in ('g', 'g 0') and not gpus.server:
                     self.gpus = gpus
                     await gpus.start(self.name, text == 'g' and os.environ.get('WEBNT_GPU') != '0')
@@ -600,14 +700,28 @@ class Gateway:
 
         async def pictures():
             nonlocal dirty, layout, packing, lift_dirty, lift_there, lift_shown
+            better, quiet = False, 0.0  # something was sent only roughly; from when on it may be sent better
             while True:
-                await wake.wait()
+                try:
+                    await asyncio.wait_for(wake.wait(), QUIET if better else None)
+                except asyncio.TimeoutError:
+                    pass
                 wake.clear()
+                if better and not (dirty or lift_dirty) and len(way.sent) < 4 and time.monotonic() >= quiet:  # nothing else is going on
+                    data, better = await packer.better(16)
+                    if data:
+                        way.send(len(data))
+                        await web.send(data)
+                        wake.set()
+                    else:
+                        quiet = time.monotonic() + QUIET
+                    continue
                 if not (dirty or lift_dirty) or not session.memory or not way.ready():
                     continue
                 if lift_dirty:
                     (l, t, r, b), lift_dirty, lift = lift_dirty, None, session.lift
-                    data, number = await session.picture(l, t, r - l, b - t, lift)
+                    pixels, number = await session.pixels(l, t, r - l, b - t, lift)
+                    data = pixels and await session.packed(pixels, l, t, r - l, b - t, True)
                     if data and lift is session.lift:
                         way.send(len(data))
                         await web.send(data)
@@ -621,14 +735,26 @@ class Gateway:
                 if l < r and t < b:
                     size = session.width, session.height
                     packing = True
-                    data, number = await session.picture(l, t, r - l, b - t)
-                    packing = False
-                    if data and number and not number == lift_there == session.lift[0]:  # the picture of the window comes first
+                    pixels, number = await session.pixels(l, t, r - l, b - t)
+                    if pixels and number and not number == lift_there == session.lift[0]:  # the picture of the window comes first
+                        packing = False
                         dirty, layout = around(dirty, (l, t, r - l, b - t)), layout or mine
                         if lift_dirty:
                             wake.set()
                         continue
-                    if data and size == (session.width, session.height):
+                    data = None
+                    if pixels and size == (session.width, session.height):
+                        if packer:
+                            data = await packer.picture(pixels, l, t, r - l, b - t, *size, way.far())
+                            better, quiet = better or way.far(), time.monotonic() + QUIET
+                            if mine or number != lift_shown:
+                                data = data or NOTHING
+                        else:
+                            data = await session.packed(pixels, l, t, r - l, b - t)
+                    packing = False
+                    if data == b'':
+                        pass  # the browser has all of it already
+                    elif data and size == (session.width, session.height):
                         if mine:
                             await web.send(mine)
                         if number != lift_shown:
@@ -639,6 +765,8 @@ class Gateway:
                         way.send(len(data))
                         await web.send(data)
                     else:  # it has another size now, and all of it is to be drawn
+                        if packer:
+                            packer.forget()
                         dirty = (0, 0, session.width, session.height)
                         layout = layout or mine
                         wake.set()
@@ -681,6 +809,8 @@ class Gateway:
             await asyncio.gather(*tasks, return_exceptions=True)
             gpus.stop()
             session.close()
+            if packer:
+                packer.close()
 
 
 def password_of():

@@ -167,7 +167,7 @@ class Gpu {
     this.last = Promise.resolve();
     this.failures = 0;
     this.encoder = this.pass = null;
-    this.kept = new Map();        // what was presented last of each image: its number, and {texture, of, serial}
+    this.kept = new Map();        // what was presented of each image, by its number: {texture, of, serial}, the oldest first
     this.serial = 0;              // of the last of those
     this.surfaces = new Map();    // what the kernel puts together from them
     this.shown = new Map();       // the page's canvases with a part of a surface
@@ -589,6 +589,7 @@ class Gpu {
     clearTimeout(this.patience);
     for (const d of this.decoders.values()) clearTimeout(d.timer);
     while (this.messages.length) {
+      if (this.unheard()) return;
       const m = this.messages[0];
       m.at = this.run(m.message, m.at);
       if (m.at < m.message.byteLength >> 2) {  // it needs a picture that is still being decoded
@@ -700,9 +701,11 @@ class Gpu {
             if (o instanceof GPUTexture || o instanceof GPUBuffer) o.destroy();
             this.made.delete(w[k]);
             this.parts.delete(w[k]);
-            for (const [picture, p] of this.kept) if (p.of === w[k]) setTimeout(() => {  // the page may still ask for it
-              p.texture.destroy();
-              if (this.kept.get(picture) === p) this.kept.delete(picture);
+            for (const [picture, all] of this.kept) if (all.some(p => p.of === w[k])) setTimeout(() => {  // the page may still ask for it
+              const [gone, others] = [true, false].map(is => all.filter(p => (p.of === w[k]) === is));
+              for (const p of gone) p.texture.destroy();
+              all.splice(0, all.length, ...others);
+              if (!all.length && this.kept.get(picture) === all) this.kept.delete(picture);
             }, 5000);
           }
           break;
@@ -719,13 +722,31 @@ class Gpu {
   // Presented pictures stay here. The page tells which of them, and what parts, went to which surface (DirectComposition's, or
   // that of a window), and in which canvas a surface is to be seen.
 
+  static most = 24;  // pictures of one image that wait for the page
+  // Whether there are that many. Then the program has to wait too, which it does when it hears that nothing is done. Not for ever:
+  // the page may never hear of them.
+  unheard() {
+    clearTimeout(this.deaf);
+    this.deaf = 0;
+    if (this.asked.length || performance.now() < this.goes || ![...this.kept.values()].some(all => all.length >= Gpu.most && !all[0].seen)) return false;
+    this.deaf = setTimeout(() => {
+      this.goes = performance.now() + 1000;
+      this.go();
+    }, 2000);
+    return true;
+  }
   keep([of, layer, width, height, picture, serial]) {
     const from = this.made.get(of), format = from.format.replace('-srgb', '');
-    let p = this.kept.get(picture);
-    if (!p || p.of !== of) {
-      p = {of, texture: this.device.createTexture({size: [width, height], format, usage: GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST})};
-      this.kept.set(picture, p);
+    if (!this.kept.has(picture)) this.kept.set(picture, []);
+    const all = this.kept.get(picture);
+    // The page speaks of a picture later than it comes, by as much as its own connection is slower than this one. Programs draw
+    // the next one over it and may leave empty what is not new in that, so each stays as it was until the page has spoken of it.
+    const p = all.length && (all[0].seen || all.length >= Gpu.most) ? all.shift() : {};
+    if (p.of !== of || p.texture.width !== width || p.texture.height !== height || p.texture.format !== format) {
+      p.texture?.destroy();
+      p.texture = this.device.createTexture({size: [width, height], format, usage: GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST});
     }
+    all.push(Object.assign(p, {of, serial, seen: false}));
     this.commands.copyTextureToTexture({texture: from, origin: [0, 0, layer]}, {texture: p.texture}, [width, height]);
     this.serial = serial;
   }
@@ -733,6 +754,7 @@ class Gpu {
   page(message) {
     this.asked.push(message);
     this.look();
+    if (this.deaf) this.go();
   }
   look() {  // not while commands are being gathered: only between submissions
     if (this.encoder) return;
@@ -756,9 +778,15 @@ class Gpu {
     for (const s of this.shown.values()) if (s.old) s.old = false, this.paint(e, s);
     this.device.queue.submit([e.finish()]);
   }
-  put({surface, picture, width, height, parts}) {
-    const p = this.kept.get(picture)?.texture;
-    if (!p) return;
+  put({surface, picture, serial, width, height, parts}) {
+    const all = this.kept.get(picture) ?? [];
+    // Said again: nothing is new, whatever it says. Outside of what was new in it then, it may be empty.
+    if (serial <= all.heard && this.surfaces.has(surface)) return;
+    const one = all.find(p => p.serial >= serial) ?? all.at(-1);
+    if (!one) return;
+    all.heard = Math.max(all.heard ?? 0, one.serial);
+    for (const q of all) if (q.serial <= one.serial) q.seen = true;
+    const p = one.texture;
     width = Math.min(width, p.width), height = Math.min(height, p.height);
     let s = this.surfaces.get(surface);
     if (!s || s.texture.width !== width || s.texture.height !== height || s.texture.format !== p.format) {
