@@ -23,6 +23,10 @@ announces its picture, which comes like the others but with the highest bit of t
 session's own lines with a 1 or a 0 in front: with a 1 they count from the next picture of the desktop on. So does "W", which says
 where the windows are, for what the page shows before the server has done it (ahead.js).
 
+Where a packet is lost, a connection stops until it was sent again. So that the user hardly notices, all that is small goes over a
+second one too, for which "j <name>" tells the browser the address /twin/<name>: input, lines and small pictures. Who gets a message
+there also gets its number among those of the first connection, which are counted from 0, and does with it what comes first.
+
 Sound goes over WebSockets of its own, /sound, so that it does not wait behind pictures (web/desktop/voice.js). To the browser, 20 ms
 at a time: which of them this is, a 32-bit little-endian number, then an Opus packet, or 960 frames of left and right as 16-bit ones.
 From the browser: "opus" or "plain", "on" and "off", and "rate <kilobits a second>".
@@ -339,37 +343,58 @@ class Session:
 
 
 class Line:
-    """How much is on the way to the browser. Two pictures always may be: one is drawn while the next one comes. To someone far
-    away that would be few pictures a second, so more may be as long as they do not wait for each other on the way: what waits
-    there is old when it is seen. That shows in how long the answers take, compared with the shortest time lately."""
+    """How much is on the way to the browser. What waits there is old when it is seen, and what the user does is answered behind it.
+    So no more is sent than the line takes in the time that it needs for the way there and back, and a little to keep it busy. Both
+    are found out from when the browser says that it has a picture: the shortest time lately, and the most bytes a second."""
 
-    LEAST, MOST_PICTURES = 1 << 17, 40
-    WAIT = 0.04         # seconds that a picture may take longer than the quickest one
+    LEAST, FIRST = 1 << 14, 1 << 17   # bytes on the way: always, and as long as nothing is known
+    MOST_PICTURES = 120
+    WAIT = 0.04         # seconds that pictures may wait on the way, to keep the line busy
     LATELY = 10         # seconds
     FAR = 0.03          # seconds for an answer: from there on photographs come roughly first
 
     def __init__(self):
-        self.sent = collections.deque()  # when, and how many bytes
+        self.sent = collections.deque()  # when, how many bytes, and how many had arrived, when
         self.bytes = self.last = 0
-        self.budget = self.LEAST
-        self.held = False    # the budget was too small for what there was
-        self.cut = 0.0       # when it was last made smaller
-        self.quickest = [(0.0, float('inf'))] * 2  # of this span of time and of the one before
+        self.there, self.when = 0, time.monotonic()   # how many bytes have arrived, and when the last did
+        self.quickest = [(0.0, float('inf'))] * 2     # of this span of time and of the one before
+        self.fastest = [(0.0, 0.0)] * 2               # bytes a second, the same
+        self.grows = True    # nothing has waited lately: there may be room for more
+        self.judged = 0.0
+
+    def way(self):
+        return min(q for _, q in self.quickest)
+
+    def rate(self):
+        """Bytes a second; 0 while nothing is known."""
+        return max(r for _, r in self.fastest)
 
     def far(self):
         """Whether it takes long, as far as is known."""
-        return min(q for _, q in self.quickest) > self.FAR
+        return self.way() > self.FAR
+
+    def quality(self):
+        """Of photographs at first, for JPEG: the less, the slower the line. 0: they come as they are."""
+        if not self.far():
+            return 0
+        rate = self.rate() * 8e-6
+        return 75 if not rate or rate > 6 else 55 if rate > 2.5 else 35
+
+    def budget(self):
+        if not self.rate():
+            return self.FIRST
+        return max(self.LEAST, self.rate() * (self.way() * (1.5 if self.grows else 1) + self.WAIT))
 
     def ready(self):
-        if len(self.sent) < 2:
+        if not self.sent:
             return True
-        if len(self.sent) < self.MOST_PICTURES and self.bytes + self.last <= self.budget:
-            return True
-        self.held = True
-        return False
+        return len(self.sent) < self.MOST_PICTURES and self.bytes + (0 if self.grows else self.last / 2) <= self.budget()
 
     def send(self, size):
-        self.sent.append((time.monotonic(), size))
+        now = time.monotonic()
+        if not self.sent:
+            self.when = now
+        self.sent.append((now, size, self.there, self.when))
         self.bytes += size
         self.last = size
 
@@ -377,19 +402,27 @@ class Line:
         if not self.sent:
             return
         now = time.monotonic()
-        then, size = self.sent.popleft()
+        then, size, there, when = self.sent.popleft()
         self.bytes -= size
+        self.there += size
+        self.when = now
         took = now - then
-        if now - self.quickest[0][0] > self.LATELY / 2:
-            self.quickest = [(now, took), self.quickest[0]]
-        elif took < self.quickest[0][1]:
-            self.quickest[0] = (self.quickest[0][0], took)
-        if took > min(q for _, q in self.quickest) + self.WAIT:
-            if now - self.cut > took:  # once for all that were on the way
-                self.budget, self.cut = max(self.LEAST, min(self.budget, self.bytes + size) * 3 // 4), now
-        elif self.held:
-            self.budget = min(self.budget + size, 1 << 24)
-            self.held = False
+        self.quickest = self.newer(self.quickest, now, took, min)
+        rate = (self.there - there) / max(now - when, 0.001)
+        self.fastest = self.newer(self.fastest, now, rate, max)
+        # Longer than the way and the picture itself need: something waits, or was lost.
+        late = took - self.way() - size / self.rate()
+        if late > self.WAIT:
+            self.grows = False
+            if late > self.WAIT * 4 and now - self.judged > took:  # once for all that were on the way
+                self.fastest, self.judged = [(at, r * 0.75) for at, r in self.fastest], now
+        elif now - self.judged > 1:
+            self.grows = True
+
+    def newer(self, spans, now, value, better):
+        if now - spans[0][0] > self.LATELY / 2:
+            return [(now, value), spans[0]]
+        return [(spans[0][0], better(spans[0][1], value)), spans[1]]
 
 
 class WebSocket:
@@ -440,6 +473,89 @@ class WebSocket:
                     return whole.decode('utf-8', 'replace')
 
 
+class Twin:
+    """The browser's connection for a session, and the second one that has everything small as well."""
+    SMALL = 4096    # bytes
+
+    def __init__(self, web):
+        self.web, self.other, self.name = web, None, secrets.token_urlsafe(12)
+        self.sent = self.next = self.came = 0    # messages: sent; taken in their order; come over the first connection
+        self.early = {}                          # what came before others that are still on the way, by number
+        self.ready = asyncio.Event()
+        self.reading = None
+        self.waiting = collections.deque(maxlen=200)
+        self.wake = asyncio.Event()
+
+    async def send(self, data):
+        number, self.sent = self.sent, self.sent + 1
+        if self.other and len(data) <= self.SMALL:
+            self.waiting.append(struct.pack('<IB', number & 0xFFFFFFFF, isinstance(data, str)) + (data.encode() if isinstance(data, str) else data))
+            self.wake.set()
+        await self.web.send(data)
+
+    def take(self, number, text):
+        if number >= self.next and len(self.early) < 10000:
+            self.early.setdefault(number, text)
+            self.ready.set()
+
+    async def receive(self):
+        if not self.reading:
+            async def read():
+                while True:
+                    text = await self.web.receive()
+                    if text is None:
+                        return
+                    self.take(self.came, text)
+                    self.came += 1
+            self.reading = asyncio.ensure_future(read())
+            self.reading.add_done_callback(lambda _: self.ready.set())
+        while self.next not in self.early:
+            if self.reading.done():
+                return self.reading.result()  # None, or why it ended
+            self.ready.clear()
+            await self.ready.wait()
+        self.next += 1
+        return self.early.pop(self.next - 1)
+
+    async def second(self, web):
+        little_waits(web.writer, 2048)
+        self.other = web
+
+        async def go():
+            while True:
+                await self.wake.wait()
+                self.wake.clear()
+                while self.waiting:
+                    await web.send(self.waiting.popleft())
+        going = asyncio.ensure_future(go())
+        try:
+            while (text := await web.receive()) is not None:
+                number, _, text = text.partition(' ')
+                if not number.isdigit() or len(number) > 15:
+                    return
+                self.take(int(number), text)
+        finally:
+            if self.other is web:
+                self.other = None
+                self.waiting.clear()
+            going.cancel()
+            await asyncio.gather(going, return_exceptions=True)
+
+    def close(self):
+        if self.reading:
+            self.reading.cancel()
+        if self.other:
+            self.other.writer.close()
+
+
+def little_waits(writer, most):
+    """What waits to be sent should do so here, where something newer can take its place, and not in the system's buffers."""
+    writer.transport.set_write_buffer_limits(most)  # with 0, TLS would stop for good
+    for option, value in ((25, most), (13, b'bbr')):  # TCP_NOTSENT_LOWAT; TCP_CONGESTION: one that a few lost packets do not slow down
+        with contextlib.suppress(OSError, AttributeError):
+            writer.get_extra_info('socket').setsockopt(socket.IPPROTO_TCP, option, value)
+
+
 class Sounds:
     """What the programs of a session play, for the connections that the browser has for that."""
     PLACE = 960             # frames in 20 ms
@@ -471,10 +587,7 @@ class Sounds:
         self.lately = collections.deque(maxlen=self.LATELY)
 
     async def listen(self, web):
-        # What waits should wait here, where it can be left out, and not in the system's buffers.
-        web.writer.transport.set_write_buffer_limits(1024)  # with 0, TLS stops for good
-        with contextlib.suppress(OSError, AttributeError):
-            web.writer.get_extra_info('socket').setsockopt(socket.IPPROTO_TCP, 25, 2048)  # TCP_NOTSENT_LOWAT
+        little_waits(web.writer, 2048)
         line = self.Line(web)
         self.lines.add(line)
         if not self.asked:
@@ -621,6 +734,7 @@ class Gateway:
         self.viewer = None     # the task that serves who looks at the moment
         self.gpus = None       # and what can be drawn with there
         self.sounds = None     # what is played, for the connections that are for that
+        self.twin = None       # and that one's connections
         self.zipped = {}       # our files, by name
         self.wrong = 0.0       # until when no password is tried
 
@@ -690,6 +804,11 @@ class Gateway:
             return await self.answer(writer, 200, json.dumps(self.told()).encode(), 'application/json')
         if path == '/session' and self.name:
             return await self.session(reader, writer, headers)
+        if path.startswith('/twin/'):
+            twin = self.twin
+            if not twin or path[6:] != twin.name:
+                return await self.answer(writer, 404)
+            return await self.upgrade(writer, headers) and await twin.second(WebSocket(reader, writer))
         if path == '/sound':
             sounds = self.sounds
             if not sounds:
@@ -756,7 +875,8 @@ class Gateway:
     async def session(self, reader, writer, headers):
         if not await self.upgrade(writer, headers):
             return
-        web = WebSocket(reader, writer)
+        little_waits(writer, 1 << 14)
+        self.twin = web = Twin(WebSocket(reader, writer))
         if self.viewer:  # the desktop has one size: who comes last has it
             self.viewer.cancel()
         self.viewer = mine = asyncio.current_task()
@@ -766,7 +886,8 @@ class Gateway:
             await web.send('taken')
         finally:
             if self.viewer is mine:
-                self.viewer = None
+                self.viewer = self.twin = None
+            web.close()
 
     async def show(self, web):
         try:
@@ -791,6 +912,7 @@ class Gateway:
 
         await session.send('L')
         await session.send('W')
+        await web.send(f'j {web.name}')
 
         async def from_session():
             nonlocal dirty, layout, plan, lift_dirty, place, holes
@@ -903,7 +1025,7 @@ class Gateway:
                     data = None
                     if pixels and size == (session.width, session.height):
                         if packer:
-                            data = await packer.picture(pixels, l, t, r - l, b - t, *size, way.far())
+                            data = await packer.picture(pixels, l, t, r - l, b - t, *size, way.quality())
                             better, quiet = better or way.far(), time.monotonic() + QUIET
                             if mine or where or number != lift_shown:
                                 data = data or NOTHING

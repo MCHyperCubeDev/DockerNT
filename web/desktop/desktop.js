@@ -8,7 +8,39 @@ const say = document.getElementById('say');
 const paint = canvas.getContext('2d');
 const socket = new WebSocket(location.origin.replace(/^http/, 'ws') + '/session');
 socket.binaryType = 'arraybuffer';
-const send = line => { if (socket.readyState === WebSocket.OPEN) socket.send(line); };
+
+// Where a packet is lost, a connection stops until that was sent again. So to a server far away there is a second one, and what is
+// small goes over both, with its number: whatever comes first counts (gateway.py, Twin).
+let twin = null, name = '', sent = 0, came = 0, expected = 0;
+const early = new Map();  // what came before others that are still on the way
+const kSmall = 4096, kFarAway = 30;
+function send(line) {
+  if (socket.readyState !== WebSocket.OPEN) return;
+  socket.send(line);
+  if (twin?.readyState === WebSocket.OPEN && line.length < kSmall) twin.send(`${sent} ${line}`);
+  ++sent;
+}
+let last_heard = performance.now();
+function arrived_as(number, data) {
+  last_heard = performance.now();
+  if (number < expected || early.has(number)) return;
+  early.set(number, data);
+  for (; early.has(expected); ++expected) {
+    const next = early.get(expected);
+    early.delete(expected);
+    received(next);
+  }
+}
+function open_twin() {
+  if (twin || !name || !(window.webntLine?.away > kFarAway)) return;
+  const mine = twin = new WebSocket(socket.url.replace(/session$/, `twin/${name}`));
+  mine.binaryType = 'arraybuffer';
+  mine.onmessage = ({data}) => {  // its number, and whether it is text
+    const head = new DataView(data), body = data.slice(5);
+    arrived_as(head.getUint32(0, true), head.getUint8(4) ? new TextDecoder().decode(body) : body);
+  };
+  mine.onclose = () => { if (twin === mine) setTimeout(() => { twin = null; }, 2000); };  // opened again with the next answer
+}
 
 // ---- the picture ----
 
@@ -309,6 +341,7 @@ function answered(then, busy, bytes) {
   if (answers.length > 5) answers.shift();
   window.webntLine = {away: Math.min(...answers), busy, rate};
   dispatchEvent(new Event('webnt-line'));
+  open_twin();
 }
 
 let ended = '';
@@ -349,6 +382,9 @@ function adopt() {
 function told(line) {
   const rest = line.slice(2);
   switch (line[0]) {
+  case 'j':
+    name = rest;
+    break;
   case 'e':
     answered(...rest.split(' ').map(Number));
     break;
@@ -428,10 +464,38 @@ for (const type of ['pointerdown', 'pointerup', 'keydown']) addEventListener(typ
 
 // One after the other: a picture that is unpacked later must not go over a newer one.
 let last = Promise.resolve();
-socket.onmessage = ({data}) => {
+socket.onmessage = ({data}) => arrived_as(came++, data);
+function received(data) {
   last = last.then(() => typeof data === 'string' ? told(data) : draw(data)).catch(error => console.error(error));
-};
-socket.onclose = () => listen() || last.then(() => { say.textContent = ended || text('The connection was lost. Reload the page to connect again.', '连接已断开，刷新页面可重新连接。'); });
+}
+let lost = false;
+function closed() {
+  if (lost) return;
+  lost = true;
+  listen();
+  const own = twin;
+  name = '';
+  own?.close();
+  last.then(async () => {
+    say.textContent = ended || text('The connection was lost. Connecting again …', '连接已断开，正在重新连接…');
+    // Windows goes on meanwhile. The page begins anew: what it had been told may no longer be so.
+    for (let wait = 500; !ended; wait = Math.min(wait * 1.5, 5000)) {
+      await new Promise(r => setTimeout(r, wait));
+      const answer = await fetch('/state', {cache: 'no-store', signal: AbortSignal.timeout(10000)}).catch(() => null);
+      if (answer?.ok || answer?.status === 401) return location.reload();
+    }
+  });
+}
+socket.onclose = closed;
+// A connection that is dead often does not say so. The server answers every two seconds, unless the page is hidden.
+const kDead = 15000;
+let looked = performance.now();
+setInterval(() => {
+  const now = performance.now();
+  if (document.hidden || now - looked > 4000) last_heard = now;  // it was asleep, and has asked for nothing
+  looked = now;
+  if (socket.readyState === WebSocket.OPEN && now - last_heard > kDead) socket.close(), closed();
+}, 1000);
 
 socket.onopen = listen;
 

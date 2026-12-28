@@ -63,9 +63,11 @@ def flicker(c):
         time.sleep(0.001)  # as long as the kernel waits at least
 
 
-def film(c):
-    """A small part changes 60 times a second for 8 seconds. It cannot be packed well; its first two pixels are the time in ms."""
+def film(c, photo=False):
+    """A small part changes 60 times a second for 8 seconds. It cannot be packed well; without photo its first two pixels are the time in ms."""
     noise = [os.urandom(160 * 4) for _ in range(120)]
+    if photo:  # nothing to see through, so that it may lose a little
+        noise = [bytes(v if i % 4 < 3 else 0 for i, v in enumerate(row)) for row in noise]
     began = time.monotonic()
     for n in range(480):
         time.sleep(max(0, began + n / 60 - time.monotonic()))
@@ -73,7 +75,8 @@ def film(c):
         for y in range(120):
             at = HEADER + (100 + y) * W * 4
             frame[at:at + 640] = noise[(y + n) % 120]
-        frame[HEADER + 100 * W * 4:HEADER + 100 * W * 4 + 8] = struct.pack('<Q', int(time.monotonic() * 1000))
+        if not photo:
+            frame[HEADER + 100 * W * 4:HEADER + 100 * W * 4 + 8] = struct.pack('<Q', int(time.monotonic() * 1000))
         fcntl.lockf(memory, fcntl.LOCK_UN, 1)
         c.sendall(b'd 0 100 160 120\n')
 
@@ -224,7 +227,7 @@ while True:
                 fcntl.lockf(memory, fcntl.LOCK_UN, 1)
                 c.sendall(b'd 600 440 40 40\n')
             if line == b'k 122 0':  # F11: the film, without end and while other things are done
-                threading.Thread(target=lambda: [film(c) for _ in range(1000)], daemon=True).start()
+                threading.Thread(target=lambda: [film(c, True) for _ in range(1000)], daemon=True).start()
             if line == b'k 120 0':  # F9
                 flicker(c)
             if line == b'k 121 0':  # F10

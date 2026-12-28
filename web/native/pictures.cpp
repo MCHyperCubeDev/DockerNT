@@ -11,7 +11,8 @@
 //   pntpicture DESCRIPTOR
 //
 // The descriptor is of memory that the gateway puts pixels into (BGRX, as many a row as the part is wide). On descriptor 0 it asks, with
-// eight numbers of 32 bits: 1, x, y, width, height, the screen's width and height, whether photographs may lose a little.
+// eight numbers of 32 bits: 1, x, y, width, height, the screen's width and height, how good photographs have to be at first: a JPEG
+// quality, or 0 when they may not lose anything.
 // Or 2 and how many tiles may be sent better now. Or 3: the browser has nothing of what was sent before. On descriptor 1 comes, except
 // after 3: how long the message is, 0 when there is nothing to send; whether there is more to send better later; the message.
 //
@@ -55,7 +56,7 @@ using i64 = int64_t;
 
 constexpr int kTile = 64;
 constexpr int kLevel = 3;        // of deflate
-constexpr int kRoughQuality = 75, kFineQuality = 95;
+constexpr int kFineQuality = 95;
 constexpr int kSettled = 3;      // times that it is asked for better ones that a tile has to stay as it is before it is sent better
 constexpr int kAcross = 16;      // tiles a row in a JPEG
 constexpr int kKept = 2048;      // tiles that the browser keeps, 16 KB each: desktop.js has the same number
@@ -316,8 +317,9 @@ struct Failure {
 };
 
 // All of these tiles as one picture. Where a tile ends at the screen's edge its last pixels are repeated. False: it was not possible.
-bool photograph(Pictures& s, const std::vector<Tile>& tiles, bool fine, u8** data, unsigned long* bytes) {
+bool photograph(Pictures& s, const std::vector<Tile>& tiles, int quality, u8** data, unsigned long* bytes) {
     const int across = std::min<int>(kAcross, int(tiles.size())), down = (int(tiles.size()) + across - 1) / across;
+    const bool fine = quality >= kFineQuality;
     std::vector<u32> line(size_t(across) * kTile);
     jpeg_compress_struct j;
     Failure failure;
@@ -334,7 +336,7 @@ bool photograph(Pictures& s, const std::vector<Tile>& tiles, bool fine, u8** dat
     j.input_components = 4;
     j.in_color_space = JCS_EXT_BGRX;
     jpeg_set_defaults(&j);
-    jpeg_set_quality(&j, fine ? kFineQuality : kRoughQuality, TRUE);
+    jpeg_set_quality(&j, quality, TRUE);
     if (fine) j.comp_info[0].h_samp_factor = j.comp_info[0].v_samp_factor = 1;
     j.dct_method = JDCT_IFAST;
     if (fine) j.dct_method = JDCT_ISLOW;
@@ -362,11 +364,11 @@ bool photograph(Pictures& s, const std::vector<Tile>& tiles, bool fine, u8** dat
 }
 
 // Puts the message together out of the moves, s.plain and these.
-bool finish(Pictures& s, const std::vector<Move>& moves, const std::vector<Tile>& photos, bool fine, const std::vector<Kept>& keeps = {},
+bool finish(Pictures& s, const std::vector<Move>& moves, const std::vector<Tile>& photos, int quality, const std::vector<Kept>& keeps = {},
             const std::vector<Kept>& shows = {}) {
     u8* jpeg = nullptr;
     unsigned long jpeg_bytes = 0;
-    if (!photos.empty() && !photograph(s, photos, fine, &jpeg, &jpeg_bytes)) return free(jpeg), false;
+    if (!photos.empty() && !photograph(s, photos, quality, &jpeg, &jpeg_bytes)) return free(jpeg), false;
     s.out.clear();
     put16(s.out, {65535, int(moves.size()), 1 + int(keeps.size()), int(photos.size()), std::min<int>(kAcross, int(photos.size())), int(shows.size())});
     const size_t lengths = s.out.size();
@@ -387,8 +389,8 @@ bool finish(Pictures& s, const std::vector<Move>& moves, const std::vector<Tile>
 }
 
 // A part of the desktop is new: w x h pixels at (x, y) of a screen of that size. The message is empty when all of
-// it is there already. False: it failed. rough: photographs may lose a little.
-bool picture(Pictures& s, const u32* now, int x, int y, int w, int h, int width, int height, bool rough) {
+// it is there already. False: it failed. quality: of photographs, or 0.
+bool picture(Pictures& s, const u32* now, int x, int y, int w, int h, int width, int height, int quality) {
     s.out.clear();
     if (x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > width || y + h > height || width > 65535 || height > 65535) return false;
     if (s.width != width || s.height != height) {
@@ -435,7 +437,7 @@ bool picture(Pictures& s, const u32* now, int x, int y, int w, int h, int width,
                 }
             }
             if (!add_numbers(s, colors, t, box)) {
-                if (rough && s.known[at] && !see_through(s, all)) {
+                if (quality && s.known[at] && !see_through(s, all)) {
                     photos.push_back(t);
                     s.rough[at] = 1;
                     continue;
@@ -445,7 +447,7 @@ bool picture(Pictures& s, const u32* now, int x, int y, int w, int h, int width,
             if (box[0] == l && box[1] == top && box[2] == right && box[3] == bottom) s.rough[at] = 0;
         }
     if (moves.empty() && photos.empty() && s.plain.empty() && shows.empty()) return true;
-    return finish(s, moves, photos, false, keeps, shows);
+    return finish(s, moves, photos, quality, keeps, shows);
 }
 
 // Nothing is going on: sends some of what is only roughly there again, at most that many tiles. `left` says
@@ -464,7 +466,7 @@ bool refine(Pictures& s, int most, bool& left) {
         }
     s.plain.clear();
     if (photos.empty()) return true;
-    return finish(s, {}, photos, true);
+    return finish(s, {}, photos, kFineQuality);
 }
 
 bool all(ssize_t (*go)(int, void*, size_t), int fd, void* data, size_t bytes) {
