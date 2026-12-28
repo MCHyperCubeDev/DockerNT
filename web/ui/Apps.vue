@@ -6,13 +6,14 @@ const text = window.webntText;
 // The programs of the Start menu, each of which opens in a tab of its own, and those that are open: web/desktop/apps.py has the
 // other side. They are links, so that no browser takes the tabs for advertising; "opener" lets a tab close itself with its program.
 import {computed, ref, shallowRef} from 'vue';
-import {Button, InfoBar, ProgressRing, TextBox} from 'winuionweb';
+import {AcrylicBrush, Border, Button, FontIcon, InfoBar, ProgressRing, TextBox} from 'winuionweb';
 
-const programs = shallowRef(null), windows = shallowRef([]), wanted = ref(''), ended = ref(''), leave = ref();
+const programs = shallowRef(null), windows = shallowRef([]), wanted = ref(''), ended = ref(''), leave = ref(), wallpaper = ref('');
 const socket = new WebSocket(location.origin.replace(/^http/, 'ws') + '/apps/session');
 socket.onmessage = ({data}) => {
   const now = JSON.parse(data);
   if (now.programs) programs.value = now.programs;
+  if (now.wallpaper !== undefined) wallpaper.value = now.wallpaper;
   if (now.windows) windows.value = now.windows;
   if (now.taken) ended.value = text('The desktop is open in another tab.', '桌面已在另一个标签页中打开。');
   if (now.ended) ended.value = text('Windows has ended.', 'Windows 已结束运行。');
@@ -29,12 +30,20 @@ const shut = id => socket.send(`close ${id}`);
 </script>
 
 <template>
+  <div v-if="wallpaper" id="wallpaper" :style="{backgroundImage: `url(${wallpaper})`}" />
+  <!-- Mica. A browser has none for its windows, so this is the library's brush over the wallpaper, with the values that WinUI's
+       MicaController has for the light theme. -->
+  <Border id="mica">
+    <Border.Background>
+      <AcrylicBrush TintColor="#F3F3F3" :TintOpacity="0.5" :TintLuminosityOpacity="1" FallbackColor="#F3F3F3" />
+    </Border.Background>
+  </Border>
   <main>
     <header>
       <h1>{{ text('Programs', '程序') }}</h1>
       <form ref="leave" method="post" action="/logout" @submit.prevent>
-        <Button id="desktop" @Click="desktop">{{ text('Whole desktop', '桌面模式') }}</Button>
-        <Button id="logout" @Click="leave.submit()">{{ text('Log out', '退出登录') }}</Button>
+        <Button id="desktop" :title="text('Whole desktop', '桌面模式')" :aria-label="text('Whole desktop', '桌面模式')" @Click="desktop"><FontIcon Glyph="&#xE7F4;" FontSize="16" /></Button>
+        <Button id="logout" :title="text('Log out', '退出登录')" :aria-label="text('Log out', '退出登录')" @Click="leave.submit()"><FontIcon Glyph="&#xF3B1;" FontSize="16" /></Button>
       </form>
     </header>
     <div v-if="ended" id="ended">
@@ -48,9 +57,9 @@ const shut = id => socket.send(`close ${id}`);
           <a :href="`/app/${w.id}`" target="_blank" rel="opener" :title="w.title">
             <img v-if="w.icon" :src="w.icon" alt=""><i v-else />
             <span>{{ w.title }}</span>
-            <span v-if="w.open" class="soft small">{{ text('in a tab', '在标签页中') }}</span>
+            <span v-if="w.open" class="soft">{{ text('in a tab', '在标签页中') }}</span>
           </a>
-          <button type="button" :aria-label="text(`Close ${w.title}`, `关闭 ${w.title}`)" @click="shut(w.id)">✕</button>
+          <button type="button" :aria-label="text(`Close ${w.title}`, `关闭 ${w.title}`)" @click="shut(w.id)"><FontIcon Glyph="&#xE711;" FontSize="12" /></button>
         </li>
       </ul>
     </section>
@@ -72,26 +81,27 @@ const shut = id => socket.send(`close ${id}`);
 </template>
 
 <style scoped>
-main { box-sizing: border-box; max-width: 960px; margin: 0 auto; padding: 32px 20px 48px }
+#wallpaper { position: fixed; inset: 0; background: center / cover }
+#mica { position: fixed; inset: 0 }
+main { position: relative; box-sizing: border-box; max-width: 960px; margin: 0 auto; padding: 32px 20px 48px }
 header, .head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px }
 form { display: flex; gap: 8px }
 h2 { margin: 0; font-size: 14px; line-height: 20px; font-weight: 600 }
 section { margin-top: 28px }
 #ended { display: grid; gap: 8px; justify-items: start; margin-top: 20px }
-ul { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 4px }
-/* As the cards of WinUI's settings pages. */
-li { display: flex; border-radius: 4px; background: rgba(255, 255, 255, .051) }
-li a { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 10px 16px }
-li a span:first-of-type { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
-li button { width: 44px; border: 0; border-radius: 4px; background: none; color: inherit; font: inherit; cursor: pointer }
-li img, li i { width: 24px; height: 24px }
+ul { list-style: none; margin: 12px 0 0; padding: 0 0 8px; display: flex; gap: 8px; overflow-x: auto; scrollbar-width: thin }
+li { position: relative; flex: none; width: 136px; border-radius: 4px; box-sizing: border-box; border: 1px solid var(--CardStrokeColorDefaultBrush); background: var(--CardBackgroundFillColorDefaultBrush) }
+li a { display: grid; justify-items: center; align-content: start; gap: 8px; height: 100%; box-sizing: border-box; padding: 24px 8px 12px; text-align: center }
+li a span { max-width: 100%; font-size: 12px; line-height: 16px; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden }
+li button { position: absolute; top: 0; right: 0; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 4px; background: none; color: inherit; cursor: pointer }
+li img, li i { width: 48px; height: 48px }
 a { color: inherit; text-decoration: none; border-radius: 4px }
-a:hover, li button:hover { background: rgba(255, 255, 255, .084) }
-a:focus-visible, li button:focus-visible { outline: 2px solid #fff; outline-offset: -2px }
+a:hover, li button:hover { background: var(--SubtleFillColorSecondaryBrush) }
+a:focus-visible, li button:focus-visible { outline: 2px solid var(--FocusStrokeColorOuterBrush, #000); outline-offset: -2px }
 .wait { display: flex; align-items: center; gap: 12px; margin-top: 16px }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 4px; margin-top: 12px }
 .grid a { display: grid; justify-items: center; align-content: start; gap: 8px; padding: 14px 6px 10px; text-align: center }
 .grid img, .grid i { width: 40px; height: 40px }
 .grid span { font-size: 12px; line-height: 16px; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden }
-i { border-radius: 4px; background: rgba(255, 255, 255, .1) }
+i { border-radius: 4px; background: var(--ControlFillColorSecondaryBrush) }
 </style>

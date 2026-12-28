@@ -232,6 +232,7 @@ try {
   await taller.close();
   await page.goto(url);
   await looks_right(page, 'computer again', 1);
+  await page.mouse.click(1, 1);  // the page was loaded anew: a browser plays only after a click
   if (session) {
     const until = async (what, test) => {
       let heard;

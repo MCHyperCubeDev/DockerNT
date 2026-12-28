@@ -6,11 +6,12 @@ menus and dialogs. The desktop itself then has a connection that nobody looks at
 
 There is either the desktop or the tabs: whoever opens one ends the other. The windows stay as they are.
 
-To the page /apps, as JSON: {"programs": [{id, name, icon}]}, once they are known, and {"windows": [{id, title, icon, open}]}. From it:
-"close <window>". To a tab, besides the lines of the desktop's page (gateway.py): "A <window>" what it shows from now on, "T <title>",
-"I <address of the icon>", "N <window> <title>" for a new window that should get a tab, "m" when the window was minimized, "E" when it
-has gone, "P" when the program takes long to show one and "U" when there is no such program. From it: "H 0" and "H 1", whether it is
-hidden or seen.
+To the page /apps, as JSON: {"programs": [{id, name, icon}]}, once they are known, {"windows": [{id, title, icon, open}]} and {"wallpaper":
+address}, the picture of the desktop or "" for none, each again whenever it changes. From it: "close <window>".
+
+To a tab, besides the lines of the desktop's page (gateway.py): "A <window>" what it shows from now on, "T <title>", "I <address of the
+icon>", "N <window> <title>" for a new window that should get a tab, "m" when the window was minimized, "E" when it has gone, "P" when
+the program takes long to show one and "U" when there is no such program. From it: "H 0" and "H 1", whether it is hidden or seen.
 """
 import asyncio
 import base64
@@ -79,6 +80,7 @@ class Apps:
         self.gpus = None
         self.programs = {}      # by id: path, name, target, icon
         self.known = asyncio.Event()  # the programs are
+        self.wallpaper = None   # its address, once it is known
         self.windows = {}       # by number: program, title, icon
         self.complete = False   # those that were there before have all been told
         self.tabs = set()
@@ -100,6 +102,7 @@ class Apps:
                 self.session = self.connect(self.gateway.name)
                 await self.session.send('z 0 0')
                 await self.session.send('r\tpntshell.exe\tprograms')
+                await self.session.send('r\tpntshell.exe\twallpaper')  # stays, and tells of each new one
             except OSError:
                 self.session = None
                 return False
@@ -149,6 +152,8 @@ class Apps:
                     self.answered.set()
                 elif kind == 's' and rest.startswith('programs '):
                     await self.found(rest.partition(' ')[2])
+                elif kind == 's' and rest.startswith('wallpaper '):
+                    await self.papered(rest.partition(' ')[2])
                 elif kind == 'p' and self.tabs and self.complete:
                     await self.say(max(self.tabs, key=lambda t: t.used), line)
             await self.tell()
@@ -214,6 +219,20 @@ class Apps:
         for one in list(self.lists):
             await self.say(one, self.programs_told())
 
+    async def papered(self, file):
+        def read():
+            with open(file, 'rb') as f:
+                return f.read()
+        try:
+            data = await asyncio.get_running_loop().run_in_executor(None, read)
+        except OSError as e:
+            return print(f'the wallpaper: {e}', flush=True)
+        now = 'data:image/jpeg;base64,' + base64.b64encode(data).decode() if data else ''
+        if now != self.wallpaper:
+            self.wallpaper = now
+            for one in list(self.lists):
+                await self.say(one, json.dumps({'wallpaper': now}))
+
     # ---- the pages ----
 
     @staticmethod
@@ -265,6 +284,8 @@ class Apps:
         if self.known.is_set():
             await self.say(one, self.programs_told())
         await self.tell()
+        if self.wallpaper:
+            await self.say(one, json.dumps({'wallpaper': self.wallpaper}))
         while (text := await one.web.receive()) is not None:
             what, _, number = text.partition(' ')
             if what == 'close' and number.isdigit() and self.session:

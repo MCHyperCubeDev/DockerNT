@@ -16,7 +16,7 @@ NTSTATUS android_ioctl(u32 code, u64 in, u32 in_len) {
     const std::u16string verb = text.substr(0, tab);
     std::string what = narrow(text.substr(tab + 1));
     if (verb == u"menu") return win32k::tell_display("menu ") ? st::SUCCESS : 0xC00000A3 /* STATUS_DEVICE_NOT_READY */;
-    if (verb != u"open" && verb != u"share" && verb != u"programs" && verb != u"shell") return st::INVALID_PARAMETER;
+    if (verb != u"open" && verb != u"share" && verb != u"programs" && verb != u"shell" && verb != u"wallpaper") return st::INVALID_PARAMETER;
     if (what.compare(0, 7, "http://") != 0 && what.compare(0, 8, "https://") != 0 && what.compare(0, 7, "mailto:") != 0) {
         ResolvedPath rp;
         const NTSTATUS s = resolve_nt_path(dos_to_nt(text.substr(tab + 1)), rp);

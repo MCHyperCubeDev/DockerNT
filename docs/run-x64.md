@@ -30,7 +30,7 @@ They show the address and the password of the page. `stop`, `reinstall` and `uni
 
 Open `/apps`; the ball over the desktop leads there, too. It lists what the Start menu has; each
 program opens in a tab of the browser, which has its title and icon, with its menus and dialogs inside. The way back is *Whole desktop*:
-the windows are on it as they were. There is either the desktop or the tabs, whichever was opened last.
+the windows are on it as they were. Behind the list is the desktop's wallpaper, which changes with it. There is either the desktop or the tabs, whichever was opened last.
 
 - Closing a tab leaves its program running: `/apps` lists it and can close it. Closing the program closes its tab.
 - When a program opens another window by itself, the browser may not allow another tab for it. The tab then says so and has a button.
