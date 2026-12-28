@@ -93,18 +93,22 @@ function point(event) {  // over the empty part there is no button that the menu
   return spot.value;
 }
 async function open_menu(event, what) {
+  const button = event.currentTarget.querySelector(':scope > .over');
   hide();
-  const place = event.currentTarget.querySelector(':scope > .over') ?? point(event);
+  const place = button ?? point(event);
   items.value = what;
   await nextTick();
-  menu.value.ShowAt(place, {Placement: 'Top'});
+  menu.value.ShowAt(place, {Placement: button ? 'Top' : 'TopEdgeAlignedLeft'});
 }
 const of_group = (event, group) => open_menu(event, [
-  ...start_of(group.program) ? [[name_of(group), h('img', {src: start_of(group.program).icon, width: 16, height: 16}), () => open(group)]] : [],
+  ...start_of(group.program) ? [[name_of(group), h('img', {src: start_of(group.program).icon, width: 20, height: 20}), () => open(group)]] : [],
   ...!start_of(group.program) ? [] : pinned.value.includes(group.program) ? [[text('Unpin from taskbar', '从任务栏取消固定'), {Glyph: '\uE77A'}, () => pin(group.program, false)]]
     : [[text('Pin to taskbar', '固定到任务栏'), {Glyph: '\uE718'}, () => pin(group.program, true)]],
   ...group.windows.length ? [[group.windows.length > 1 ? text('Close all windows', '关闭所有窗口') : text('Close window', '关闭窗口'), {Glyph: '\uE8BB'}, () => group.windows.forEach(shut)]] : []]);
-const of_bar = event => open_menu(event, [[text('Task Manager', '任务管理器'), {Glyph: '\uE9D9'}, () => act('tasks')]]);
+// Windows' own sign of Task Manager, which the library's font has not.
+const kTasks = () => h('svg', {width: 20, height: 20, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', 'stroke-linejoin': 'round', 'stroke-linecap': 'round'}, [
+  h('rect', {x: 1, y: 2.8, width: 14, height: 10.4, rx: 1.2}), h('path', {d: 'M1.5 9.4 2.9 10.4 4.9 4.9 6 7.8 7.5 9.9 8.7 10.3 10.7 4.9 11.9 8.9 13 8 14.7 8.3'})]);
+const of_bar = event => open_menu(event, [[text('Task Manager', '任务管理器'), kTasks(), () => act('tasks')]]);
 const of_start = event => open_menu(event, [
   [text('Task Manager', '任务管理器'), undefined, () => act('tasks')],
   [text('File Explorer', '文件资源管理器'), undefined, () => act('explorer')],
@@ -220,7 +224,7 @@ tick();
 
 <style scoped>
 #taskbar { position: fixed; left: 0; right: 0; bottom: 0; height: 48px; color: var(--TextFillColorPrimaryBrush); user-select: none; -webkit-user-select: none; touch-action: manipulation; -webkit-touch-callout: none }
-.spot { position: absolute; top: -8px; bottom: 0; width: 1px; pointer-events: none }  /* where a menu for the empty part goes */
+.spot { position: absolute; top: 3px; bottom: 0; width: 1px; pointer-events: none }  /* where a menu for the empty part goes */
 .above { position: absolute; inset: -8px 0 0; pointer-events: none }  /* Start keeps away from the taskbar */
 .row { box-sizing: border-box; display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(max-content, 1fr); width: 100%; height: 48px; border-top: 1px solid var(--SurfaceStrokeColorDefaultBrush) }
 .programs { grid-column: 2; display: flex; gap: 4px; padding-top: 3px; min-width: 0; overflow: auto hidden; scrollbar-width: none }
