@@ -52,10 +52,15 @@ const table = [];
 // A video stands still: all that may say why.
 const stopped = (name, gpu, begun) => {
   const show = (what, lines) => console.log(`--- ${what}\n` + lines.map(l => '  ' + l.slice(0, 300)).join('\n'));
-  show('the kernel', fs.readFileSync(log, 'latin1').slice(begun).split('\n').filter(l => !/\[traffic\]|\[image\]|allocation flags/.test(l)).slice(-150));
+  show('the kernel', fs.readFileSync(log, 'latin1').slice(begun).split('\n').filter(l => !/\[traffic\]|\[image\]|allocation flags|not supported/.test(l)).slice(-40));
+  show('exceptions', fs.readFileSync(log, 'latin1').slice(begun).split('\n').filter(l => /\[exception\]/.test(l)).slice(-40));
   const told = path.join(dir, `rootfs/Users/Public/${name}${gpu}/chrome_debug.log`);
   if (fs.existsSync(told)) show(name, fs.readFileSync(told, 'latin1').split('\n').slice(-150));
-  show('its threads', spawnSync('sudo', ['-n', path.join(root, 'scripts/stuck_x64.sh'), path.basename(programs[name].replaceAll('\\', '/'))], {encoding: 'utf8', maxBuffer: 1 << 28}).stdout?.split('\n').slice(0, 1500) ?? []);
+  // The reports of what crashed, and where the threads of what did not are.
+  const reports = fs.readdirSync(path.join(dir, 'rootfs/Users'), {recursive: true}).filter(f => f.endsWith('.dmp')).map(f => path.join(dir, 'rootfs/Users', f));
+  if (reports.length) show('its crashes', spawnSync('python3', [path.join(root, 'scripts/minidump.py'), ...reports], {encoding: 'utf8'}).stdout.split('\n').flatMap(l => l.match(/.{1,280}/g) ?? []));
+  else show('its threads', spawnSync('sudo', ['-n', path.join(root, 'scripts/stuck_x64.sh'), path.basename(programs[name].replaceAll('\\', '/'))], {encoding: 'utf8', maxBuffer: 1 << 28}).stdout?.split('\n').slice(0, 1500) ?? []);
+  throw new Error(`${name} does not play a video`);
 };
 try {
   for (const gpu of ['any', '0']) for (const [name, program] of Object.entries(programs)) {
