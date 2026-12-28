@@ -1,0 +1,122 @@
+// Each program in a tab of the browser (web/desktop/apps.py), in a real browser against apps_stand_in.py.
+//   node tests/x64/desktop/apps.mjs [folder that has node_modules/playwright [folder for pictures]]
+import {spawn} from 'node:child_process';
+import {createRequire} from 'node:module';
+import {strict as assert} from 'node:assert';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url)), pictures = process.argv[3];
+const {chromium} = createRequire(path.resolve(process.argv[2] ?? '.', 'x.js'))('playwright');
+const name = `webnt-apps-${process.pid}`, port = 20000 + process.pid % 20000, url = `http://127.0.0.1:${port}/`;
+let told = '';
+const until = async (what, test) => {
+  for (let i = 0; i < 150; ++i) {
+    if (await test()) return console.log(`ok      ${what}`);
+    await new Promise(r => setTimeout(r, 100));
+  }
+  throw new Error(`${what}; the session was told:\n${told}`);
+};
+const host = spawn('python3', [path.join(here, 'apps_stand_in.py'), name], {stdio: ['ignore', 'pipe', 'inherit']});
+host.stdout.on('data', d => told += d);
+const gateway = spawn('python3', [path.join(here, '../../../web/desktop/gateway.py'), name, '--port', port],
+                      {stdio: ['ignore', 'inherit', 'inherit'], env: {...process.env, WEBNT_PASSWORD: 'a password'}});
+const browser = await chromium.launch();
+try {
+  await until('the gateway answers', () => fetch(url).then(r => r.ok, () => false));
+  for (const what of ['apps', 'app.js', 'app/101', 'app/start/0123', 'apps/session', 'app/101/session', 'app/start/0123/session'])
+    assert.equal((await fetch(url + what)).status, 401, what);
+  const context = await browser.newContext({viewport: {width: 800, height: 600}, locale: 'zh-CN'});
+  context.on('page', p => p.on('pageerror', e => { throw e; }));
+  const list = await context.newPage();
+  await list.goto(url);
+  await list.fill('input[type=password]', 'a password');
+  await list.keyboard.press('Enter');
+  await list.waitForSelector('#screen');
+  await list.goto(`${url}apps`);
+  await until('the programs', async () => await list.locator('.grid a').count() === 3);
+  assert.equal(await list.locator('.grid img').count(), 3);
+  assert.ok(told.includes('0: z 0 0\n'));
+
+  const pixel = (page, x, y) => page.evaluate(([x, y]) => [...document.getElementById('screen').getContext('2d').getImageData(x, y, 1, 1).data].join(), [x, y]).catch(() => '');
+  const click = async what => (await Promise.all([context.waitForEvent('page'), list.click(what)]))[0];
+  const notepad = await click('.grid a:has-text("记事本")');
+  await until('a program in a tab of its own', async () => await pixel(notepad, 400, 300) === '32,64,192,255');
+  assert.equal(new URL(notepad.url()).pathname, '/app/101');
+  assert.equal(await notepad.title(), '无标题 - 记事本');
+  await until('its size is that of the tab', () => told.includes(': v 101 800 600\n'));
+  await until('and it has the keyboard', () => /v 101 800 600\n(.*\n)*101: f\n/.test(told));
+  await until('its icon', () => notepad.evaluate(() => document.querySelector('link[rel=icon]')?.href.startsWith('data:image/png')));
+
+  const explorer = await click('.grid a:has-text("File Explorer")');
+  await until('a second one, whose first window was only a picture', async () => await pixel(explorer, 400, 300) === '32,160,64,255');
+  assert.equal(await explorer.title(), '文档');
+  assert.equal(await pixel(notepad, 400, 300), '32,64,192,255');
+  await until('both are in the list', async () => await list.locator('#windows li:has-text("在标签页中")').count() === 2);
+  if (pictures) await list.screenshot({path: path.join(pictures, 'apps-list.png')});
+
+  await notepad.bringToFront();
+  await notepad.mouse.click(100, 50);
+  await until('the mouse goes to the window of the tab', async () => await pixel(notepad, 100, 50) === '255,255,0,255');
+  assert.equal(await pixel(explorer, 100, 50), '32,160,64,255');
+  await notepad.keyboard.press('Shift+A');
+  await until('keys too', () => told.includes('101: k 65 1\n'));
+  await notepad.keyboard.press('F2');
+  await until('another title', async () => await notepad.title() === '笔记.txt - 记事本');
+  await notepad.setViewportSize({width: 700, height: 500});
+  await until('another size', () => told.includes('101: v 101 700 500\n'));
+  await until('and its picture', () => notepad.evaluate(() => document.getElementById('screen').width === 700));
+
+  const [second] = await Promise.all([context.waitForEvent('page'), notepad.keyboard.press('F3')]);
+  await until('a window that a program opens has a tab too', async () => await pixel(second, 400, 300) === '160,32,128,255');
+  // Where the browser does not let the page do that.
+  await notepad.evaluate(() => { window.open = () => null; });
+  await notepad.bringToFront();
+  await notepad.keyboard.press('F3');
+  await until('or a note says so', async () => (await notepad.locator('#note').textContent()).includes('第二个窗口'));
+  if (pictures) await notepad.screenshot({path: path.join(pictures, 'apps-note.png')});
+  await notepad.click('#note button:last-of-type');
+  assert.ok(await notepad.locator('#note').isHidden());
+
+  const from = told.length;
+  await notepad.keyboard.press('F5');
+  await until('minimized', async () => (await notepad.locator('#note').textContent()).includes('最小化'));
+  await notepad.click('#note button');
+  await until('and back', () => told.slice(from).includes('101: f\n'));
+
+  await notepad.reload();
+  await until('reloading does not start it again', async () => await pixel(notepad, 400, 300) === '32,64,192,255');
+  assert.equal(told.split('start\tC:\\menu\\Notepad.lnk').length, 2);
+
+  await Promise.all([explorer.waitForEvent('close'), explorer.keyboard.press('F4')]);
+  console.log('ok      a tab closes with its program, and does not show an older window of it');
+  await second.close();
+  await until('closing a tab leaves the window open', async () => await list.locator('#windows li').count() === 4 && await list.locator('#windows li:has-text("在标签页中")').count() === 1);
+  await list.click('#windows li:has-text("第二个窗口") button >> nth=0');
+  await until('the list can close it', async () => await list.locator('#windows li').count() === 3);
+
+  const again = await context.newPage();
+  await again.goto(`${url}app/101`);
+  await until('who comes last has the window', async () => (await notepad.locator('#note').textContent()).includes('别的标签页'));
+  await until('and shows it', async () => await pixel(again, 400, 300) === '32,64,192,255');
+  await again.goto(`${url}app/9999`);
+  await until('a window that is not there', async () => (await again.locator('#note').textContent()).includes('已关闭'));
+  await again.goto(`${url}app/start/0123`);
+  await until('a program that is not there', async () => (await again.locator('#note').textContent()).includes('没有这个程序'));
+
+  await notepad.click('#note button');
+  await until('it can be taken back', async () => await pixel(notepad, 400, 300) === '32,64,192,255');
+  const desktop = await context.newPage();
+  await desktop.goto(url);
+  await until('the desktop ends the tabs', async () => (await notepad.locator('#note').textContent()).includes('桌面模式') && (await list.textContent('#ended')).includes('桌面'));
+  await until('and shows itself', () => desktop.evaluate(() => document.getElementById('screen').width === 640));
+  await notepad.click('#note button');
+  await until('a tab ends the desktop', async () => (await desktop.textContent('#say')).includes('另一个窗口') && await pixel(notepad, 400, 300) === '32,64,192,255');
+  await list.reload();
+  await until('the list is there again', async () => await list.locator('.grid a').count() === 3 && await list.locator('#windows li').count() === 3);
+  console.log('PASS: each program in a tab, against a stand-in for the session');
+} finally {
+  await browser.close();
+  host.kill();
+  gateway.kill();
+}

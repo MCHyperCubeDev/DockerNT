@@ -1,0 +1,97 @@
+<script>
+const text = window.webntText;
+</script>
+
+<script setup>
+// The programs of the Start menu, each of which opens in a tab of its own, and those that are open: web/desktop/apps.py has the
+// other side. They are links, so that no browser takes the tabs for advertising; "opener" lets a tab close itself with its program.
+import {computed, ref, shallowRef} from 'vue';
+import {Button, InfoBar, ProgressRing, TextBox} from 'winuionweb';
+
+const programs = shallowRef(null), windows = shallowRef([]), wanted = ref(''), ended = ref(''), leave = ref();
+const socket = new WebSocket(location.origin.replace(/^http/, 'ws') + '/apps/session');
+socket.onmessage = ({data}) => {
+  const now = JSON.parse(data);
+  if (now.programs) programs.value = now.programs;
+  if (now.windows) windows.value = now.windows;
+  if (now.taken) ended.value = text('The desktop is open in another tab.', '桌面已在另一个标签页中打开。');
+  if (now.ended) ended.value = text('Windows has ended.', 'Windows 已结束运行。');
+};
+socket.onclose = () => { ended.value ||= text('The connection was lost.', '连接已断开。'); };
+
+const found = computed(() => {
+  const words = wanted.value.trim().toLowerCase();
+  return (programs.value ?? []).filter(p => p.name.toLowerCase().includes(words));
+});
+const again = () => location.reload();
+const desktop = () => { location.href = '/'; };
+const shut = id => socket.send(`close ${id}`);
+</script>
+
+<template>
+  <main>
+    <header>
+      <h1>{{ text('Programs', '程序') }}</h1>
+      <form ref="leave" method="post" action="/logout" @submit.prevent>
+        <Button id="desktop" @Click="desktop">{{ text('Whole desktop', '桌面模式') }}</Button>
+        <Button id="logout" @Click="leave.submit()">{{ text('Log out', '退出登录') }}</Button>
+      </form>
+    </header>
+    <div v-if="ended" id="ended">
+      <InfoBar :IsOpen="true" :IsClosable="false" Severity="Warning" :Message="ended" />
+      <Button @Click="again">{{ text('Connect here', '在这里重新连接') }}</Button>
+    </div>
+    <section v-if="windows.length" id="windows">
+      <h2>{{ text('Open', '已打开') }}</h2>
+      <ul>
+        <li v-for="w in windows" :key="w.id">
+          <a :href="`/app/${w.id}`" target="_blank" rel="opener" :title="w.title">
+            <img v-if="w.icon" :src="w.icon" alt=""><i v-else />
+            <span>{{ w.title }}</span>
+            <span v-if="w.open" class="soft small">{{ text('in a tab', '在标签页中') }}</span>
+          </a>
+          <button type="button" :aria-label="text(`Close ${w.title}`, `关闭 ${w.title}`)" @click="shut(w.id)">✕</button>
+        </li>
+      </ul>
+    </section>
+    <section id="programs">
+      <div class="head">
+        <h2>{{ text('All programs', '所有程序') }}</h2>
+        <TextBox v-if="programs" v-model:Text="wanted" :PlaceholderText="text('Search', '搜索程序')" Width="220" />
+      </div>
+      <p v-if="!programs && !ended" class="soft wait"><ProgressRing :IsActive="true" Width="20" Height="20" MinWidth="20" MinHeight="20" />{{ text('Reading the Start menu…', '正在读取开始菜单…') }}</p>
+      <p v-else-if="programs && !found.length" class="soft">{{ text('No program has this name.', '没有找到这个程序。') }}</p>
+      <div class="grid">
+        <a v-for="p in found" :key="p.id" :href="`/app/start/${p.id}`" target="_blank" rel="opener" :title="p.name">
+          <img v-if="p.icon" :src="p.icon" alt=""><i v-else />
+          <span>{{ p.name }}</span>
+        </a>
+      </div>
+    </section>
+  </main>
+</template>
+
+<style scoped>
+main { box-sizing: border-box; max-width: 960px; margin: 0 auto; padding: 32px 20px 48px }
+header, .head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px }
+form { display: flex; gap: 8px }
+h2 { margin: 0; font-size: 14px; line-height: 20px; font-weight: 600 }
+section { margin-top: 28px }
+#ended { display: grid; gap: 8px; justify-items: start; margin-top: 20px }
+ul { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 4px }
+/* As the cards of WinUI's settings pages. */
+li { display: flex; border-radius: 4px; background: rgba(255, 255, 255, .051) }
+li a { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 10px 16px }
+li a span:first-of-type { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+li button { width: 44px; border: 0; border-radius: 4px; background: none; color: inherit; font: inherit; cursor: pointer }
+li img, li i { width: 24px; height: 24px }
+a { color: inherit; text-decoration: none; border-radius: 4px }
+a:hover, li button:hover { background: rgba(255, 255, 255, .084) }
+a:focus-visible, li button:focus-visible { outline: 2px solid #fff; outline-offset: -2px }
+.wait { display: flex; align-items: center; gap: 12px; margin-top: 16px }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 4px; margin-top: 12px }
+.grid a { display: grid; justify-items: center; align-content: start; gap: 8px; padding: 14px 6px 10px; text-align: center }
+.grid img, .grid i { width: 40px; height: 40px }
+.grid span { font-size: 12px; line-height: 16px; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden }
+i { border-radius: 4px; background: rgba(255, 255, 255, .1) }
+</style>

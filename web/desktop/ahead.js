@@ -59,6 +59,14 @@ const ahead = (() => {
     Object.assign(kept, {whole, composed: performance.now()});
   }
 
+  // What a window looks like, for the taskbar; nothing when it has never been seen.
+  function picture(id) {
+    remember();
+    const window = windows.find(w => w.id === id), kept = pictures.get(id);
+    if (window?.layers && kept) compose(window);
+    return kept && (kept.whole ?? kept.picture);
+  }
+
   function plan([down, count, ...numbers]) {
     lowest = down;
     const before = shown ? [] : windows;
@@ -157,6 +165,13 @@ const ahead = (() => {
     arrange();
     guess.timer = setInterval(check, 100);
   }
+  // It was chosen on a taskbar.
+  function bring(id) {
+    if (guess || shown) return;
+    const window = windows.find(w => w.id === id), kept = pictures.get(id);
+    if (window ? !window.mixed && window !== windows.find(w => !w.mixed && !w.top) : kept) begin(window ?? {id, ...kept, layers: 0});
+    if (guess) guess.let_go = performance.now();
+  }
   function end() {
     if (!guess) return;
     clearInterval(guess.timer);
@@ -195,8 +210,7 @@ const ahead = (() => {
       if (guess) guess.let_go = performance.now();
       press = null;
       if (pressed && has(pressed.rect, x, y) && !guess && !shown) {  // its window comes, unless it is in front: then it goes
-        const {id} = pressed, window = windows.find(w => w.id === id), kept = pictures.get(id);
-        if (window ? !window.mixed && window !== windows.find(w => !w.mixed && !w.top) : kept) begin(window ?? {id, ...kept, layers: 0});
+        bring(pressed.id);
       }
       pressed = null;
     } else if (press && event.buttons & 1) {
@@ -291,7 +305,7 @@ const ahead = (() => {
     return null;
   }
 
-  return {get windows() { return windows; }, get buttons() { return buttons; }, plan, remember, pointer, holder, end, turn, moved, redrawn,
+  return {get windows() { return windows; }, get buttons() { return buttons; }, plan, remember, picture, bring, pointer, holder, end, turn, moved, redrawn,
           drawn: () => { if (pane) show_moved(); },
           confirmed: () => { if (guess) guess.sure = true; },
           arrived: () => { stop(), end(); },
