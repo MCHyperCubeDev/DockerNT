@@ -153,6 +153,8 @@ class H264 {
   }
 }
 
+const frame = self.requestAnimationFrame?.bind(self) ?? (f => setTimeout(f, 16));
+
 class Gpu {
   constructor(device, send) {
     this.device = device;
@@ -742,9 +744,17 @@ class Gpu {
       else if (m.hide) this.shown.delete(m.hide);
       else this.show(m), changed.add(m.surface);
     }
-    if (changed.size) for (const s of this.shown.values()) if (changed.has(s.surface)) this.paint(s);
+    if (changed.size) for (const s of this.shown.values()) if (changed.has(s.surface)) s.old = true;
+    if (changed.size && !this.soon) this.soon = frame(() => this.refresh());
     if (this.encoder) this.device.queue.submit([this.encoder.finish()]);
     this.encoder = null;
+  }
+  // Once for each of the display's pictures: what came in between nobody would have seen.
+  refresh() {
+    this.soon = 0;
+    const e = this.device.createCommandEncoder();
+    for (const s of this.shown.values()) if (s.old) s.old = false, this.paint(e, s);
+    this.device.queue.submit([e.finish()]);
   }
   put({surface, picture, width, height, parts}) {
     const p = this.kept.get(picture)?.texture;
@@ -765,16 +775,14 @@ class Gpu {
   show({show, canvas, surface, x, y, width, height, opaque}) {
     let s = this.shown.get(show);
     if (canvas) this.shown.set(show, s = {canvas, context: canvas.getContext('webgpu')});
-    if (!s) return;
-    if (canvas || s.opaque !== opaque)
-      s.context.configure({device: this.device, format: navigator.gpu.getPreferredCanvasFormat(), alphaMode: opaque ? 'opaque' : 'premultiplied'});
-    if (s.canvas.width !== width || s.canvas.height !== height) s.canvas.width = width, s.canvas.height = height;
-    Object.assign(s, {surface, x, y, opaque});
+    if (s) Object.assign(s, {surface, x, y, width, height, opaque});
   }
-  paint({context, surface, x, y}) {
-    const s = this.surfaces.get(surface), d = this.device;
+  paint(encoder, seen) {
+    const {canvas, context, surface, x, y, width, height, opaque} = seen, s = this.surfaces.get(surface), d = this.device;
     if (!s) return;
     const format = navigator.gpu.getPreferredCanvasFormat();
+    if (seen.configured !== opaque) context.configure({device: d, format, alphaMode: opaque ? 'opaque' : 'premultiplied'}), seen.configured = opaque;
+    if (canvas.width !== width || canvas.height !== height) canvas.width = width, canvas.height = height;
     const pipeline = this.helper('show', () => {
       const module = this.shader(Gpu.whole + `@group(0) @binding(0) var t: texture_2d<f32>;
 @group(0) @binding(1) var<uniform> at: vec4<i32>;
@@ -787,7 +795,7 @@ class Gpu {
     const at = this.temporary(16, GPUBufferUsage.UNIFORM, true);
     new Int32Array(at.getMappedRange()).set([x, y, 0, 0]);
     at.unmap();
-    const pass = this.commands.beginRenderPass({colorAttachments: [{view: context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store'}]});
+    const pass = encoder.beginRenderPass({colorAttachments: [{view: context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store'}]});
     pass.setPipeline(pipeline);
     pass.setBindGroup(0, d.createBindGroup({layout: pipeline.getBindGroupLayout(0), entries: [{binding: 0, resource: s.texture.createView()}, {binding: 1, resource: {buffer: at}}]}));
     pass.draw(3);
