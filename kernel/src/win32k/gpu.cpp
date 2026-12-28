@@ -18,6 +18,7 @@
 
 #include "../log.hpp"
 #include "../spawn.hpp"
+#include "window.hpp"
 #include "../vm.hpp"
 
 namespace pn::win32k {
@@ -99,6 +100,7 @@ bool gpu_viewer_left() { return g_header && g_header->left; }
 void gpu_beat() {
     if (!g_header) return;
     __atomic_fetch_add(&g_header->beats, 1, __ATOMIC_RELAXED);
+    g_header->hertz = display().hertz;
     const u32 ms = g_header->behind;
     if (ms && !g_header->lost) wait_word(&g_header->behind, ms, ms);
 }

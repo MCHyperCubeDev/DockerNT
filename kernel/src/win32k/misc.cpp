@@ -760,7 +760,7 @@ NTSYS(NtUserEnumDisplaySettings) {
     *gp<u32>(dm + 0xA8) = 32;
     *gp<u32>(dm + 0xAC) = static_cast<u32>(screen()->width);
     *gp<u32>(dm + 0xB0) = static_cast<u32>(screen()->height);
-    *gp<u32>(dm + 0xB8) = 60;
+    *gp<u32>(dm + 0xB8) = display().hertz;
     return 0;
 }
 

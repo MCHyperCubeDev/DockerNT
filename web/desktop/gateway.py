@@ -11,7 +11,7 @@ What goes over the WebSocket. To the browser, text: the session's own lines (ker
 uses q, p, w, n and x, and "f <width> <height>" for the size of the screen. To the browser, binary: what changed, always whole:
 x, y, width, height, the rows in a strip and the number of strips as 16-bit little-endian numbers, the length of each strip as 32-bit
 ones, then the strips, their pixels (BGRX) deflated. From the browser: "a" for each picture it has drawn, "z <width> <height> <DPI>"
-for the screen it wants, "g" when it can draw with WebGPU, and input lines (kernel/src/win32k/input.cpp).
+for the screen it wants, "H <pictures a second>" that this one shows, "g" when it can draw with WebGPU, and input lines (kernel/src/win32k/input.cpp).
 
 Where there is pntpicture (web/native/pictures.cpp), pictures of the desktop are what that makes: they begin with 65535 instead of an x,
 and only have what is new to the browser. "e <number>" from the browser comes back at once, with how busy the server's processor is in
@@ -105,7 +105,7 @@ def _ours():  # not os.getuid(): kernel/src/hostinfo.hpp, same_user
 OURS = _ours()
 PIECE = 1 << 18         # bytes that go on at a time between pntgpu and the browser
 # What a browser may say to the session. Starting programs (r) is not among it: that is what the desktop is for.
-ALLOWED = re.compile(r'(?:k \d{1,3} [01]|c \d{1,7}|m -?\d{1,5} -?\d{1,5} [0-7]|[wh] -?\d{1,5}|z \d{1,4} \d{1,4}(?: \d{2,3})?|f|[tp] [^\r\n\0]*)')
+ALLOWED = re.compile(r'(?:k \d{1,3} [01]|c \d{1,7}|m -?\d{1,5} -?\d{1,5} [0-7]|[wh] -?\d{1,5}|z \d{1,4} \d{1,4}(?: \d{2,3})?|H \d{2,3}|f|[tp] [^\r\n\0]*)')
 
 
 PACKERS = ThreadPoolExecutor(STRIPS)

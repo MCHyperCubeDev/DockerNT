@@ -468,6 +468,7 @@ struct DisplayRequest {
 
 struct Display {
     i32 w = 0, h = 0;  // the screen
+    volatile u32 hertz = 60;  // pictures a second, those of the display that said so last (set_hertz)
     u32 dpi = 96;      // of the screen, which is that of the display that came last (resize_screen)
     Rect dirty;
     ShmEvent ev;
@@ -535,6 +536,7 @@ i32 dp(i32 v);  // a length at 96 DPI, at that of the screen
 // The DPI that this process draws at: the screen's if it said that it follows that, otherwise what that was when it began.
 u32 process_dpi();
 void tell_dpi(Call& c, Window* w);  // on the window's own thread, after the screen's has changed
+void set_hertz(u32 hertz);  // 60 to 120
 void resize_screen(i32 w, i32 h, u32 dpi = 0);  // 0: as it is
 void fill_screen_metrics(u64 psi);  // sysparams.cpp
 void screen_in_monitor();           // shared.cpp

@@ -35,6 +35,7 @@ struct Header {
     u32 decodes;             // the kinds of compressed video that the reader takes: a bit for each Codec
     volatile u32 behind;     // more is on its way to be seen than is good: the next picture had better begin so many milliseconds later
     volatile u32 beats;      // how often the program has waited for the display. Who does that can be held back there
+    volatile u32 hertz;      // pictures a second of the display; 0: not known, 60
 };
 enum Features : u8 { Sampled = 1, Target = 2, Blendable = 4, Depth = 8, Vertex = 16, Storage = 32, Decoded = 64, Filtered = 128 };
 

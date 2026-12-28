@@ -126,6 +126,7 @@ std::string numbers(char what, std::initializer_list<i32> v) {
 //   f                               the input comes from here now
 //   o <hwnd>                        asks for a window's icon
 //   x <hwnd>                        asks a window to close
+//   H <n>                           it shows so many pictures a second: programs then draw as many, from 60 to 120
 //   S                               asks for what programs play
 //   L                               can show a window that is dragged by itself
 //   W                               wants to know where the windows are
@@ -1228,6 +1229,12 @@ void take_line(const std::string& line, Client* from = nullptr) {
         unsigned state;
         if (std::sscanf(line.c_str(), "B %u", &state) == 1 && state < 4096 && (state & 255) <= 100)
             display().battery = state;
+        return;
+    }
+    if (from && line[0] == 'H') {
+        u32 hertz;
+        UserGuard g;
+        if (std::sscanf(line.c_str(), "H %u", &hertz) == 1) set_hertz(hertz);
         return;
     }
     if (from && line[0] == 'o') {

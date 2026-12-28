@@ -719,12 +719,12 @@ NTSYS(NtDCompositionGetBatchId) {
 NTSYS(NtDCompositionWaitForChannel) { return st::SUCCESS; }  // a commit is drawn before it returns
 NTSYS(NtDCompositionSynchronize) { return st::SUCCESS; }
 
-// NtDCompositionGetFrameStatistics({last frame, rate {60, 1}, now, frequency, next frame}* out, ...)
+// NtDCompositionGetFrameStatistics({last frame, rate {60, 1} or more, now, frequency, next frame}* out, ...)
 NTSYS(NtDCompositionGetFrameStatistics) {
     if (u64 p = c.arg(0)) {
-        u64 now = performance_counter(), second = performance_frequency(), frame = second / 60;
+        u64 now = performance_counter(), second = performance_frequency(), hertz = display().hertz, frame = second / hertz;
         *gp<u64>(p) = now / frame * frame;
-        *gp<u32>(p + 8) = 60;
+        *gp<u32>(p + 8) = u32(hertz);
         *gp<u32>(p + 0xC) = 1;
         *gp<u64>(p + 0x10) = now;
         *gp<u64>(p + 0x18) = second;

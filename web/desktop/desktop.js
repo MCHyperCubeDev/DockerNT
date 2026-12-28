@@ -508,6 +508,32 @@ socket.addEventListener('open', async () => {
   say_who_draws(able ? 'ready' : wanted === '0' ? 'off' : !isSecureContext ? 'insecure' : !navigator.gpu ? 'unsupported' : 'none');
 });
 
+// How many pictures a second this screen shows, which programs then draw: at most 120, and 60 where data costs money, or while the
+// server is too busy already. Told again when the window was moved to another screen.
+const kFast = 120, kUsual = 60;
+let hertz = 0, told_hertz = 0, busy_for = 0;
+function count_pictures() {
+  if (document.hidden) return;
+  const times = [];
+  requestAnimationFrame(function next(t) {
+    times.push(t);
+    if (times.length < 40) return requestAnimationFrame(next);
+    const steps = times.slice(1).map((t, i) => t - times[i]).sort((a, b) => a - b);
+    hertz = 1000 / steps[steps.length >> 2];  // some come late: this page is drawing
+    say_hertz();
+  });
+}
+function say_hertz() {
+  const busy = window.webntLine?.busy ?? 0;
+  busy_for = busy > 90 ? Math.min(busy_for + 1, 15) : Math.max(busy_for - (busy < 60 ? 0.5 : 0), 0);  // up to 2 seconds each, half a minute
+  const slow = saving || (told_hertz > kUsual ? busy_for >= 3 : busy_for > 0);
+  const now = slow || hertz < 66 ? kUsual : Math.min(kFast, Math.round(hertz / 5) * 5);
+  if (hertz && now !== told_hertz) send(`H ${told_hertz = now}`);
+}
+socket.addEventListener('open', () => setTimeout(count_pictures, 1500));
+setInterval(count_pictures, 30000);
+addEventListener('webnt-line', say_hertz);
+
 let resizing = 0;
 function size() {
   sharp = sharpest();

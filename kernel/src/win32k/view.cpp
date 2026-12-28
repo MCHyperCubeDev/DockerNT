@@ -54,6 +54,16 @@ void display_init(int w, int h) {
     display().dirty = Rect{0, 0, w, h};
 }
 
+void set_hertz(u32 hertz) {
+    Display& d = display();
+    hertz = std::clamp(hertz, 60u, 120u);
+    if (hertz == d.hertz) return;
+    d.hertz = hertz;
+    if (!session_has(SLOT_SHARED) || !session_has(SLOT_WINDOWS) || !session_has(SLOT_QUEUES)) return;
+    for (Window* k = desktop()->first_child(); k; k = k->next())  // programs ask then how it is now
+        if (!k->server_proc) post_message(k, 0x7E /*WM_DISPLAYCHANGE*/, 32, u64(u32(d.w & 0xFFFF) | u32(d.h) << 16));
+}
+
 void resize_screen(i32 w, i32 h, u32 dpi) {
     Display& d = display();
     const u32 was = d.dpi;

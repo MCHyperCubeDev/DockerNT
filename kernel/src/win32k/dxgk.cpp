@@ -67,8 +67,8 @@ bool is_adapter(u32 h) { return h == kAdapter || (h == kGpu && have_gpu()); }
 bool is_luid(const u32* luid) { return luid[1] == kLuidHigh && (luid[0] == kLuidLow || (luid[0] == kGpuLuidLow && have_gpu())); }
 const char16_t* adapter_name(bool gpu) { return gpu ? u"PocketNT Graphics (Vulkan)" : u"Microsoft Basic Render Driver"; }
 constexpr u32 kTarget = 0x100;  // the display's number
-// The display shows 60 pictures a second, by the clock: there is no other sign of the real one here.
-constexpr u64 kPicture = 1'000'000'000 / 60;
+// The display shows as many pictures a second as the user's, up to 120, by the clock: there is no other sign of the real one here.
+u64 picture_time() { return 1'000'000'000 / display().hertz; }
 u32 blank_lines(u32 height) { return height / 24 + 1; }
 u64 display_clock() {
     timespec t;
@@ -274,7 +274,7 @@ NTSYS(NtUserQueryDisplayConfig) {
     u32& n = *gp<u32>(c.arg(1));
     if (n < 1) return st::BUFFER_TOO_SMALL;
     n = 1;
-    const u32 w = u32(screen()->width), h = u32(screen()->height), all_w = w + 160, all_h = h + blank_lines(h), rate = all_w * all_h * 60;
+    const u32 w = u32(screen()->width), h = u32(screen()->height), all_w = w + 160, all_h = h + blank_lines(h), rate = all_w * all_h * display().hertz;
     struct Path {
         u32 valid[2], unknown0[2], luid[2], source, target;
         u32 pixel_rate[2], lines[2], pictures[2], active[2], total[2], standard, order;  // DISPLAYCONFIG_VIDEO_SIGNAL_INFO
@@ -287,7 +287,7 @@ NTSYS(NtUserQueryDisplayConfig) {
     q.target = kTarget;
     q.pixel_rate[0] = rate;
     q.lines[0] = rate, q.lines[1] = all_w;
-    q.pictures[0] = 60, q.pictures[1] = 1;
+    q.pictures[0] = display().hertz, q.pictures[1] = 1;
     q.active[0] = w, q.active[1] = h, q.total[0] = all_w, q.total[1] = all_h;
     q.standard = 255, q.order = 1;  // none, progressive
     q.technology = 0x80000000;      // built in
@@ -346,7 +346,7 @@ NTSYS(NtUserDisplayConfigGetDeviceInfo) {
             gp<Rect>(p + 0x66C)[0] = {0, 0, i32(w), i32(h)};
             put(p + 0x67C, u"\\\\.\\DISPLAY1");
             // {target, in use, width, height, format, pictures a second x 2, rotation, scaling, rectangle, .., bits a channel}
-            const u32 shown[] = {kTarget, 1, w, h, 4, 60, 1, 1, 1, 0, 0, w, h, 0, 0, 8};
+            const u32 shown[] = {kTarget, 1, w, h, 4, display().hertz, 1, 1, 1, 0, 0, w, h, 0, 0, 8};
             std::memcpy(gp<void>(p + 0x77C), shown, sizeof shown);
             // Red, green, blue and white of sRGB in 1/1024; the darkest, the brightest and the brightest whole picture in 1/10000 nit.
             const u32 colours[] = {655, 338, 307, 614, 154, 61, 320, 337, 5000, 2700000, 2700000};
@@ -741,12 +741,12 @@ NTSYS(NtGdiDdDDIPresent) {
 }
 
 // D3DKMT_GETSCANLINE {hAdapter, source, in the vertical blank:8 @8 out, line@0xC out}: Direct3D 9 asks until
-// the picture is where it wants to present. There is no such beam: a clock tells, at 60 pictures a second.
+// the picture is where it wants to present. There is no such beam: a clock tells.
 NTSYS(NtGdiDdDDIGetScanLine) {
     u64 p = c.arg(0);
     if (!p || !is_adapter(*gp<u32>(p))) return st::INVALID_PARAMETER;
     u64 height = static_cast<u64>(screen()->height), blank = blank_lines(u32(height));
-    u64 line = display_clock() % kPicture * (height + blank) / kPicture;
+    const u64 picture = picture_time(), line = display_clock() % picture * (height + blank) / picture;
     *gp<u8>(p + 8) = line >= height;
     *gp<u32>(p + 0xC) = static_cast<u32>(line >= height ? 0 : line);
     return st::SUCCESS;
@@ -759,8 +759,8 @@ NTSYS(NtGdiDdDDIGetScanLine) {
 NTSYS(NtGdiDdDDIWaitForVerticalBlankEvent) {
     u64 p = c.arg(0);
     if (!p || !is_adapter(*gp<u32>(p)) || *gp<u32>(p + 8)) return st::INVALID_PARAMETER;
-    const u64 now = display_clock(), height = static_cast<u64>(screen()->height), all = height + blank_lines(u32(height));
-    const u64 blank = now / kPicture * kPicture + kPicture * height / all, until = blank > now ? blank : blank + kPicture;
+    const u64 now = display_clock(), height = static_cast<u64>(screen()->height), all = height + blank_lines(u32(height)), picture = picture_time();
+    const u64 blank = now / picture * picture + picture * height / all, until = blank > now ? blank : blank + picture;
     timespec t{time_t(until / 1'000'000'000), long(until % 1'000'000'000)};
     while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &t, nullptr) == EINTR) {}
     gpu_beat();
