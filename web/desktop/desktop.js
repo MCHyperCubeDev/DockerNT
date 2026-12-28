@@ -428,7 +428,7 @@ let moved_at = 0;
 let first = null;           // the finger that came alone: a window goes with it as with the mouse
 const kStates = {pointerdown: 1, pointermove: 2, pointerup: 3, pointercancel: 4};
 function tell_moves(at) {
-  if (moves.size) send(`F ${Math.round(at)} ${[...moves.values()].join(' ')}`);
+  if (moves.size) send(`F ${Math.round(at)} ${[...moves.values()].sort().join(' ')}`);
   moves.clear();
 }
 function touch(event) {

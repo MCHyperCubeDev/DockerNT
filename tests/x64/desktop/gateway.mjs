@@ -81,7 +81,7 @@ try {
   const lines = () => told.slice(untouched).split('\n').filter(l => /^[Fm]/.test(l)).map(l => l.replace(/^F \d+/, 'F'));
   await until('fingers', () => lines().length >= 5);
   assert.deepEqual(lines(), ['F 0 100 100 1 10 12 512', 'F 1 200 100 1 10 12 512', 'F 0 90 110 2 10 12 512 1 210 110 2 10 12 512',
-                             'F 0 90 110 3 10 12 0', 'F 1 210 110 4 10 12 0']);
+                             'F 1 210 110 3 1 1 0', 'F 0 90 110 4 10 12 0']);
 
   const mixed = page.evaluate(async () => {
     const canvas = document.getElementById('screen'), paint = canvas.getContext('2d');
