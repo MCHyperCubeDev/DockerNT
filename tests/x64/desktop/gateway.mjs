@@ -351,6 +351,7 @@ try {
   await until("the computer's again", () => told.trimEnd().split('\n').findLast(l => l.startsWith('z ')) === 'z 640 480 96');
   await second.click('#ball');
 
+  assert.equal(await second.locator('#apps').count(), 1);  // to a tab for each program
   await second.click('#logout');
   await second.waitForSelector('input[type=password]');
   assert.deepEqual(await context.cookies(), []);
