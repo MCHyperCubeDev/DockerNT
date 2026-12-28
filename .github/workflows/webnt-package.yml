@@ -214,6 +214,33 @@ jobs:
           docker push -q "$image:trial"
           docker logout ghcr.io
 
+  # Pushes tests/x64/probe with the tag probe, for a platform where not even trial says anything. Takes our programs from trial.
+  probe:
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[probe]') && github.ref == 'refs/heads/claude/project-thread-7p2jv0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          TOKEN: ${{ github.token }}
+          IMAGE: ghcr.io/${{ github.repository }}
+        run: |
+          image=${IMAGE,,}
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker pull -q "$image:trial"
+          docker tag "$image:trial" webnt
+          docker build -t "$image:probe" tests/x64/probe
+          docker save "$image:probe" | python3 scripts/check_image.py
+          docker run -d --name probe "$image:probe"
+          sleep 8
+          docker logs probe
+          docker logs probe 2>&1 | grep -q '^The probe has ended'
+          docker push -q "$image:probe"
+          docker logout ghcr.io
+
   windows:
     needs: package
     if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[package]')
