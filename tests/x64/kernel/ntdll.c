@@ -1,6 +1,7 @@
 // A stand-in for ntdll.dll with the entry points the kernel goes to, and nothing of Windows'. It checks what the kernel
 // puts on the stack for each of them.
 #define EXPORTED __declspec(dllexport)
+#define STUBS "0"
 #include "services.h"
 SERVICES
 

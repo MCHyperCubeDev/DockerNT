@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <cstdio>
 #include <cstring>
 
 #include "../../debug.hpp"
@@ -93,11 +94,26 @@ std::optional<u32> service_of_stub(u64 va) { return x64_service(gp<u8>(va), 24);
 // every seccomp filter: the first ends in SIGILL, the second fails, and we never hear of it. lsass.exe calls the first when it
 // starts, by way of bcd.dll. With a higher bit set the number is nothing to Linux, and
 // service_of_trap does not look at that bit. The page is this process's own copy.
+// A tracer sees system calls even before the filters. proot, with which some platforms run images, takes the number of
+// NtProtectVirtualMemory for chdir, finds no path at its first argument, and puts an error where the number was. So under a
+// tracer no service has a number that Linux knows.
 void hide_service(u64 va, u32 number) {
-    if (number != 335 && number != 336) return;
+    static const bool traced = [] {
+        bool is = false;
+        if (FILE* f = std::fopen("/proc/self/status", "re")) {
+            char line[256];
+            int by = 0;
+            while (std::fgets(line, sizeof line, f))
+                if (std::sscanf(line, "TracerPid: %d", &by) == 1) is = by != 0;
+            std::fclose(f);
+        }
+        if (is) PN_INFO("[syscall] somebody traces this process: Linux does not get to see Windows' numbers");
+        return is;
+    }();
+    if (number != 335 && number != 336 && !(traced && number < 0x1000)) return;
     const u64 from = align_down(va, kPage), size = align_up(va + 8, kPage) - from;
     if (mprotect(gp<void>(from), size, PROT_READ | PROT_WRITE) != 0) fatal("ntdll cannot be changed: %s", strerror(errno));
-    gp<u8>(va)[6] |= 1;  // mov eax, 1014Fh
+    gp<u8>(va)[6] |= 1;  // mov eax, 1014Fh for 14Fh
     if (mprotect(gp<void>(from), size, PROT_READ | PROT_EXEC) != 0) fatal("ntdll cannot be run: %s", strerror(errno));
 }
 

@@ -60,10 +60,10 @@ void handle(int signal, void (*handler)(int, siginfo_t*, void*)) {
 
 // Windows' system calls: from code that is not the kernel's they come as SIGSYS, and the answer goes back in rax.
 void system_calls() {
-    static constexpr long kNumber = 0x1234, kAnswer = 0x5678;
+    static constexpr long kNumber = 0x10050, kAnswer = 0x5678;  // as hide_service makes them (arch/x64/cpu.cpp)
     auto* code = static_cast<unsigned char*>(mmap(nullptr, kPageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     need(code != MAP_FAILED, "mmap");
-    const unsigned char program[] = {0xb8, 0x34, 0x12, 0, 0, 0x0f, 0x05, 0xc3};  // mov eax, kNumber; syscall; ret
+    const unsigned char program[] = {0xb8, 0x50, 0, 1, 0, 0x0f, 0x05, 0xc3};  // mov eax, kNumber; syscall; ret
     std::memcpy(code, program, sizeof program);
     need(mprotect(code, kPageSize, PROT_READ | PROT_EXEC) == 0, "code that was just written may not run");
     handle(SIGSYS, [](int, siginfo_t* info, void* context) {

@@ -243,7 +243,8 @@ jobs:
 
   # Windows where a platform unpacks the image and only makes up its paths and its user. Takes the image from trial.
   unpacked:
-    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[unpacked]')
+    needs: [package, trial]  # with both words in a message it takes the new image
+    if: "!failure() && !cancelled() && github.event_name == 'push' && contains(github.event.head_commit.message, '[unpacked]')"
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
