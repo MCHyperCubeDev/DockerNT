@@ -70,8 +70,8 @@ try {
   await until('text of an input method', () => told.includes('t 记事本\n'));
 
   // Two fingers, each by itself; what moves in the same moment is one line. No finger is a mouse.
-  const phone = await context.newCDPSession(page), untouched = told.length;
-  const fingers = (type, ...points) => phone.send('Input.dispatchTouchEvent', {type, touchPoints: points.map(([id, x, y]) => ({id, x, y, radiusX: 5, radiusY: 6, force: 0.5}))});
+  const hand = await context.newCDPSession(page), untouched = told.length;
+  const fingers = (type, ...points) => hand.send('Input.dispatchTouchEvent', {type, touchPoints: points.map(([id, x, y]) => ({id, x, y, radiusX: 5, radiusY: 6, force: 0.5}))});
   await fingers('touchStart', [1, 100, 100]);
   await fingers('touchStart', [1, 100, 100], [2, 200, 100]);
   await fingers('touchMove', [1, 90, 110], [2, 210, 110]);
@@ -325,7 +325,7 @@ try {
   }));
   const typing = () => phone.evaluate(() => [document.activeElement.id, document.getElementById('keys').inputMode].join());
   await phone.touchscreen.tap(100, 60);
-  await until('a finger, at the right pixel', () => told.includes('m 275 165 1\n'));
+  await until('a finger, at the right pixel', () => /^F \d+ 0 275 165 1 /m.test(told));
   assert.equal(await typing(), 'keys,none');
   const ball = () => phone.locator('#ball').boundingBox();
   assert.equal(Math.round((await ball()).x), 412 - 52 - 6);

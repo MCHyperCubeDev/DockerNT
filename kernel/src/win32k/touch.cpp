@@ -65,10 +65,9 @@ struct Touch {
     svector<Contact> contacts;
     u32 next_id = 1, frame = 0;
     Gesture g;
-    // What HTOUCHINPUT and HGESTUREINFO stand for
-    smap<u64, svector<u8>> inputs;
-    u64 next_input = 0x5A000000;
+    svector<u64> inputs;   // the handles, HTOUCHINPUT and HGESTUREINFO, that are not closed: user32 looks for them where windows are
     svector<u64> windows;  // that want WM_TOUCH
+    svector<u64> listeners;  // windows that want to know when the touch screen comes or goes
 };
 Touch& touch() { return shared_state<Touch>(SLOT_TOUCH); }
 
@@ -129,12 +128,31 @@ const Msg* seen_finger(Queue& q, u32 id) {
     return nullptr;
 }
 
-u64 keep_input(const void* p, size_t size) {
-    Touch& all = touch();
-    if (all.inputs.size() >= 256) all.inputs.erase(all.inputs.begin());  // of a program that never closes them
-    const u64 h = all.next_input++;
-    const u8* b = static_cast<const u8*>(p);
-    all.inputs[h].assign(b, b + size);
+// The object of a handle: the handle, then what is asked for.
+template <typename T>
+T* input_of(u64 h, u8 type) {
+    const u64 o = handle_object(h, type);
+    return o ? gp<T>(o + 0x10) : nullptr;
+}
+
+bool close_input(u64 h, u8 type) {
+    const u64 o = handle_object(h, type);
+    if (!o) return false;
+    handle_free(h);
+    heap_free(o);
+    std::erase(touch().inputs, h);
+    return true;
+}
+
+template <typename T>
+u64 keep_input(Call& c, const T& what, u8 type) {
+    auto& all = touch().inputs;
+    if (all.size() >= 256)  // of a program that never closes them
+        if (const u64 h = all.front(); !close_input(h, TYPE_TOUCHINPUT)) close_input(h, TYPE_GESTUREINFO);
+    const u64 o = heap_alloc(0x10 + sizeof what);
+    *gp<T>(o + 0x10) = what;
+    const u64 h = handle_alloc(type, o, static_cast<u32>(c.th->tid));
+    all.push_back(h);
     return h;
 }
 
@@ -178,11 +196,12 @@ bool tell_gesture(Call& c, u64 hwnd, u32 id, u32 flags, i32 x, i32 y, u64 argume
         info.y = static_cast<i16>(y);
         info.instance = info.sequence = touch().g.number;
         info.arguments = arguments;
-        const u64 h = keep_input(&info, sizeof info);
+        const u64 h = keep_input(c, info, TYPE_GESTUREINFO);
         const u64 parent = w->child() && w->parent() ? w->parent()->hwnd : 0;
         touch().g.unwanted = false;
         send_message(c, w, WM_GESTURE, id, h);
-        touch().inputs.erase(h);
+        log_recent_syscalls(8);
+        close_input(h, TYPE_GESTUREINFO);
         if (!touch().g.unwanted) return true;
         if (!parent || parent == desktop()->hwnd) return false;
         hwnd = parent;
@@ -349,7 +368,7 @@ void tell_touch(Call& c, Window* w, const Msg& m, u32 id) {
     t.time = m.time;
     t.wide = m.finger.wide * 100u, t.high = m.finger.high * 100u;
     const u64 hwnd = w->hwnd;
-    send_message(c, w, WM_TOUCH, 1, keep_input(&t, sizeof t));
+    send_message(c, w, WM_TOUCH, 1, keep_input(c, t, TYPE_TOUCHINPUT));
     if (!(f & kPrimary) || !window(hwnd)) return;
     if (m.message == WM_POINTERDOWN) mouse_input(m.x, m.y, 0, kByFinger);
     mouse_input(m.x, m.y, m.message == WM_POINTERUP ? 0 : 1, kByFinger);
@@ -361,9 +380,13 @@ void tell_touch(Call& c, Window* w, const Msg& m, u32 id) {
 
 void touch_points(u32 most) {
     Input& in = input_state();
+    const bool there = in.touch_points != 0;
     in.touch_points = std::min(most, kMost);
     if (const u64 psi = server_info())
         for (int i : {94, 95}) *gp<i32>(psi + srv::aiSysMet + 4u * static_cast<u32>(i)) = sys_metric(i);
+    if (there != (in.touch_points != 0))
+        for (u64 h : touch().listeners)
+            if (Window* w = window(h)) post_message(w, 0x238 /*WM_POINTERDEVICECHANGE*/, there ? 2 : 1 /*it has gone, come*/, kDevice);
 }
 
 void touch_stop_rolling() {
@@ -548,7 +571,7 @@ bool resolve_pointer(Call& c, Queue& q, Msg& m) {
 
 u64 default_pointer(Call& c, Window* w, u32 msg, u64 wp, u64 lp) {
     if (msg == WM_TOUCH) {
-        touch().inputs.erase(lp);
+        close_input(lp, TYPE_TOUCHINPUT);
         return 0;
     }
     if (msg == WM_GESTURE) {
@@ -621,21 +644,27 @@ u64 refuse(Call& c, u32 error) {
 
 }  // namespace
 
-// NtUserGetPointerInfoList(id, type, ?, ?, size of one, *entries, *pointers, out): entries are the messages that ran
-// together, of which only the last is kept.
+// NtUserGetPointerInfoList(id, type, history, frame, size of one, *entries, *pointers, out). With history the entries are the
+// messages that ran together, of which only the last is kept. With frame there are also the other fingers in the window.
 NTSYS(NtUserGetPointerInfoList) {
     Queue& q = queue_of(w32(c).tid);
-    const u32 id = c.arg32(0), type = c.arg32(1);
-    const u64 size = c.arg(4), entries = c.arg(5), pointers = c.arg(6), out = c.arg(7);
-    PN_INFO("[touch] info of %u, type %u, %llx %llx, size %llu, entries %d, pointers %d, out %d", id, type, (unsigned long long)c.arg(2),
-            (unsigned long long)c.arg(3), (unsigned long long)size, entries ? static_cast<int>(*gp<u32>(entries)) : -1,
-            pointers ? static_cast<int>(*gp<u32>(pointers)) : -1, out != 0);
+    const u32 id = c.arg32(0), type = c.arg32(1), size = c.arg32(4);
+    const u64 entries = c.arg(5), pointers = c.arg(6), out = c.arg(7);
     const Msg* m = seen_finger(q, id);
     if (!m || (type != PT_POINTER && type != PT_TOUCH) || size < kPointerSize || size > sizeof(PointerInfo)) return refuse(c, 87);
+    std::vector<const Msg*> all{m};
+    if (c.arg32(3))
+        for (auto& k : q.fingers)
+            if (&k != m && k.hwnd == m->hwnd && (k.message == WM_POINTERDOWN || k.message == WM_POINTERUPDATE)) all.push_back(&k);
+    const u32 room = pointers ? *gp<u32>(pointers) : 1, times = entries ? *gp<u32>(entries) : 1;
     if (entries) *gp<u32>(entries) = 1;
-    const PointerInfo p = info_of(*m);
-    if (out) std::memcpy(gp<void>(out), &p, size);
-    if (pointers) *gp<u32>(pointers) = 1;
+    if (pointers) *gp<u32>(pointers) = static_cast<u32>(all.size());
+    if (!out) return 1;
+    if (!times || room < all.size()) return refuse(c, 122);  // ERROR_INSUFFICIENT_BUFFER
+    for (size_t i = 0; i < all.size(); ++i) {
+        const PointerInfo p = info_of(*all[i]);
+        std::memcpy(gp<void>(out + i * size), &p, size);
+    }
     return 1;
 }
 
@@ -650,6 +679,16 @@ NTSYS(NtUserGetPointerType) {
 NTSYS(NtUserGetPointerCursorId) {
     if (!c.arg(1) || !seen_finger(queue_of(w32(c).tid), c.arg32(0))) return refuse(c, 87);
     *gp<u32>(c.arg(1)) = 0;
+    return 1;
+}
+
+// NtUserGetCurrentInputMessageSource({u32 device, origin}*): what the last message came from. IMDT_*, IMO_HARDWARE
+NTSYS(NtUserGetCurrentInputMessageSource) {
+    if (!c.arg(0)) return refuse(c, 87);
+    const Msg& m = queue_of(w32(c).tid).last;
+    const u32 device = pointer_message(m.message) || m.extra == kByFinger ? 4 : m.message >= 0x100 && m.message <= 0x109 ? 1 : m.message >= 0x200 && m.message <= 0x20E ? 2 : 0;
+    gp<u32>(c.arg(0))[0] = device;
+    gp<u32>(c.arg(0))[1] = device ? 1 : 0;
     return 1;
 }
 
@@ -687,21 +726,17 @@ NTSYS(NtUserGetPointerDeviceRects) {
     return 1;
 }
 
-// NtUserRegisterTouchWindow(hwnd, flags), NtUserUnregisterTouchWindow(hwnd), NtUserIsTouchWindow(hwnd, *flags)
-NTSYS(NtUserRegisterTouchWindow) {
+static u64 list_window(Call& c, svector<u64>& all, bool in) {
     Window* w = window(c.arg(0));
     if (!w) return refuse(c, 1400);
-    auto& all = touch().windows;
-    std::erase_if(all, [](u64 h) { return !window(h); });
-    if (!wants_touch(w->hwnd)) all.push_back(w->hwnd);
+    std::erase_if(all, [&](u64 h) { return h == w->hwnd || !window(h); });
+    if (in) all.push_back(w->hwnd);
     return 1;
 }
-NTSYS(NtUserUnregisterTouchWindow) {
-    Window* w = window(c.arg(0));
-    if (!w) return refuse(c, 1400);
-    std::erase(touch().windows, w->hwnd);
-    return 1;
-}
+// NtUserModifyWindowTouchCapability(hwnd, flags, whether it wants WM_TOUCH), NtUserIsTouchWindow(hwnd, *flags)
+NTSYS(NtUserModifyWindowTouchCapability) { return list_window(c, touch().windows, c.arg32(2) != 0); }
+// NtUserRegisterPointerDeviceNotifications(hwnd, whether it wants WM_POINTERDEVICECHANGE)
+NTSYS(NtUserRegisterPointerDeviceNotifications) { return list_window(c, touch().listeners, c.arg32(1) != 0); }
 NTSYS(NtUserIsTouchWindow) {
     Window* w = window(c.arg(0));
     if (c.arg(1)) *gp<u32>(c.arg(1)) = 0;
@@ -710,20 +745,19 @@ NTSYS(NtUserIsTouchWindow) {
 
 // NtUserGetTouchInputInfo(handle, count, TOUCHINPUT*, size of one)
 NTSYS(NtUserGetTouchInputInfo) {
-    auto it = touch().inputs.find(c.arg(0));
-    if (it == touch().inputs.end()) return refuse(c, 6);
-    if (c.arg32(3) != sizeof(TouchInput) || !c.arg(2)) return refuse(c, 87);
-    std::memcpy(gp<void>(c.arg(2)), it->second.data(), std::min<u64>(it->second.size(), u64(c.arg32(1)) * sizeof(TouchInput)));
+    const TouchInput* t = input_of<TouchInput>(c.arg(0), TYPE_TOUCHINPUT);
+    if (!t) return refuse(c, 6);
+    if (c.arg32(3) != sizeof *t || !c.arg(2) || !c.arg32(1)) return refuse(c, 87);
+    *gp<TouchInput>(c.arg(2)) = *t;
     return 1;
 }
-NTSYS(NtUserCloseTouchInputHandle) { return touch().inputs.erase(c.arg(0)) ? 1 : refuse(c, 6); }
 
 // NtUserGetGestureInfo(handle, GESTUREINFO*)
 NTSYS(NtUserGetGestureInfo) {
-    auto it = touch().inputs.find(c.arg(0));
-    if (it == touch().inputs.end()) return refuse(c, 6);
-    if (!c.arg(1) || *gp<u32>(c.arg(1)) != sizeof(GestureInfo)) return refuse(c, 87);
-    std::memcpy(gp<void>(c.arg(1)), it->second.data(), sizeof(GestureInfo));
+    const GestureInfo* g = input_of<GestureInfo>(c.arg(0), TYPE_GESTUREINFO);
+    if (!g) return refuse(c, 6);
+    if (!c.arg(1) || *gp<u32>(c.arg(1)) != sizeof *g) return refuse(c, 87);
+    *gp<GestureInfo>(c.arg(1)) = *g;
     return 1;
 }
 NTSYS(NtUserSetGestureConfig) { return 1; }

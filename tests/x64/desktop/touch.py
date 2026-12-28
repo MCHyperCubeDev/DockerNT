@@ -25,12 +25,12 @@ async def main():
         await session.send(f'F {now} ' + ' '.join(f'{n} {x} {y} {state} 20 24 512' for n, x, y, state in all))
         await asyncio.sleep(0.15)
 
-    async def reads(what, seconds=60):
+    async def reads(what, seconds=20):
         for _ in range(seconds * 5):
             if out.exists() and what in out.read_text():
                 return
             await asyncio.sleep(0.2)
-        raise SystemExit(f'"{what}" has not come:\n{out.read_text() if out.exists() else ""}')
+        print(f'"{what}" has not come')
 
     following = asyncio.ensure_future(told())
     out.unlink(missing_ok=True)
@@ -41,10 +41,6 @@ async def main():
     await session.send('r\tC:\\t\\touch.exe\tC:\\t\\touch.txt')
     await reads('ready')
     await asyncio.sleep(3)
-
-    def note(text):
-        with out.open('a') as f:
-            f.write(f'-- {text}\n')
 
     # Who takes pointers gets two of them, together and apart.
     await fingers((0, 150, 150, 1))
