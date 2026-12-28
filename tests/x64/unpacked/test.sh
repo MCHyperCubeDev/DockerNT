@@ -20,7 +20,7 @@ for as in "-0" ""; do
     docker run -d --name unpacked --user 988:988 --read-only --tmpfs /tmp:rw,exec,nosuid,size=100M --cap-drop ALL --security-opt no-new-privileges \
         -p 127.0.0.1:9100:25565 -e PORT=25565 -e WEBNT_PASSWORD="$(openssl rand -hex 12)" -e PROOT_TMP_DIR=/tmp -e LD_LIBRARY_PATH=/home/container \
         -v "$folder:/home/container" ubuntu:24.04 /home/container/older_linux /home/container/proot $as -r /home/container/image -b /dev -b /proc -b /sys \
-        -b /home/container/data:/data -w / /usr/bin/env -u LD_LIBRARY_PATH /opt/webnt/entry.sh serve >/dev/null
+        -b /home/container/data:/data -w / /usr/bin/env -u LD_LIBRARY_PATH /bin/bash /opt/webnt/entry.sh serve >/dev/null
     for _ in $(seq 40); do curl -sfo /dev/null http://127.0.0.1:9100/ && break; sleep 0.5; done
     curl -sfo /dev/null http://127.0.0.1:9100/ || { echo "FAIL: nobody answers"; exit 1; }
     docker logs unpacked 2>&1 | grep -q '^Windows programs can run here' || { echo "FAIL: programs cannot run"; exit 1; }

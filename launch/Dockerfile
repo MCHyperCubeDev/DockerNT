@@ -17,5 +17,7 @@ VOLUME /data
 # A platform that runs images mounts its own folder there, which may be root's: entry.sh makes it ours, and goes on as user 1000.
 # webnt.sh and webnt.ps1 start it as that user.
 EXPOSE 8080
-ENTRYPOINT ["/opt/webnt/entry.sh"]
+# Said in full: platforms with a program of their own instead of a container runtime may know neither "#!" nor a missing folder.
+WORKDIR /
+ENTRYPOINT ["/bin/bash", "/opt/webnt/entry.sh"]
 CMD ["serve"]

@@ -13,6 +13,16 @@
 # With WEBNT_RAW, for setup.py, the progress is written as it comes: "step NAME", "total N", "done N", "error TEXT".
 # A root that is there is replaced when the new one is complete.
 set -euo pipefail
+# Some platforms only have their log to look at, and some lose what is written there: it always says that we were started and why
+# we end, and so does start.txt in the data folder. Before anything else, and with nothing but the shell.
+note() {
+    echo "$1"
+    { echo "$1" >> "${WEBNT_DATA:-/data}/start.txt"; } 2>/dev/null || true
+}
+if [[ ${1:-serve} == serve ]]; then
+    { : > "${WEBNT_DATA:-/data}/start.txt"; } 2>/dev/null || true
+    note "WebNT starts as user $UID, port ${PORT:-8080}, data in ${WEBNT_DATA:-/data}"
+fi
 here=$(cd "$(dirname "$0")" && pwd)
 data=${WEBNT_DATA:-/data}
 root=$data/rootfs log=$data/install.txt
@@ -75,16 +85,16 @@ from_image() {  # FILE
 command=${1:-serve}
 case $command in
 serve)
-    # Some platforms only have this log to look at: it always says that we were started, and why we end.
-    echo "WebNT $(sed -n 's|.*/tree/\(.\{7\}\).*|\1|p' "$here/SOURCE.txt" 2>/dev/null || true) starts as user $(id -u), port ${PORT:-8080}, data in $data"
     set -E
-    trap 'echo "failed: line $LINENO of entry.sh ended with $?: $BASH_COMMAND" >&2' ERR
+    trap 'note "failed: line $LINENO of entry.sh ended with $?: $BASH_COMMAND"' ERR
+    note "Made from $(sed -n 's|.*/tree/||p' "$here/SOURCE.txt")"
     # Who Linux says we are: a platform that is not root itself may only tell the image that it is.
     user=$(id -u)
     while read -r name value _; do [[ $name != Uid: ]] || user=$value; done < /proc/self/status || true
     if [[ $user == 0 ]]; then
         mkdir -p "$data"
         [[ $(stat -c %u "$data") == 1000 ]] || chown 1000:1000 "$data" || true
+        rm -f "$data/start.txt"  # root's
         # Where that is not allowed we stay who we are: this is the platform's sandbox then.
         if setpriv --reuid 1000 --regid 1000 --clear-groups true 2>/dev/null && setpriv --reuid 1000 --regid 1000 --clear-groups test -w "$data"; then
             exec setpriv --reuid 1000 --regid 1000 --clear-groups --no-new-privs "$0" serve
