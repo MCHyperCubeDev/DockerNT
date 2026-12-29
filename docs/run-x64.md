@@ -53,6 +53,8 @@ get clicks and the wheel.
 Where a browser loses pixels when the page moves its own picture, as at a scroll, the page asks for all of it again and moves
 it pixel by pixel from then on.
 
+On a slow line a page that is moved with a finger moves at once, and rolls on; the server's picture takes over when it comes.
+
 ## The graphics card
 
 Programs that use Direct3D 11, such as Edge and Chrome, draw with the graphics card of the computer whose browser shows the desktop,

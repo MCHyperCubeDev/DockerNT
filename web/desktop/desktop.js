@@ -469,6 +469,7 @@ function told(line) {
     break;
   case 'e':
     answered(...rest.split(' ').map(Number));
+    ahead.answered(parseInt(rest));
     break;
   case 'f':
     screen = rest.split(' ').map(Number);
@@ -705,7 +706,7 @@ function pointer(event) {
     held = [x, y];
     follow();
   }
-  if (line !== at) send(at = line);
+  if (line !== at) send(at = line), ahead.rest();
   ahead.pointer(event, x, y);
 }
 // Fingers: each has a number from 0 to 9. What moves is told of once for a picture of the screen, all fingers together.
@@ -715,7 +716,10 @@ let moved_at = 0;
 let first = null;           // the finger that came alone: a window goes with it as with the mouse
 const kStates = {pointerdown: 1, pointermove: 2, pointerup: 3, pointercancel: 4};
 function tell_moves(at) {
-  if (moves.size) send(`F ${Math.round(at)} ${[...moves.values()].sort().join(' ')}`);
+  if (!moves.size) return;
+  at = Math.round(at);
+  send(`F ${at} ${[...moves.values()].sort().join(' ')}`);
+  if (moves.has(first)) ahead.finger(2, ...moves.get(first).split(' ').slice(1, 3).map(Number), at);
   moves.clear();
 }
 function touch(event) {
@@ -737,12 +741,15 @@ function touch(event) {
   } else {
     tell_moves(moved_at);
     send(`F ${Math.round(event.timeStamp)} ${told}`);
+    if (state > 1 && id === first) ahead.finger(state, x, y, Math.round(event.timeStamp));
+    else if (fingers.size > 1) ahead.rest();  // two of them do something else
   }
   if (state > 2) fingers.delete(id);
   if (id !== first) return;
   held = [x, y];
   follow();
   ahead.pointer(state === 4 ? {type: 'pointerup'} : event, x, y);
+  if (state === 1) ahead.finger(1, x, y, Math.round(event.timeStamp), fingers.size === 1);
   if (state > 2) first = null;
 }
 for (const type of Object.keys(kStates)) canvas.addEventListener(type, event => {
@@ -785,6 +792,7 @@ const kStep = [1, 40, 800];  // a wheel turns by pixels, lines or pages
 let turned = {w: 0, h: 0};
 canvas.addEventListener('wheel', event => {
   event.preventDefault();
+  ahead.rest();
   for (const [line, delta] of [['w', -event.deltaY], ['h', event.deltaX]]) {
     turned[line] += delta * kStep[event.deltaMode] * 1.2;
     const whole = Math.trunc(turned[line]);

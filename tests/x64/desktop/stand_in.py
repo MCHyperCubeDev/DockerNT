@@ -177,7 +177,58 @@ class Windows:
         return l <= x < r and t <= y < b
 
 
-windows = wheel = None
+class Finger:
+    """Scrolls the page with one finger, half a second late: as the kernel does it for programs that know only the wheel, by whole
+    lines of 6 dots for 5.4 of the finger; or like a browser, exactly as far, but from 15 dots on, and it rolls on in its own way."""
+    def __init__(self, by, own):
+        self.at, self.own, self.lines, self.rolling = by, own, queue.Queue(), None
+        self.down = None
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def scroll(self, by):
+        self.rest += by
+        lines = int(self.rest) if self.own else int(self.rest / 5.4)
+        self.rest -= lines if self.own else lines * 5.4
+        self.at -= lines if self.own else lines * 6
+
+    def run(self):
+        shown, drawn = self.at, 0
+        while True:
+            try:
+                came, line = self.lines.get(timeout=0.02 if self.rolling else None)
+                time.sleep(max(0, came + 0.5 - time.monotonic()))
+                self.finger(*map(int, line.split()[1:6]))
+            except queue.Empty:
+                now = time.monotonic()
+                speed, began = self.rolling
+                ms = (now - began) * 1000
+                self.scroll(speed * ms)
+                speed *= math.exp(-ms / (450 if self.own else 325))
+                self.rolling = (speed, now) if abs(speed) > 0.04 else None
+            if self.at != shown and (self.lines.empty() or time.monotonic() - drawn > 0.08):
+                shown, drawn = self.at, time.monotonic()
+                page(shown)
+
+    def finger(self, at, number, x, y, state):
+        if state == 1:
+            self.down, self.seen, self.when, self.speed, self.rest, self.rolling, self.scrolls = y, y, at, 0, 0, None, False
+        elif state == 2:
+            if not self.scrolls:
+                far = 15 if self.own else 10
+                if abs(y - self.down) <= far:
+                    return
+                self.scrolls = True
+                if self.own:
+                    self.seen += far if y > self.down else -far
+            ms = max(at - self.when, 1)
+            self.scroll(y - self.seen)
+            self.speed += ((y - self.seen) / ms - self.speed) * min(1, ms / 30)
+            self.seen, self.when = y, at
+        elif self.scrolls and at - self.when < 60 and abs(self.speed) > 0.2:
+            self.rolling = (self.speed, time.monotonic())
+
+
+windows = wheel = finger = None
 fill(0, 0, W, H, 0x204060)
 while True:
     c, _ = listener.accept()
@@ -192,6 +243,12 @@ while True:
             if wheel is not None and line.startswith(b'w '):  # half a second late
                 wheel -= int(line[2:]) * 5 // 6
                 threading.Timer(0.5, page, (wheel,)).start()
+            if finger and line.startswith(b'F '):
+                finger.lines.put((time.monotonic(), line))
+            if line in (b't finger', b't own finger'):  # the same for a finger; the program scrolls by itself, or not
+                finger = Finger(2000, line != b't finger')
+                c.sendall(b'W 0 456 0 %d 0 0 640 480 0 %d 0 0\n' % ((7, 8) if finger.own else (6, 0)))
+                page(2000)
             if line == b't wheel':  # a window over all of it, whose page can be scrolled
                 wheel = 2000
                 c.sendall(b'W 0 456 0 5 0 0 640 480 0 0 0 0\n')
