@@ -35,6 +35,7 @@ have it: after the update the page asks where to take it from, before there is a
 those of the installation: this computer's Windows, Microsoft (6.2 GB, and that much room for a while) or an image. It has to be the same
 Windows as the installed one; if that is from elsewhere, or was updated since, the page can install Windows anew, which deletes what is in
 the old one. `dockernt.cmd x86` or `./dockernt.sh x86`, with `--source` (`-Source`) as above, does the same without the page.
+On a platform that runs images, allow 15 GB of storage for it, and keep `/data`: that is where the old installation is.
 
 ## A tab for each program
 
