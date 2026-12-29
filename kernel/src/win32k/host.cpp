@@ -51,6 +51,7 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <utility>
 
 #include "../../../driver/common/sound.hpp"
 #include "../boot.hpp"
