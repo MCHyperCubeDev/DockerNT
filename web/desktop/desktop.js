@@ -67,6 +67,57 @@ const kKeptAcross = 32, kKeptDown = 64;
 let store = null;
 function stored(place) { return [place % kKeptAcross * kTile, Math.floor(place / kKeptAcross) * kTile, kTile, kTile]; }
 
+// There are browsers, on phones, whose canvas is empty where it was painted onto itself, or from another one. So what moves goes
+// through a sheet of its own, and what was painted like that is looked at when no more comes. Should it be empty, all of the
+// picture is asked for again, and from then on pixels are taken by themselves, which is slower.
+let aside = null, by_pixels = false, painted = [], look = 0;
+function move(places) {  // x, y, width, height, and the y it goes to
+  const all = [];
+  for (let i = 0; i < places.length; i += 5) all.push(places.subarray(i, i + 5));
+  if (by_pixels) {
+    for (const [one, to] of all.map(([x, y, w, h, to]) => [paint.getImageData(x, y, w, h), [x, to]])) paint.putImageData(one, ...to);
+    return;
+  }
+  aside ??= document.createElement('canvas').getContext('2d');
+  if (aside.canvas.width !== canvas.width || aside.canvas.height !== canvas.height) aside.canvas.width = canvas.width, aside.canvas.height = canvas.height;
+  for (const [x, y, w, h] of all) {
+    aside.clearRect(x, y, w, h);
+    aside.drawImage(canvas, x, y, w, h, x, y, w, h);
+  }
+  for (const [x, y, w, h, to] of all) {
+    paint.clearRect(x, to, w, h);
+    paint.drawImage(aside.canvas, x, y, w, h, x, to, w, h);
+    painted.push([x, to, w, h]);
+  }
+}
+const kLook = 8;  // one pixel of so many, across and down
+const glance_at = new OffscreenCanvas(1, 1).getContext('2d', {willReadFrequently: true});
+function look_at_painted() {
+  const all = painted;
+  painted = [];
+  if (by_pixels || shown || !all.length) return;
+  const width = glance_at.canvas.width = Math.ceil(canvas.width / kLook), height = glance_at.canvas.height = Math.ceil(canvas.height / kLook);
+  glance_at.imageSmoothingEnabled = false;
+  glance_at.drawImage(canvas, 0, 0, width * kLook, height * kLook, 0, 0, width, height);
+  const {data} = glance_at.getImageData(0, 0, width, height);
+  // Where programs draw with the GPU it is to be empty.
+  const open = [];
+  for (let i = 0; i + 16 <= onDesktop.length; i += 16) open.push(onDesktop.slice(i + 12, i + 16));
+  // A few pixels may be meant to be empty anywhere.
+  const lost = all.some(([x, y, w, h]) => {
+    let empty = 0, seen = 0;
+    for (let j = Math.ceil(y / kLook); (j + 1) * kLook <= Math.min(y + h, canvas.height); ++j)
+      for (let i = Math.ceil(x / kLook); (i + 1) * kLook <= Math.min(x + w, canvas.width); ++i)
+        if (++seen && !data[(j * width + i) * 4 + 3] && !open.some(([l, t, r, b]) => (i + 1) * kLook > l && i * kLook < r && (j + 1) * kLook > t && j * kLook < b)) ++empty;
+    return empty > 3 && empty * 4 > seen;
+  });
+  if (!lost) return;
+  console.warn('the canvas has lost what was painted from another one');
+  document.documentElement.dataset.bypixels = by_pixels = true;
+  store = null;
+  send('n');
+}
+
 // Only what is new, as web/native/pictures.cpp packs it. Returns what paints it, all at once.
 async function changes(data) {
   const [, moves, keeps1, photos, across, shows] = new Uint16Array(data, 0, 6), keeps = keeps1 - 1, [plain, jpeg] = new Uint32Array(data, 12, 2);
@@ -101,22 +152,20 @@ async function changes(data) {
       const sheet = document.createElement('canvas');
       sheet.width = kKeptAcross * kTile;
       sheet.height = kKeptDown * kTile;
-      store = sheet.getContext('2d');
+      store = sheet.getContext('2d', {willReadFrequently: by_pixels});
       sheet.addEventListener('contextrestored', () => send('n'));
     }
     for (let i = kept; i < shown; i += 3) {
       const to = stored(places[i + 2]);
+      if (by_pixels) {
+        store.putImageData(paint.getImageData(places[i] * kTile, places[i + 1] * kTile, kTile, kTile), to[0], to[1]);
+        continue;
+      }
       store.clearRect(...to);
       store.drawImage(canvas, places[i] * kTile, places[i + 1] * kTile, kTile, kTile, ...to);
     }
     if (moves) {  // all of them go equally far
-      paint.save();
-      paint.beginPath();
-      for (let i = 0; i < moves * 5; i += 5) paint.rect(places[i], places[i + 4], places[i + 2], places[i + 3]);
-      paint.clip();
-      paint.globalCompositeOperation = 'copy';
-      paint.drawImage(canvas, 0, places[4] - places[1]);
-      paint.restore();
+      move(places.subarray(0, moves * 5));
       let [l, t, r, b] = [1e9, 1e9, 0, 0];
       for (let i = 0; i < moves * 5; i += 5) {
         const [x, y, width, height, to] = places.subarray(i, i + 5);
@@ -133,10 +182,18 @@ async function changes(data) {
     const again = [];
     for (let i = shown; i < shown + shows * 3; i += 3) {
       const x = places[i] * kTile, y = places[i + 1] * kTile;
-      paint.clearRect(x, y, kTile, kTile);
-      paint.drawImage(store.canvas, ...stored(places[i + 2]), x, y, kTile, kTile);
+      if (by_pixels) {
+        paint.putImageData(store.getImageData(...stored(places[i + 2])), x, y);
+      } else {
+        paint.clearRect(x, y, kTile, kTile);
+        paint.drawImage(store.canvas, ...stored(places[i + 2]), x, y, kTile, kTile);
+        painted.push([x, y, kTile, kTile]);
+      }
       again.push([x, y, kTile * kTile]);
     }
+    clearTimeout(look);
+    if (painted.length > 500) look_at_painted();
+    else if (painted.length) look = setTimeout(look_at_painted, 200);
     if (!moves) ahead.redrawn([...again, ...tiles.map(([image, x, y]) => [x, y, image.width * image.height]),
                                ...Array.from({length: photos}, (_, i) => [places[i * 2] * kTile, places[i * 2 + 1] * kTile, kTile * kTile])]);
   };
@@ -166,6 +223,7 @@ async function draw(data) {
   }
   if (next.length) ahead.remember();
   if (screen) {
+    painted = [];
     canvas.width = screen[0];
     canvas.height = screen[1];
     canvas.style.width = screen[0] / scale + 'px';
