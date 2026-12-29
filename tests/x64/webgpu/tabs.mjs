@@ -42,7 +42,7 @@ const inside = async tabs => {
     await w.evaluate(() => { const f = Gpu.prototype.send_soon; Gpu.prototype.send_soon = function() { self.drawing = this; return f.call(this); }; });
     await wait(1000);
     all.push(await w.evaluate(() => self.drawing ? {serial: drawing.serial, asked: drawing.asked.length, first: drawing.asked[0], sending: drawing.sending,
-      surfaces: [...drawing.surfaces.keys()], tabs: [...drawing.tabs].map(([n, t]) => [n, t.rests]), afar: [...drawing.afar.values()],
+      surfaces: [...drawing.surfaces.keys()], tabs: [...drawing.tabs].map(([n, t]) => [n, t.rests]), afar: [...drawing.afar.values()], unanswered: [...drawing.unanswered],
       kept: [...drawing.kept].map(([n, k]) => [n, k.heard, ...k.map(p => p.serial)])} : 'nothing is new'));
   }
   for (const t of tabs) all.push(await t.evaluate(() => ({hidden: document.hidden, layers: document.querySelectorAll('#behind canvas').length, ...window.between})));

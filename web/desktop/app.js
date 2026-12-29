@@ -57,13 +57,18 @@ const app = !location.pathname.startsWith('/app/') ? null : (() => {
     if (!channel) {
       me = `${Date.now()} ${Math.random()}`;
       channel = new BroadcastChannel('dockernt-gpu');
-      channel.onmessage = ({data}) => {  // what draws has begun, and has not heard what was said before
-        if (data.begun) for (const [show, {message}] of drawers.get(data.begun)?.shown ?? []) channel.postMessage({...message, show, gpu: data.begun, tab: me, rests: document.hidden});
+      const ask = (gpu, one) => {
+        one.waits = true;
+        channel.postMessage({...one.message, gpu, tab: me, rests: document.hidden});
       };
+      const ask_all = test => { for (const [gpu, {shown}] of drawers) for (const one of shown.values()) if (test(gpu, one)) ask(gpu, one); };
+      channel.onmessage = ({data}) => { if (data.begun) ask_all(gpu => gpu === data.begun); };  // it has not heard what was said before
+      setInterval(() => { if (!document.hidden) ask_all((gpu, one) => one.waits); }, 1000);  // messages get lost (gpu.js)
       new BroadcastChannel(`dockernt-gpu ${me}`).onmessage = ({data}) => {
-        const {gpu, show, width, height, x, y, w, h, stride, pixels} = data, one = drawers.get(gpu)?.shown.get(show);
+        const {gpu, show, surface, width, height, x, y, w, h, stride, pixels} = data, one = drawers.get(gpu)?.shown.get(show);
         if (one) {
           const {canvas, paint} = one;
+          if (surface === one.message.surface) one.waits = false;
           if (canvas.width !== width || canvas.height !== height) canvas.width = width, canvas.height = height;
           paint.putImageData(new ImageData(new Uint8ClampedArray(pixels), stride, h), x, y, 0, 0, w, h);
           to.counted(gpu);
@@ -73,15 +78,15 @@ const app = !location.pathname.startsWith('/app/') ? null : (() => {
       };
       addEventListener('pagehide', () => channel.postMessage({tab: me, bye: true}));
       addEventListener('pageshow', ({persisted}) => { if (persisted) location.reload(); });
-      document.addEventListener('visibilitychange', () => channel.postMessage({tab: me, rests: document.hidden}));
+      document.addEventListener('visibilitychange', () => document.hidden ? channel.postMessage({tab: me, rests: true}) : ask_all(() => true));
     }
     let drawer = drawers.get(gpu);
     if (!drawer) drawers.set(gpu, drawer = {shown: new Map(), postMessage({canvas, ...message}) {
       const {show, hide, turn} = message;
       if (turn) return;  // the wheel: that goes before the program only where the picture is
       if (hide) this.shown.delete(hide);
-      else if (canvas) this.shown.set(show, {message, canvas, paint: canvas.getContext('2d')});
-      else this.shown.get(show).message = message;
+      else if (canvas) this.shown.set(show, {message, canvas, paint: canvas.getContext('2d'), waits: true});
+      else if (show) Object.assign(this.shown.get(show), {message, waits: true});
       channel.postMessage({...message, gpu, tab: me, rests: document.hidden});
     }});
     return drawer;

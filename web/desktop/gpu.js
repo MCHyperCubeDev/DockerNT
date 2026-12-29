@@ -1172,14 +1172,16 @@ class Gpu {
   }
   // ---- the other tabs ----
   // They show windows of the same program (app.js), and get the pixels that are new in them. The next ones go only when a tab has
-  // drawn the last ones, and none while nobody sees it.
-  afar = new Map();     // by tab and name: as in shown, with `news`, the part of the surface that is to be sent, and `sent`
+  // drawn the last ones, and none while nobody sees it. Chromium 159 loses a message now and then, most often while another tab
+  // opens, and tells nobody: what is not answered is sent again.
+  afar = new Map();     // by tab and name: as in shown, with `news`, the part of the surface that is to be sent
+  unanswered = new Map();  // by tab and name: {tries, timer}, for what has been sent
   tabs = new Map();     // by tab: {channel, rests}
   of_tab({tab, bye, rests, seen, show, hide}) {
     if (bye) {
       this.tabs.get(tab)?.channel.close();
       this.tabs.delete(tab);
-      for (const [name, a] of this.afar) if (a.tab === tab) this.afar.delete(name);
+      for (const [name, a] of this.afar) if (a.tab === tab) this.afar.delete(name), this.answered(name);
       return true;
     }
     if (!this.tabs.has(tab)) {
@@ -1187,15 +1189,29 @@ class Gpu {
       this.tabs.set(tab, {channel: new BroadcastChannel(`dockernt-gpu ${tab}`), rests: false});
     }
     if (rests !== undefined) this.tabs.get(tab).rests = rests;
-    if (seen && this.afar.has(`${tab} ${seen}`)) this.afar.get(`${tab} ${seen}`).sent = false;
+    if (seen) this.answered(`${tab} ${seen}`);
     this.send_soon();
     return !show && !hide;
   }
   show_afar({tab, show, hide, surface, x, y, width, height, opaque}) {
-    if (hide) return this.afar.delete(`${tab} ${hide}`);
+    if (hide) return this.afar.delete(`${tab} ${hide}`), this.answered(`${tab} ${hide}`);
     if (!this.tabs.has(tab)) return;
-    this.afar.set(`${tab} ${show}`, {tab, show, surface, x, y, width, height, opaque, news: [x, y, x + width, y + height], sent: this.afar.get(`${tab} ${show}`)?.sent});
+    this.afar.set(`${tab} ${show}`, {tab, show, surface, x, y, width, height, opaque, news: [x, y, x + width, y + height]});
     this.send_soon();
+  }
+  answered(name) {
+    clearTimeout(this.unanswered.get(name)?.timer);
+    this.unanswered.delete(name);
+  }
+  await_answer(name, one) {
+    one.timer = setTimeout(() => {
+      const a = this.afar.get(name);
+      if (this.unanswered.get(name) !== one || !a) return;
+      if (++one.tries > 5) return this.of_tab({tab: a.tab, bye: true});  // it has gone without a word; else it asks anew (app.js)
+      one.timer = 0;
+      a.news = [a.x, a.y, a.x + a.width, a.y + a.height];
+      this.send_soon();
+    }, 1000 << one.tries);
   }
   changed(surface, [l, t, r, b]) {
     for (const a of this.afar.values()) if (a.surface === surface) {
@@ -1209,14 +1225,18 @@ class Gpu {
   send_soon() {  // not with the display's pictures: there are none in a tab that nobody sees
     this.sending ??= setTimeout(() => {
       this.sending = null;
-      for (const a of this.afar.values()) if (a.news && !a.sent && !this.tabs.get(a.tab).rests && this.surfaces.has(a.surface)) this.send_pixels(a);
+      for (const [name, a] of this.afar) {
+        const last = this.unanswered.get(name);
+        if (a.news && (!last || last.timer === 0) && !this.tabs.get(a.tab).rests && this.surfaces.has(a.surface)) this.send_pixels(name, a);
+      }
     });
   }
-  async send_pixels(a) {
+  async send_pixels(name, a) {
     const [l, t, r, b] = a.news, w = r - l, h = b - t, stride = Math.ceil(w / 64) * 64, d = this.device, {channel} = this.tabs.get(a.tab);
-    const {show, x, y, width, height} = a;
+    const {show, surface, x, y, width, height} = a, one = this.unanswered.get(name) ?? {tries: 0};
     a.news = null;
-    a.sent = true;
+    one.timer = null;  // it is being read
+    this.unanswered.set(name, one);
     const pipeline = this.helper(`afar ${a.opaque}`, () => {
       const module = this.shader(Gpu.whole + `@group(0) @binding(0) var t: texture_2d<f32>;
 @group(0) @binding(1) var<uniform> at: vec4<i32>;
@@ -1241,11 +1261,12 @@ class Gpu {
     d.queue.submit([e.finish()]);
     try {
       await buffer.mapAsync(GPUMapMode.READ);
-      channel.postMessage({gpu: this.number, show, width, height, x: l - x, y: t - y, w, h, stride, pixels: buffer.getMappedRange().slice()});
+      channel.postMessage({gpu: this.number, show, surface, width, height, x: l - x, y: t - y, w, h, stride, pixels: buffer.getMappedRange().slice()});
     } catch (e) {  // the tab, or the device, has gone meanwhile
       if (this.tabs.has(a.tab)) this.tell(`for another tab: ${e.message}`);
     } finally {
       for (const o of [buffer, texture, at]) o.destroy();
+      if (this.unanswered.get(name) === one) this.await_answer(name, one);
     }
   }
 

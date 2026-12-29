@@ -50,6 +50,14 @@ try {
     p.on('pageerror', e => log.push(String(e)));
     p.on('crash', () => log.push(`crashed: ${p.url()}`));
   });
+  // Chromium loses messages between tabs now and then: `lose` has the page do so with the next ones that it gets or sends.
+  await context.addInitScript(() => {
+    const p = BroadcastChannel.prototype, say = p.postMessage, hear = Object.getOwnPropertyDescriptor(p, 'onmessage');
+    window.lose = {};
+    const lost = kind => lose[kind] > 0 && lose[kind]--;
+    p.postMessage = function(m) { if (!lost(m.seen ? 'seen' : m.show ? 'show' : 'other')) say.call(this, m); };
+    Object.defineProperty(p, 'onmessage', {set(f) { hear.set.call(this, e => { if (!e.data.pixels || !lost('pixels')) f(e); }); }});
+  });
   const list = await context.newPage();
   await list.goto(url);
   await list.fill('input[type=password]', 'a password');
@@ -74,6 +82,14 @@ try {
   await until('and only there', shows(draws, red, blue));
   await draws.keyboard.press('F7');
   await until('the other way round, too', shows(draws, red, green));
+  for (const kind of ['pixels', 'seen']) {
+    await gets.evaluate(kind => { lose[kind] = 1; }, kind);
+    await gets.keyboard.press('F8');
+    await until(`a message is lost: ${kind}`, () => gets.evaluate(kind => lose[kind] === 0, kind));
+    await until('what is new is seen all the same', shows(gets, red, blue));
+    await gets.keyboard.press('F7');
+    await until('and what is new after that', shows(gets, red, green));
+  }
   await gets.setViewportSize({width: 640, height: 480});
   await until('a tab with another size', shows(gets, red, green));
   await gets.reload();
@@ -84,6 +100,7 @@ try {
   await until('when the tab that draws is closed, the other one does it', shows(gets, red, blue));
   if (told.match(/drawn by/g).length !== before + 1 || workers(gets) !== 1) throw new Error('it is not drawn there');
   const back = await context.newPage();
+  await back.addInitScript(() => { lose.show = 1; });  // it asks again
   await back.goto(`${url}app/${Number(new URL(gets.url()).pathname.split('/')[2]) === 101 ? 102 : 101}?gpu=any`);
   await until('and gives the first window its pictures', shows(back, red, blue));
   const desktop = await context.newPage();

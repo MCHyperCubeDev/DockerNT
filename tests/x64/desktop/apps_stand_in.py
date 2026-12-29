@@ -262,6 +262,8 @@ class Client:
                 known(self.window)
             elif line == 'k 118 1':  # F7: it draws again
                 painter.paint(self.window, (0, 1, 0, 1))
+            elif line == 'k 119 1':  # F8: as it was
+                painter.paint(self.window, (0, 0, 1, 1))
             elif line == 'k 114 1':  # F3: it opens another window, some time later
                 threading.Timer(0.2, opened, ('第二个窗口', 'C:\\Windows\\notepad.exe', 0xA02080)).start()
             elif line == 'k 115 1':  # F4: it closes
