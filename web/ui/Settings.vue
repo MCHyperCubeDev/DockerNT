@@ -7,7 +7,10 @@ const PAGES = [
   {Tag: 'about', Content: text('About', '关于'), Icon: '\uE946'},
 ];
 const WHY = {
-  public: text('While this is public, nothing can be set here.', '公共模式下不能在网页里修改设置。'),
+  password: text('That is not the password.', '密码不对。'),
+  wait: text('Too many tries. Wait a few seconds.', '尝试次数太多，请等几秒再试。'),
+  admin: text('The administrator\'s password needs 8 characters or more, and to be another than that of the desktop.', '管理密码至少 8 位，并且不能和桌面密码相同。'),
+  links: text('The storage has no hard links, which a public desktop needs.', '这里的存储不支持硬链接，无法使用公共模式。'),
   fixed: text('This was turned off where dockerNT is started.', '这一项已在启动 dockerNT 的地方关闭。'),
 };
 // The languages' own names for a time zone, as the browser has them.
@@ -25,20 +28,22 @@ function zone_name(zone) {
 <script setup>
 // What can be set, for this browser and for the server: web/desktop/settings.py has the other side. The layout is WinUIonWeb's
 // own for this: NavigationView with a page of SettingsCards.
-import {computed, onMounted, ref, shallowRef} from 'vue';
-import {AcrylicBrush, Border, Button, ComboBox, Expander, InfoBar, NavigationView, ProgressRing, ScrollViewer, SettingsCard, TextBlock, ToggleSwitch} from 'winuionweb';
+import {computed, onMounted, reactive, ref, shallowRef} from 'vue';
+import {AcrylicBrush, Border, Button, ComboBox, InfoBar, NavigationView, NumberBox, PasswordBox, ProgressRing, ScrollViewer, SettingsCard, TextBlock, ToggleSwitch} from 'winuionweb';
 
 const page = shallowRef(PAGES.find(p => p.Tag === location.hash.slice(1)) ?? PAGES[0]);
 const state = shallowRef(null), error = ref(''), restarting = ref(false), restarted = ref(false), paper = ref(''), leave = ref();
 const version = ref(0);  // the switches are made anew when the server has refused what they show
 const zones = shallowRef([]);
+const typed = ref(''), key = ref('');  // the password that who may come in is changed with: typed, and found to be right
+const want = reactive({public: false, minutes: 5, open: false, admin: ''}), applied = ref(false);
 
 // Where this was opened from. Only our own pages.
 const from = new URLSearchParams(location.search).get('from') ?? '/';
 const back = () => location.assign(/^\/(apps|app\/(start\/)?\w+)?(\?[\w=&.-]*)?$/.test(from) ? from : '/');
 
-async function ask(what, options) {
-  const answer = await fetch(`/settings/${what}`, {cache: 'no-store', headers: {'X-WebNT': '1'}, ...options});
+async function ask(what, body) {
+  const answer = await fetch(`/settings/${what}`, {cache: 'no-store', headers: {'X-WebNT': '1'}, ...body && {method: 'POST', body: JSON.stringify({password: key.value, ...body})}});
   if (answer.status === 401) location.reload();
   if (!answer.ok) throw new Error(await answer.text() || `HTTP ${answer.status}`);
   return answer;
@@ -56,11 +61,32 @@ async function change(name, value) {
   error.value = '';
   restarted.value = false;
   try {
-    state.value = {...state.value, ...await (await ask('state', {method: 'POST', body: JSON.stringify({[name]: value})})).json()};
+    state.value = {...state.value, ...await (await ask('state', {set: {[name]: value}})).json()};
   } catch (e) {
-    error.value = WHY[e.message] ?? text(`This could not be saved: ${e.message}`, `没有保存成功：${e.message}`);
+    refused(e);
     await look();
     ++version.value;
+  }
+}
+function refused(e) {
+  if (e.message === 'password') key.value = '';
+  error.value = WHY[e.message] ?? text(`This could not be done: ${e.message}`, `没有成功：${e.message}`);
+}
+async function unlock() {
+  error.value = '';
+  try {
+    await ask('unlock', {password: typed.value});
+    key.value = typed.value;
+  } catch (e) {
+    refused(e);
+  }
+  typed.value = '';
+}
+async function again(began, seconds) {
+  for (const until = Date.now() + seconds * 1000; state.value.began === began;) {
+    if (Date.now() > until) throw new Error(text('Windows takes long to end. A program may be waiting for an answer on the desktop.', 'Windows 迟迟没有结束，可能有程序正在桌面上等你回答。'));
+    await new Promise(r => setTimeout(r, 1000));
+    await look();
   }
 }
 async function restart() {
@@ -68,23 +94,40 @@ async function restart() {
   restarting.value = true;
   error.value = '';
   try {
-    await ask('restart', {method: 'POST'});
-    for (const until = Date.now() + 120000; state.value.began === began;) {
-      if (Date.now() > until) throw new Error(text('Windows takes long to end. A program may be waiting for an answer on the desktop.', 'Windows 迟迟没有结束，可能有程序正在桌面上等你回答。'));
-      await new Promise(r => setTimeout(r, 1000));
-      await look();
-    }
+    await ask('restart', {});
+    await again(began, 120);
     restarted.value = true;
   } catch (e) {
-    error.value = WHY[e.message] ?? e.message;
+    refused(e);
+  }
+  restarting.value = false;
+}
+function as_it_is() {
+  Object.assign(want, {public: state.value.public, minutes: state.value.minutes, open: state.value.public && state.value.open, admin: ''});
+}
+async function apply() {
+  const {began} = state.value, admin = want.admin;
+  restarting.value = true;
+  error.value = '';
+  applied.value = false;
+  try {
+    const now = await (await ask('state', {set: {public: want.public, minutes: want.minutes, open: want.public && want.open, ...admin && {admin}}})).json();
+    if (admin) key.value = admin;
+    if (now.again) await again(began, 300);
+    else state.value = now;
+    as_it_is();
+    applied.value = true;
+  } catch (e) {
+    refused(e);
   }
   restarting.value = false;
 }
 
-const locked = computed(() => !state.value || state.value.public !== null);
+const locked = computed(() => !state.value || state.value.public && !key.value);
+const needs_admin = computed(() => want.public && !want.open && !state.value.admin);
+const changed = computed(() => want.admin || want.public !== state.value.public || want.public && (want.minutes !== state.value.minutes || want.open !== state.value.open));
 const can = name => !locked.value && !state.value.fixed.includes(name);
 const about = (name, what) => state.value?.fixed.includes(name) ? `${what} ${WHY.fixed}` : what;
-const minutes = computed(() => Math.round(state.value.public / 6) / 10);
 
 // Of this browser: web/desktop/desktop.js reads it.
 const saving = ref(false);
@@ -102,6 +145,7 @@ function choose(item) {
 const go = path => location.assign(path);
 onMounted(async () => {
   await look();
+  if (state.value) as_it_is();
   const answer = await fetch('/settings/wallpaper').catch(() => null);
   if (answer?.ok) paper.value = '/settings/wallpaper';
 });
@@ -122,7 +166,17 @@ const on = {OnContent: text('On', '开'), OffContent: text('Off', '关')};
       <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
         <div class="cards">
           <InfoBar v-if="error" id="error" :IsOpen="true" :IsClosable="false" Severity="Error" :Message="error" />
-          <InfoBar v-if="state?.public != null && page.Tag !== 'about'" id="public" :IsOpen="true" :IsClosable="false" Severity="Informational" :Message="WHY.public" />
+          <InfoBar v-if="state && !state.key && page.Tag !== 'about'" id="shut" :IsOpen="true" :IsClosable="false" Severity="Warning"
+                   :Message="text('Visitors know the password of the desktop, and there is none for the administrator yet. Start dockerNT with DOCKERNT_PUBLIC=0 once and set one here.', '访客也知道桌面密码，而管理密码还没有设置。请先用 DOCKERNT_PUBLIC=0 启动一次，再到这里设置。')" />
+          <form v-else-if="state && !key && (page.Tag === 'access' || state.public && page.Tag !== 'about')" class="first" @submit.prevent="unlock">
+            <SettingsCard id="unlock" :Header="state.key === 'own' ? text('The administrator\'s password', '管理密码') : text('The password of the desktop', '桌面密码')" HeaderIcon="&#xE72E;"
+                          :Description="state.public ? text('While this is public, nothing is changed without it', '公共模式下，输入后才能修改设置') : text('Type it to change what is below', '输入后才能修改下面的选项')">
+              <div class="row">
+                <PasswordBox v-model:Password="typed" Width="200" />
+                <Button Style="AccentButtonStyle" :IsEnabled="!!typed" @Click="unlock">{{ text('Unlock', '解锁') }}</Button>
+              </div>
+            </SettingsCard>
+          </form>
           <ProgressRing v-if="!state && !error" :IsActive="true" />
 
           <template v-if="state && page.Tag === 'display'">
@@ -159,28 +213,30 @@ const on = {OnContent: text('On', '开'), OffContent: text('Off', '关')};
           </template>
 
           <template v-if="state && page.Tag === 'access'">
-            <SettingsCard id="is-public" :Header="text('Public desktop', '公共模式')" HeaderIcon="&#xE716;"
-                          :Description="text('Undoes what visitors have done when everybody has gone', '所有人离开后，自动还原访客的改动')">
-              <TextBlock :Text="state.public == null ? on.OffContent : text(`On, after ${minutes} minutes`, `开，断开 ${minutes} 分钟后还原`)" />
+            <SettingsCard :Header="text('Public desktop', '公共模式')" HeaderIcon="&#xE716;"
+                          :Description="state.held ? WHY.fixed : text('Undoes what visitors have done when everybody has gone. It goes back to Windows as it is when this is turned on.', '所有人离开后，自动还原访客的改动。还原到打开公共模式那一刻的 Windows。')">
+              <ToggleSwitch id="is-public" :IsOn="want.public" :IsEnabled="!!key && !state.held && !restarting" v-bind="on" @update:IsOn="v => want.public = v" />
             </SettingsCard>
-            <SettingsCard id="asks" :Header="text('Password', '进入桌面的密码')" HeaderIcon="&#xE8D7;"
-                          :Description="text('Whoever is in can use all of Windows, and its network', '能进入的人可以使用整个 Windows 和它的网络')">
-              <TextBlock :Text="state.password ? text('Asked for', '需要') : text('Not asked for', '不需要')" />
+            <SettingsCard :Header="text('Minutes until then', '断开几分钟后还原')" HeaderIcon="&#xE917;" :Description="text('Who comes back within them finds everything as it was', '在这段时间内回来，一切保持原样')">
+              <NumberBox id="minutes" :Value="want.minutes" :Minimum="1" :Maximum="1440" SpinButtonPlacementMode="Inline" Width="140" :IsEnabled="!!key && want.public && !restarting"
+                         @update:Value="v => want.minutes = Math.min(1440, Math.max(1, Math.round(v) || 5))" />
             </SettingsCard>
-            <Expander id="how" :Header="text('How to change these', '怎样修改这两项')" HeaderIcon="&#xE756;"
-                      :Description="text('Only where dockerNT is started, not on this page', '只能在启动 dockerNT 的地方改，网页里改不了')">
-              <div class="how">
-                <TextBlock TextWrapping="Wrap" :Text="text('On a platform, set these environment variables and deploy again:', '部署在平台上：设置下面的环境变量，然后重新部署。')" />
-                <TextBlock TextWrapping="Wrap" :Text="text('On your own computer, stop dockerNT, set them in a command prompt, and start it there:', '在自己电脑上：先停止 dockerNT，在命令行里设置后再从那里启动。')" />
-                <pre>{{ text('DOCKERNT_PUBLIC=1            public\nDOCKERNT_PUBLIC_MINUTES=5    after how many minutes\nDOCKERNT_NO_PASSWORD=1       no password, only when public',
-                              'DOCKERNT_PUBLIC=1            打开公共模式\nDOCKERNT_PUBLIC_MINUTES=5    断开几分钟后还原\nDOCKERNT_NO_PASSWORD=1       不要密码（只在公共模式有效）') }}</pre>
-                <pre>Windows   set DOCKERNT_PUBLIC=1
-          dockernt.cmd
-Linux     DOCKERNT_PUBLIC=1 bash dockernt.sh</pre>
-              </div>
-            </Expander>
+            <SettingsCard :Header="text('Ask visitors for the password', '访客需要输入桌面密码')" HeaderIcon="&#xE8D7;"
+                          :Description="text('Can only be turned off for a public desktop. Whoever finds the address can then use Windows and its network.', '只有公共模式能关闭。关闭后，知道网址的人都能使用这个 Windows 和它的网络。')">
+              <ToggleSwitch id="asks" :IsOn="!want.public || !want.open" :IsEnabled="!!key && want.public && !restarting" v-bind="on" @update:IsOn="v => want.open = !v" />
+            </SettingsCard>
+            <SettingsCard v-if="key" :Header="state.admin ? text('Another administrator\'s password', '更换管理密码') : text('A password for the administrator', '单独的管理密码')" HeaderIcon="&#xE8D7;"
+                          :Description="needs_admin ? text('Needed here: visitors are given that of the desktop. 8 characters or more.', '必须设置，因为访客会知道桌面密码。至少 8 位。') : text('Only for this page, 8 characters or more. Leave it empty to keep it as it is.', '只用于修改设置，至少 8 位。留空则不变。')">
+              <PasswordBox id="admin" v-model:Password="want.admin" Width="200" :IsEnabled="!restarting" />
+            </SettingsCard>
+            <SettingsCard v-if="key" :Header="text('Apply', '应用')" HeaderIcon="&#xE777;"
+                          :Description="text('Windows restarts if who may come in changes: programs that are open are closed. When it was public, what visitors have done is undone.', '公共模式的改动会重启 Windows，打开的程序会关闭。如果之前是公共模式，访客的改动会被还原。')">
+              <ProgressRing v-if="restarting" :IsActive="true" Width="20" Height="20" MinWidth="20" MinHeight="20" />
+              <Button id="apply" Style="AccentButtonStyle" :IsEnabled="!!changed && !restarting && (!needs_admin || want.admin.length >= 8)" @Click="apply">{{ text('Apply', '应用') }}</Button>
+            </SettingsCard>
+            <InfoBar v-if="applied && !changed" id="applied" :IsOpen="true" :IsClosable="false" Severity="Success" :Message="text('Done.', '已生效。')" />
             <form ref="leave" method="post" action="/logout" @submit.prevent>
-              <SettingsCard v-if="state.password" :Header="text('Log out', '退出登录')" :Description="text('In this browser', '只影响这个浏览器')" HeaderIcon="&#xF3B1;" :IsClickEnabled="true" :IsActionIconVisible="false" id="logout" @Click="leave.submit()" />
+              <SettingsCard v-if="!state.open" :Header="text('Log out', '退出登录')" :Description="text('In this browser', '只影响这个浏览器')" HeaderIcon="&#xF3B1;" :IsClickEnabled="true" :IsActionIconVisible="false" id="logout" @Click="leave.submit()" />
             </form>
           </template>
 
@@ -207,7 +263,7 @@ Linux     DOCKERNT_PUBLIC=1 bash dockernt.sh</pre>
 .cards > :deep(.win-settings-card) { margin-bottom: 0 }
 .cards > :deep(.win-text-block:not(:first-child)) { margin-top: 20px }
 form { margin-top: 20px }
-.how { display: grid; gap: 12px }
-pre { margin: 0; font: 12px/18px Consolas, "Cascadia Mono", monospace; white-space: pre-wrap; overflow-wrap: anywhere }
+.first { margin: 0 }
+.row { display: flex; flex-wrap: wrap; gap: 8px }
 @media (max-width: 640px) { .cards { padding: 12px 16px 32px } }
 </style>

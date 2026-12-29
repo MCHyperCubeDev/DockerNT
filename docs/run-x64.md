@@ -79,7 +79,11 @@ Inside Windows the names that were PocketNT's, such as the card's, are dockerNT'
 *Settings* in the ball, and the gear over the list of programs, open `/settings`: whether to try UDP, whether programs draw with the graphics card,
 Windows' time zone, which counts from its next start on, and a button for that. These are of the server, for everybody, and are kept in
 `settings.json` beside Windows. *Save mobile data* is of the browser alone. What `DOCKERNT_UDP=0` or `DOCKERNT_GPU=0` turns off cannot be turned on there.
-The page also says whether the desktop is public and asks for a password. It cannot change that, and while the desktop is public it changes nothing at all.
+
+Under *Access* the desktop is made public, see below, with the minutes until it goes back and whether visitors need the password. This takes the password
+of the desktop once more, or one of its own if you set one there; it has to be set when visitors are given that of the desktop. While the desktop is
+public, nothing on the page is changed without it. *Apply* starts Windows again. What is set there counts from then on, whatever the environment says, but
+`DOCKERNT_PUBLIC=0` always turns it off. Who has forgotten the password of its own starts once with that, and sets another with the desktop's.
 
 ## The graphics card
 
@@ -129,7 +133,7 @@ then on. Of the sources a platform has `download` and an uploaded file.
 | `TZ` | the time zone, such as `Asia/Shanghai`; without it UTC |
 | `DOCKERNT_GPU` | `0`: the processor always draws |
 | `DOCKERNT_UDP` | `0`: the desktop goes over TCP only |
-| `DOCKERNT_PUBLIC` | `1`: Windows goes back to what it was when everybody has gone, see below |
+| `DOCKERNT_PUBLIC` | `1`: Windows goes back to what it was when everybody has gone, see below; `0`: never, whatever the page of the settings says. This and the next two are easier set on that page |
 | `DOCKERNT_PUBLIC_MINUTES` | after how many minutes, 5 if nothing is said |
 | `DOCKERNT_NO_PASSWORD` | `1`, only with `DOCKERNT_PUBLIC`: the desktop needs no password |
 | `DOCKERNT_TURN_KEY_ID`, `DOCKERNT_TURN_KEY` | a TURN key of Cloudflare Realtime: a relay for UDP, see below |
@@ -157,19 +161,19 @@ not been tried with Windows.
 
 ## A public desktop
 
-With `DOCKERNT_PUBLIC=1` among the platform's settings (its console; the page cannot change it) whatever visitors do is undone when nobody has had the
+When this is turned on, on the page of the settings under *Access* or with `DOCKERNT_PUBLIC=1` among the platform's settings, whatever visitors do is undone when nobody has had the
 desktop, a program's tab or the list of programs open for 5 minutes: files, settings, installed programs. It is also undone whenever the
 container starts.
 
-- What it goes back to is Windows as it is when this is turned on. So first install and set up what visitors are to find, without the
-  setting, and leave nothing private there, such as a browser that is logged in somewhere. A Windows that has never run is started once
+- What it goes back to is Windows as it is when this is turned on. So first install and set up what visitors are to find, before
+  it is turned on, and leave nothing private there, such as a browser that is logged in somewhere. A Windows that has never run is started once
   before the page comes.
-- To change it, take the setting away and deploy again: what visitors have done is undone, and from then on everything stays. Then turn
+- To change it, turn it off, where it was turned on: what visitors have done is undone, and from then on everything stays. Then turn
   it on again.
 - Nothing is downloaded or installed again for that. Only the files that programs write to are kept a second time, so it takes
   little room, and as long as looking through the names of all files; then the desktop starts. The storage has to have hard links.
 - Who comes back within the 5 minutes, or comes while somebody else is there, finds what the last one has left.
-- `DOCKERNT_NO_PASSWORD=1` lets everybody in who finds the address: they can run any program, with the network of the server. The setup
+- Without the password (`DOCKERNT_NO_PASSWORD=1`) everybody gets in who finds the address, and can run any program, with the network of the server. The setup
   page asks for the password all the same.
 - This is for tidiness. It is no protection from programs that attack the kernel itself: those can change what it goes back to.
 

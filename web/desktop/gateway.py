@@ -99,6 +99,7 @@ STAY = 30 * 24 * 3600     # seconds until the password is asked for again
 QUIET = 0.25            # seconds without a new picture until rough ones are made better, a few at a time
 SAVING = 20             # pictures a second at most for a browser that asks for fewer
 EVERYBODY_GONE = 76     # what this ends with then, for launch/public.py
+ACCESS_CHANGED = 77     # and when who may come in was changed: launch/entry.sh starts all again
 ASKED, DEAD = 15, 60    # seconds: how often a browser is asked whether it is still there, and after how long without an answer it is not
 MOST = 1 << 20          # bytes in one message from the browser: the clipboard's text is the longest
 STRIPS = max(1, min(4, os.cpu_count() or 1))  # of a large picture, packed at the same time
@@ -873,6 +874,7 @@ class Gateway:
         self.present = set()   # the connections of the pages that show the desktop, a program or the list of them
         self.left = None       # when the last of them went
         self.settings = Settings()
+        self.settings.password = password
 
     async def answer(self, writer, status, body=b'', kind='text/plain; charset=utf-8', more=(), cache='no-store'):
         head = [f'HTTP/1.1 {status} {http.HTTPStatus(status).phrase}', f'Content-Type: {kind}', f'Content-Length: {len(body)}',
@@ -944,7 +946,7 @@ class Gateway:
                 await self.answer(writer, 200)
                 writer.close()
                 os._exit(75)  # who started us starts Windows and us again (scripts/run_desktop_x64.sh)
-        if path in ('/settings/state', '/settings/restart') and method == 'POST' and self.name:
+        if path in ('/settings/state', '/settings/restart', '/settings/unlock') and method == 'POST' and self.name:
             return await self.set(reader, writer, path, headers)
         if method != 'GET':
             return await self.answer(writer, 405)
@@ -1010,19 +1012,28 @@ class Gateway:
         if headers.get('x-webnt') != '1':  # a page of another site cannot send it
             return await self.answer(writer, 403)
         try:
+            length = int(headers.get('content-length', '0'))
+            if not 0 < length <= 4096:
+                raise ValueError('too long')
+            asked = json.loads(await asyncio.wait_for(reader.readexactly(length), 10))
+            if not isinstance(asked, dict):
+                raise ValueError('no such setting')
+            what = asked.get('set', {})
+            if path == '/settings/unlock' or self.settings.needs_key(what if isinstance(what, dict) else ()):
+                if not await self.may_try():
+                    return await self.answer(writer, 429, b'wait')
+                if not self.settings.opens(asked.get('password')):
+                    raise PermissionError('password')
+            if path == '/settings/unlock':
+                return await self.answer(writer, 200)
             if path == '/settings/restart':
-                if self.settings.public is not None:
-                    raise PermissionError('public')
                 session = Session(self.name)
                 try:
                     await session.send(RESTART)
                 finally:
                     session.close()
                 return await self.answer(writer, 202)
-            length = int(headers.get('content-length', '0'))
-            if not 0 < length <= 4096:
-                raise ValueError('too long')
-            self.settings.change(json.loads(await asyncio.wait_for(reader.readexactly(length), 10)))
+            again = self.settings.change(what)
         except ValueError as e:
             return await self.answer(writer, 400, str(e).encode())
         except PermissionError as e:
@@ -1031,7 +1042,11 @@ class Gateway:
             return await self.answer(writer, 500, e.strerror.encode())
         except OSError as e:
             return await self.answer(writer, 500, (e.strerror or str(e)).encode())
-        await self.answer(writer, 200, json.dumps(self.settings.told()).encode(), 'application/json')
+        await self.answer(writer, 200, json.dumps({**self.settings.told(), 'again': again}).encode(), 'application/json')
+        if again and self.settings.file:
+            writer.close()
+            await asyncio.sleep(0.2)
+            os._exit(ACCESS_CHANGED)
 
     async def wallpaper(self):
         """The picture of the desktop, for the page of the settings: pntshell.exe tells every connection where it is."""
@@ -1054,6 +1069,16 @@ class Gateway:
         finally:
             session.close()
 
+    async def may_try(self):
+        """One try a second, whoever asks: a password cannot be guessed, and the user hardly notices."""
+        now = time.monotonic()
+        self.wrong, wait = max(self.wrong, now) + 1, max(0.0, self.wrong - now)
+        if wait > 5:
+            self.wrong -= 1
+            return False
+        await asyncio.sleep(wait)
+        return True
+
     async def login(self, reader, writer, headers):
         length = int(headers.get('content-length', '0'))
         if not 0 <= length <= 4096:
@@ -1062,13 +1087,8 @@ class Gateway:
         to = form.get('to', [''])[0]
         if not re.fullmatch(f'(?:{INSIDE.pattern}|/)' + r'(?:\?[\w=&.%/-]*)?', to):
             to = '/'
-        # One try a second, whoever asks: the password cannot be guessed, and the user hardly notices.
-        now = time.monotonic()
-        self.wrong, wait = max(self.wrong, now) + 1, max(0.0, self.wrong - now)
-        if wait > 5:
-            self.wrong -= 1
+        if not await self.may_try():
             return await self.answer(writer, 429, b'Too many tries. Wait a few seconds.')
-        await asyncio.sleep(wait)
         if not hmac.compare_digest(form.get('password', [''])[0].encode(), self.password.encode()):
             return await self.answer(writer, 303, more=[f'Location: {to}#wrong'])
         # A proxy in front of this may be what has the certificate.

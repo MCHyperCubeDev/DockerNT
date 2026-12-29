@@ -1,5 +1,5 @@
 // The page of the settings (web/desktop/settings.py, web/ui/Settings.vue) in a real browser, against apps_stand_in.py: what is kept, what the
-// environment has the last word on, and that nobody can set anything while it is public.
+// environment has the last word on, and that who may come in is only changed with the password for that.
 //   node tests/x64/desktop/settings.mjs [folder that has node_modules/playwright [folder for pictures]]
 import {execFileSync, spawn} from 'node:child_process';
 import {createRequire} from 'node:module';
@@ -26,7 +26,7 @@ host.stdout.on('data', d => told += d);
 const kept = () => JSON.parse(fs.readFileSync(file, 'utf8'));
 let gateway;
 async function serve(more = {}, ...options) {
-  if (gateway) {
+  if (gateway && gateway.exitCode === null) {
     const ended = new Promise(r => gateway.on('exit', r));
     gateway.kill();
     await ended;
@@ -59,9 +59,16 @@ try {
 
   const cookie = (await context.cookies()).map(c => `${c.name}=${c.value}`).join('; ');
   const post = (body, headers = {'x-webnt': '1'}, what = 'state') => fetch(`${url}settings/${what}`, {method: 'POST', body, headers: {cookie, ...headers}}).then(r => r.status);
-  assert.equal(await post('{"udp":false}', {}), 403);
+  const set = (what, password) => post(JSON.stringify({set: what, password}));
+  assert.equal(await post('{"set":{"udp":false}}', {}), 403);
   assert.equal(await post('', {}, 'restart'), 403);
-  for (const bad of ['', '[]', '{}', '{"udp":0}', '{"public":false}', '{"zone":"../../etc/passwd"}', '{"zone":["Asia/Tokyo"]}', '{"udp":false,"password":"x"}']) assert.equal(await post(bad), 400, bad);
+  for (const bad of ['', '[]', '{}', '{"set":[]}', '{"set":{"udp":0}}', '{"set":{"zone":"../../etc/passwd"}}', '{"set":{"zone":["Asia/Tokyo"]}}', '{"set":{"udp":false,"x":"x"}}']) assert.equal(await post(bad), 400, bad);
+  const visitors = {public: true, minutes: 7, open: true};
+  for (const wrong of [undefined, '', 'another one', 5]) assert.equal(await set(visitors, wrong), 403);
+  for (const bad of [{public: true}, {...visitors, minutes: 0}, {...visitors, minutes: true}, {...visitors, open: false}, {...visitors, open: false, admin: 'a password'}, {admin: 'short'}, {admin: {salt: '', hash: ''}}]) {
+    assert.equal(await set(bad, 'a password'), 400, JSON.stringify(bad));
+    await new Promise(r => setTimeout(r, 1000));  // one try a second
+  }
   assert.ok(!fs.existsSync(file));
   console.log('ok      nothing for another site, and nothing that is no setting');
 
@@ -78,7 +85,7 @@ try {
   await page.click('#zone');
   await page.locator('[role=option]', {hasText: '上海'}).or(page.locator('[role=option]', {hasText: 'Shanghai'})).first().click();
   await until('the time zone', () => kept().zone === 'Asia/Shanghai');
-  assert.equal(String(execFileSync('python3', [path.join(web, 'settings.py'), file])).trim(), 'Asia/Shanghai');
+  assert.equal(String(execFileSync('python3', [path.join(web, 'settings.py'), file, 'zone'])).trim(), 'Asia/Shanghai');
   await page.waitForSelector('#needed');
   await picture('time');
   await page.click('#restart');
@@ -90,9 +97,69 @@ try {
   await page.reload();
   await page.waitForSelector('text=时区');
   assert.match(await page.locator('#zone').innerText(), /UTC\+08:00/);
+
+  // Public, from the page: the gateway ends with 77 for launch/entry.sh.
   await open('访问权限');
-  await page.click('#how');
+  await page.waitForSelector('#is-public [role=switch][aria-disabled=true], #is-public[role=switch][aria-disabled=true]');
+  assert.equal(await page.locator('#apply').count(), 0);
+  const type = async (where, what) => page.fill(`${where} input`, what);
+  await type('#unlock', 'not this one');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('#error');
+  await type('#unlock', 'a password');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('#apply');
+  await flip('is-public');
+  await flip('asks');
   await picture('access');
+  const ended = new Promise(r => gateway.on('exit', r));
+  await page.click('#apply');
+  assert.equal(await ended, 77);
+  const access = () => String(execFileSync('python3', [path.join(web, 'settings.py'), file, 'access'])).trim();
+  assert.equal(access(), '1 5 1');
+  await serve({}, '--public', '300', '--no-password');
+  await page.waitForSelector('#applied', {timeout: 20000});
+  console.log('ok      public, and all starts again for it');
+  // Visitors cannot change anything, and the password goes on being what it takes.
+  const before = fs.readFileSync(file, 'utf8');
+  for (const what of [{udp: true}, {gpu: true}, {zone: ''}, {public: false, minutes: 5, open: false}]) {
+    assert.equal(await set(what), 403);
+    await new Promise(r => setTimeout(r, 1000));
+  }
+  const asked = told.split('U 9 0').length;
+  assert.equal(await post('{}', undefined, 'restart'), 403);
+  assert.equal(told.split('U 9 0').length, asked);
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+  await page.reload();
+  await page.waitForSelector('#unlock');
+  await picture('public');
+  await new Promise(r => setTimeout(r, 2000));
+  await type('#unlock', 'a password');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('#apply');
+  // With the password for visitors there has to be one of its own.
+  await flip('asks');
+  assert.equal(await page.locator('#apply:is(:disabled, .is-disabled, [aria-disabled=true])').count(), 1);
+  await type('#admin', 'only for me');
+  await picture('admin');
+  const over = new Promise(r => gateway.on('exit', r));
+  await page.click('#apply');
+  assert.equal(await over, 77);
+  assert.equal(access(), '1 5 0');
+  assert.ok(!fs.readFileSync(file, 'utf8').includes('only for me'));
+  await serve({}, '--public', '300');
+  await page.waitForSelector('#applied', {timeout: 20000});
+  assert.equal(await set({udp: true}, 'a password'), 403);
+  await new Promise(r => setTimeout(r, 1000));
+  assert.equal(await set({udp: true}, 'only for me'), 200);
+  await flip('is-public');
+  const off = new Promise(r => gateway.on('exit', r));
+  await page.click('#apply');
+  assert.equal(await off, 77);
+  assert.equal(access().split(' ')[0], '0');
+  await serve();
+  await page.waitForSelector('#applied', {timeout: 20000});
+  console.log('ok      with a password of its own, and not public again');
   await open('关于');
   await picture('about');
   await page.locator('.win-nav-back-button').click();
@@ -113,30 +180,33 @@ try {
   await small.waitForSelector('#udp');
   await small.waitForSelector('#wallpaper');
   await picture('phone', small);
+  await small.goto(`${url}settings#access`);
+  await small.reload();
+  await small.waitForSelector('#unlock');
+  await picture('phone-access', small);
   assert.ok(await small.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'wider than the phone');
 
   // What the environment turns off stays off.
   await serve({WEBNT_UDP: '0'});
-  assert.equal(await post('{"udp":true}'), 403);
-  assert.equal(await post('{"gpu":false}'), 200);
+  assert.equal(await set({udp: true}), 403);
+  assert.equal(await set({gpu: false}), 200);
   await page.goto(`${url}settings`);
   await page.waitForSelector('#udp.is-disabled, #udp .is-disabled, #udp [aria-disabled=true], #udp [disabled], #udp[aria-disabled=true]');
   console.log('ok      what is turned off where it is started stays off');
 
-  await serve({}, '--public', '300', '--no-password');
-  const before = fs.readFileSync(file, 'utf8');
-  for (const body of ['{"udp":true}', '{"gpu":true}', '{"zone":""}']) assert.equal(await post(body), 403);
-  const asked = told.split('U 9 0').length;
-  assert.equal(await post('', undefined, 'restart'), 403);
-  assert.equal(told.split('U 9 0').length, asked);
-  assert.equal(fs.readFileSync(file, 'utf8'), before);
+  // Public where it is started, with the password that visitors have, and none of its own: nobody can change it. DOCKERNT_PUBLIC=0 lets one in again.
+  fs.writeFileSync(file, '{}');
+  await serve({WEBNT_PUBLIC: '1'}, '--public', '300');
+  assert.equal(await set({udp: true}, 'a password'), 403);
   await page.goto(`${url}settings#access`);
   await page.reload();
-  await page.waitForSelector('#public');
-  assert.match(await page.locator('#is-public').innerText(), /断开 5 分钟后还原/);
-  assert.match(await page.locator('#asks').innerText(), /不需要/);
-  await picture('public');
-  console.log('ok      while it is public nothing can be set');
+  await page.waitForSelector('#shut');
+  fs.writeFileSync(file, JSON.stringify({admin: {salt: 'a', hash: 'forgotten'}}));
+  await serve({WEBNT_PUBLIC: '0'});
+  assert.equal(await set(visitors, 'a password'), 403);  // it stays off
+  await new Promise(r => setTimeout(r, 1000));
+  assert.equal(await set({admin: 'a new one'}, 'a password'), 200);
+  console.log('ok      what is said where it is started');
 } finally {
   await browser.close();
   gateway?.kill();

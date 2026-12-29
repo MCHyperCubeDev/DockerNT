@@ -43,6 +43,8 @@ complete() { [[ -f $root/Windows/SysWOW64/ntdll.dll ]]; }
 
 on() { [[ ${!1:-} =~ ^(1|[yY]es|[tT]rue|[oO]n|YES|TRUE|ON)$ ]]; }
 
+off() { [[ ${!1:-} =~ ^(0|[nN]o|[fF]alse|[oO]ff|NO|FALSE|OFF)$ ]]; }
+
 # Before something is added to Windows for good, or when it is no longer public: what others have left goes, and what it goes back to.
 end_public() {
     [[ -d $root.pristine ]] || return 0
@@ -258,12 +260,19 @@ setup | setup-x86)
 run)
     [[ -d $root ]] || { echo "There is no Windows yet." >&2; exit 1; }
     complete || { echo "The installed Windows has no part for 32-bit programs: setup-x86 or x86 adds it." >&2; exit 1; }
-    minutes=${WEBNT_PUBLIC_MINUTES:-5}
-    if on WEBNT_PUBLIC; then
+    minutes=${WEBNT_PUBLIC_MINUTES:-5} public='' open=''
+    if on WEBNT_PUBLIC; then public=1; fi
+    if on WEBNT_NO_PASSWORD; then open=1; fi
+    # What was set on the page counts, unless DOCKERNT_PUBLIC=0 says that it is not public.
+    if ! off WEBNT_PUBLIC && set_there=$(python3 "$here/web/desktop/settings.py" "$data/settings.json" access) && [[ $set_there ]]; then
+        read -r public minutes open <<< "$set_there"
+        public=${public#0} open=${open#0}
+    fi
+    if [[ $public ]]; then
         [[ $minutes =~ ^[0-9]{1,4}(\.[0-9]{1,2})?$ && $minutes =~ [1-9] ]] || { note "DOCKERNT_PUBLIC_MINUTES is no number of minutes: 5 are taken."; minutes=5; }
         # What was done before this was ended goes as well: files are only put back while nothing runs.
         [[ ! -f $root.pristine/manifest ]] || python3 "$here/public.py" restore "$root" ||
-            cannot_start "Windows cannot go back to what it was. Without DOCKERNT_PUBLIC it is left as it is." "无法把 Windows 还原到初始状态。去掉 DOCKERNT_PUBLIC 后会保持现状。"
+            cannot_start "Windows cannot go back to what it was. With DOCKERNT_PUBLIC=0 it is left as it is." "无法把 Windows 还原到初始状态。设置 DOCKERNT_PUBLIC=0 后会保持现状。"
     else
         end_public || { note "What was done while this was public could not be undone. It stays."; rm -rf "$root.pristine"; }
     fi
@@ -276,19 +285,20 @@ run)
     cp --preserve=timestamps "$here/pntsxs32.dll" "$narrow/pntsxs.dll"
     ln -sfn "$here/pocketnt" "$data/pocketnt"
     ln -sfn "$here/pntgpu" "$data/pntgpu"
+    given=${WEBNT_PASSWORD:-}
     secrets_of_page
     export WEBNT_SESSION=webnt WEBNT_RELAYED=$data/relayed.json
     show=("$here/scripts/run_desktop_x64.sh" "$data" "${port[@]}")
-    if on WEBNT_PUBLIC; then
+    if [[ $public ]]; then
         # shellcheck disable=SC2015  # it is one or the other
         : > "$data/link" && ln -f "$data/link" "$data/link.2" 2>/dev/null && rm -f "$data/link" "$data/link.2" ||
-            cannot_start "The storage for $data has no hard links, which DOCKERNT_PUBLIC needs." "$data 所在的存储不支持硬链接，无法使用 DOCKERNT_PUBLIC。"
+            cannot_start "The storage for $data has no hard links, which a public desktop needs. Set DOCKERNT_PUBLIC=0." "$data 所在的存储不支持硬链接，无法使用公共模式。请设置 DOCKERNT_PUBLIC=0。"
         show=(python3 "$here/public.py" run "$root" "${show[@]}" --public "$(awk -v m="$minutes" 'BEGIN { print m * 60 }')")
-        if on WEBNT_NO_PASSWORD; then
+        if [[ $open ]]; then
             show+=(--no-password)
             note "Public, without a password: whoever finds the address can use this Windows and its network."
         fi
-    elif on WEBNT_NO_PASSWORD; then
+    elif [[ $open ]] && on WEBNT_NO_PASSWORD; then
         note "DOCKERNT_NO_PASSWORD is only for DOCKERNT_PUBLIC: the password is asked for."
     fi
     set -m  # the desktop and all it starts are a group of their own, which ends with this
@@ -297,6 +307,19 @@ run)
     trap 'kill -TERM -- -$desktop 2>/dev/null || true' TERM INT
     ended=0
     wait $desktop || ended=$?
+    if ((ended == 77)); then
+        echo "Who may come in was changed on the page: all starts again."
+        trap 'kill -KILL -- -$desktop 2>/dev/null; exit 143' TERM INT
+        kill -TERM -- -$desktop 2>/dev/null || true
+        for i in $(seq 100); do  # files are only put back while nothing runs
+            kill -0 -- -$desktop 2>/dev/null || break
+            ((i < 50)) || kill -KILL -- -$desktop 2>/dev/null || true
+            sleep 0.1
+        done
+        # As it was when this began, or who has logged in would have to do it again.
+        if [[ $given ]]; then export WEBNT_PASSWORD=$given; else unset WEBNT_PASSWORD; fi
+        exec "$0" run
+    fi
     case $ended in
     130 | 143) echo "dockerNT was stopped from outside: a restart, a new deployment or the stop button ($ended)." ;;
     *) echo "The desktop has ended ($ended)." ;;

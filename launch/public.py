@@ -24,6 +24,7 @@ import sys
 import time
 
 EVERYBODY_GONE = 76     # what the desktop ends with then: web/desktop/gateway.py
+ACCESS_CHANGED = 77     # and when it is not to be public any more, or in another way: entry.sh starts all again
 FAILED_SOON = 60        # seconds: a desktop that ends by itself before is not started again
 SETTLED = 0.3           # of a processor: below this a Windows that starts for the first time is done
 AT_LEAST, AT_MOST = 20, 180  # seconds for that
@@ -325,7 +326,7 @@ def run(root, command):
         code = ended(start(command))
         ran = time.monotonic() - began
         end_all()
-        if code != EVERYBODY_GONE and ran < FAILED_SOON:
+        if code == ACCESS_CHANGED or code != EVERYBODY_GONE and ran < FAILED_SOON:
             return code
         began = time.monotonic()
         undone = pristine.restore()

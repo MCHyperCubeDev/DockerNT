@@ -55,6 +55,7 @@ jobs:
           node tests/x64/desktop/apps_gpu.mjs build/browser-tool
           node tests/x64/desktop/taskbar.mjs build/browser-tool
           node tests/x64/desktop/settings.mjs build/browser-tool
+          tests/x64/starts_again.sh
           node tests/x64/webgpu/late.mjs build/browser-tool
           node tests/x64/webgpu/phone.mjs build/browser-tool
           node tests/x64/webgpu/wheel.mjs build/browser-tool
