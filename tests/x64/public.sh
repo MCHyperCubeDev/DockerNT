@@ -76,7 +76,7 @@ docker cp -q "$out/visitor.cmd" public:/data/rootfs/Users/Public/visitor.cmd
 python3 - "$out" <<'P'
 import asyncio, subprocess, sys, time
 sys.path.insert(0, 'tests/x64')
-from public import page
+from goes_back import page
 
 def sh(*words):
     return subprocess.run(['docker', 'exec', '--user', '1000', 'public', *words], capture_output=True, text=True).stdout

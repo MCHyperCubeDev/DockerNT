@@ -1,4 +1,4 @@
-// Adds a line to C:\notes.txt, which has to be there, and runs until somebody ends it (tests/x64/public.py).
+// Adds a line to C:\notes.txt, which has to be there, and runs until somebody ends it (tests/x64/goes_back.py).
 #define EXPORTED static
 #define STUBS "0x10000"
 #include "services.h"

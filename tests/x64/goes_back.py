@@ -2,7 +2,7 @@
 """Whether a public desktop goes back to what it was (launch/public.py): files of all kinds, what the kernel keeps of those that programs
 write to, and the whole of it, from the page that is closed to the next one. Needs what scripts/test_x64_kernel.sh has built; no Windows.
 
-    tests/x64/public.py [HOW MANY FILES, for the time that it takes]
+    tests/x64/goes_back.py [HOW MANY FILES, for the time that it takes]
 """
 import asyncio
 import base64

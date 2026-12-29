@@ -33,4 +33,4 @@ for fs in "" ldt base; do  # as this processor and Linux have it, without instru
 done
 python3 tests/x64/kernel/many.py build/linux-x64/pocketnt "$root" "$out/many.txt"
 echo "PASS: a hundred programs in one session"
-python3 tests/x64/public.py
+python3 tests/x64/goes_back.py
