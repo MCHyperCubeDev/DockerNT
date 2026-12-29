@@ -58,6 +58,8 @@ On a slow line a page that is moved with a finger moves at once, and rolls on; t
 
 Sound keeps its pitch where the network is uneven.
 
+Ctrl with the wheel does not enlarge the page: over the desktop it goes to Windows.
+
 ## The graphics card
 
 Programs that use Direct3D 11, such as Edge and Chrome, draw with the graphics card of the computer whose browser shows the desktop,
