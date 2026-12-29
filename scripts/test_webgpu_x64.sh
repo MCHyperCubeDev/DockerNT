@@ -4,7 +4,7 @@
 #   scripts/test_webgpu_x64.sh --live DIR TOOLS   draws them in a browser, and windows on the desktop. TOOLS has node_modules/playwright
 #   scripts/test_webgpu_x64.sh --tabs DIR TOOLS   Edge and Chrome with each window in a tab of the browser; needs ffmpeg
 #   scripts/test_webgpu_x64.sh --traffic DIR TOOLS   how much Chrome and Edge make the server send, and whether they show; needs ffmpeg
-#   scripts/test_webgpu_x64.sh --webgl DIR TOOLS   whether pages of Edge keep WebGL when the desktop's page is loaded again
+#   scripts/test_webgpu_x64.sh --webgl DIR TOOLS   whether pages of Edge and Chrome keep WebGL when the GPU was lost
 #   scripts/test_webgpu_x64.sh --video DIR TOOLS   how videos are seen from far away, of a small server; needs ffmpeg and sudo
 #   scripts/test_webgpu_x64.sh --record DIR    writes down what it asks the GPU for, into the output as base64, for
 #                                              pntgpu --replay (driver/webgpu/main.cpp). DIR is what scripts/install_x64.sh made

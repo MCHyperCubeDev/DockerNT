@@ -79,7 +79,7 @@ jobs:
           rm "$ESD"
       - name: Get Chrome from Google
         run: ./scripts/get_x64_chrome.sh pnt
-      - name: WebGL in Edge
+      - name: WebGL after the GPU was lost
         run: timeout 900 ./scripts/test_webgpu_x64.sh --webgl pnt build/browser-tool
       - name: In the browser
         run: timeout 600 ./scripts/test_webgpu_x64.sh --live pnt build/browser-tool
