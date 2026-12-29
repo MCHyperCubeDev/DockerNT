@@ -92,7 +92,9 @@ jobs:
           ./scripts/test_x64_desktop.sh pnt
       - name: What drawing commands save
         if: (success() || failure()) && matrix.language == 'en-us'
-        run: python3 tests/x64/desktop/commands_windows.py test
+        run: |
+          pip install --break-system-packages -q numpy pillow
+          python3 tests/x64/desktop/commands_windows.py test pnt/out
       - name: Chrome
         if: (success() || failure()) && matrix.language == 'en-us'
         run: ./scripts/test_x64_chrome.sh pnt

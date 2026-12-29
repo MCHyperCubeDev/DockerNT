@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """What drawing commands save, with real Windows programs: the same pictures are packed twice, with them and without.
 
-    tests/x64/desktop/commands_windows.py SESSION
+    tests/x64/desktop/commands_windows.py SESSION [FOLDER]
+
+With FOLDER there is a picture of each program after its steps: green is what the browser has drawn from commands, grey what came as a picture.
 
 Nothing else may be looking at the session. The programs are closed again. Fails when commands save nothing at all."""
 import asyncio
@@ -30,10 +32,15 @@ PROGRAMS = [('notepad.exe', '', NOTEPAD), ('explorer.exe', 'C:\\Windows\\System3
             ('charmap.exe', '', LIST), ('cmd.exe', '/k dir C:\\Windows\\System32', [('dir', ['t dir /w', *key(13)])])]
 
 
+folder = Path(sys.argv[2]) if len(sys.argv) > 2 else None
+if folder:
+    from commands_shown import Shown, show  # beside this
+
+
 class Packers:
     def __init__(self, session):
         self.session, self.dirty, self.bytes, self.said = session, None, [0, 0], 0
-        self.news = asyncio.Event()
+        self.news, self.shown = asyncio.Event(), None
 
     async def start(self):
         self.both = [await Pictures.start(), await Pictures.start()]
@@ -74,7 +81,12 @@ class Packers:
             pixels, _, drawn = copied
             self.said += len(drawn or b'')
             for i, packer in enumerate(self.both):
-                self.bytes[i] += len(await packer.picture(pixels, l, t, r - l, b - t, *size, 0, (drawn or b'') if i else b''))
+                data = await packer.picture(pixels, l, t, r - l, b - t, *size, 0, (drawn or b'') if i else b'')
+                self.bytes[i] += len(data)
+                if i and folder:
+                    if not self.shown or (self.shown.width, self.shown.height) != size:
+                        self.shown = Shown(*size)
+                    self.shown.take(data)
                 if i and (drawn is None or packer.anew):
                     await self.session.send('C')
 
@@ -109,6 +121,9 @@ async def main():
         await session.send(f'm {W // 2} {H // 2} 0')
         for name, lines in steps:
             await measure(f'{program}: {name}', lines, 1)
+        if folder and packers.shown:
+            name = f'commands_{program[:-4]}'
+            show(packers.shown.picture(session.copy(0, 0, session.width, session.height)[0]), folder / f'{name}.png', name)
         await session.send('\t'.join(['r', 'taskkill.exe', '/f', '/im', program]) if program != 'explorer.exe' else 'k 18 1\nk 115 1\nk 115 0\nk 18 0')
         await asyncio.sleep(1.5)
     print(f'{"all":42} {totals[0] / 1024:9.1f} KB {totals[1] / 1024:9.1f} KB  {100 * totals[1] / max(1, totals[0]):4.0f} %   in {time.monotonic() - began:.0f} s')
