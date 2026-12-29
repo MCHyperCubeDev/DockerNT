@@ -211,6 +211,12 @@ void all_done();
 
 // How far the program may be ahead of the browser. What waits is old when it is seen, but someone far away has to have more on the
 // way at once: as much more as is drawn in the shortest time that an answer took lately. All under g_mu.
+bool old_pace() {  // for now
+    static auto next = std::chrono::steady_clock::now();
+    static bool old = false;
+    if (auto now = std::chrono::steady_clock::now(); now >= next) old = !access("/tmp/webnt-old-pace", F_OK), next = now + std::chrono::seconds(1);
+    return old;
+}
 struct Ahead {
     using Clock = std::chrono::steady_clock;
     struct Sent { u32 submission; Clock::time_point when; size_t bytes; bool present, draws; };
@@ -219,8 +225,16 @@ struct Ahead {
     u32 presents = 0, drawn = 0;
     u32 beats = 0;
     Clock::time_point beat;
-    double quickest[2] = {1e9, 1e9};  // seconds, in this span of time and in the one before
-    Clock::time_point since, cut;
+    struct Quickest {  // answer, in seconds: in this span of time and in the one before
+        double now = 1e9, before = 1e9;
+        Clock::time_point since;
+        void came(double took, Clock::time_point at, std::chrono::seconds span) {
+            if (at - since > span) before = now, now = took, since = at;
+            now = std::min(now, took);
+        }
+        double least() const { return std::min(now, before); }
+    } lately, nearest;  // in few seconds, and in a minute: what waits longer and longer is not taken for a longer way there
+    Clock::time_point cut;
     double room = 1;  // how much of what the way there takes may be used
 
     void went(u32 submission, size_t size, bool present, bool draws) {
@@ -233,20 +247,22 @@ struct Ahead {
             const Sent& s = sent.front();
             bytes -= s.bytes, presents -= s.present, drawn -= s.draws;
             const double took = std::chrono::duration<double>(now - s.when).count();
-            if (now - since > std::chrono::seconds(5)) quickest[1] = quickest[0], quickest[0] = took, since = now;
-            quickest[0] = std::min(quickest[0], took);
-            // Later than the way there needs: something waits on it, and more of that would only wait too.
-            if (took > std::min(quickest[0], quickest[1]) + .08) {
+            lately.came(took, now, std::chrono::seconds(5));
+            nearest.came(took, now, std::chrono::seconds(30));
+            // Later than the way there needs: something waits on it, and more of that would only wait too. But lines are uneven, and
+            // a video has pictures that are much bigger than the others. It would be seen with half of its pictures if that counted.
+            const bool video = plays() && !old_pace();
+            if (took > (video ? nearest.least() + .4 : lately.least() + .08)) {
                 if (now - cut > std::chrono::duration<double>(took)) room = std::max(.2, room * .75), cut = now;  // once for all that were on the way
             } else {
-                room = std::min(1.1, room + .01);
+                room = std::min(1.1, room + (video ? .05 : .01));
             }
         }
     }
     bool too_far(u32 times) const {
-        // With a video it may be more: too few pictures would be seen of one, from far away.
-        const double way = std::min({quickest[0], quickest[1], 1.});
-        const u32 hertz = std::clamp(u32(g_header->hertz), 60u, 120u), more = quickest[0] > 1e8 ? 0 : u32(way * hertz * room);
+        // With a video it is a tenth of a second more: nobody waits for an answer, and it goes on when one comes late.
+        const double way = std::min(plays() && !old_pace() ? nearest.least() + .1 : lately.least(), 1.);
+        const u32 hertz = std::clamp(u32(g_header->hertz), 60u, 120u), more = lately.now > 1e8 ? 0 : u32(way * hertz * room);
         return drawn > (6 + more * 6) * times || presents > (2 + more) * times || (bytes > (4u << 20) * times && sent.size() > 1);
     }
     // Who waits for the display draws less often when told so, and is stopped only when that does not help. A video wants to be asked

@@ -21,8 +21,9 @@ const film = rate => ['-f', 'lavfi', '-i', `mandelbrot=s=1920x1080:r=${rate}`, '
 ffmpeg(...film(30), '-c:v', 'libx264', '-preset', 'veryfast', '-bf', '3', '-b:v', '4M', path.join(pages, 'h264.mp4'));
 ffmpeg(...film(60), '-c:v', 'libvpx-vp9', '-b:v', '5M', '-deadline', 'realtime', '-cpu-used', '8', '-row-mt', '1', path.join(pages, 'vp9.webm'));
 ffmpeg(...film(30), '-c:v', 'libsvtav1', '-preset', '10', '-b:v', '3M', path.join(pages, 'av1.webm'));
+ffmpeg('-f', 'lavfi', '-i', 'mandelbrot=s=640x360:r=60', '-t', '10', '-pix_fmt', 'yuv420p', '-g', '120', '-c:v', 'libvpx-vp9', '-b:v', '1M', '-deadline', 'realtime', '-cpu-used', '8', path.join(pages, 'small.webm'));
 const said = '<script>const v = document.querySelector("video"); setInterval(() => { const q = v.getVideoPlaybackQuality(); fetch(`/how?${document.title}&at=${v.currentTime.toFixed(1)}&frames=${q.totalVideoFrames}&dropped=${q.droppedVideoFrames}&ready=${v.readyState}&seen=${document.visibilityState}`); }, 2000)</script>';
-for (const file of ['h264.mp4', 'vp9.webm', 'av1.webm'])
+for (const file of ['h264.mp4', 'vp9.webm', 'av1.webm', 'small.webm'])
   fs.writeFileSync(path.join(pages, `${file.split('.')[0]}.html`), `<!doctype html><title>Film ${file}</title><body style="margin:0;background:#000"><video src="${file}" autoplay muted loop style="width:100vw;height:100vh"></video>${said}`);
 fs.writeFileSync(path.join(pages, 'still.html'), '<!doctype html><title>Still</title>');
 // A video in a page, captions over it, and something next to it that changes: a program draws only such parts anew.
@@ -32,13 +33,15 @@ for (let i = 0; i < 20; ++i) fs.writeFileSync(path.join(pages, `mixed${i}.html`)
 <script>let n = 0; setInterval(() => { over.textContent = 'Caption ' + ++n; next.textContent = 'Seen by ' + n * 7; }, 250)</script>${said}`);
 const server = spawn('python3', ['-m', 'http.server', '8098', '--bind', '127.0.0.1', '--directory', pages], {stdio: ['ignore', 'ignore', fs.openSync(path.join(dir, 'out/videos.log'), 'w')]});
 
-// The line to the server: each way takes so many milliseconds.
-let way = 0;
+// The line to the server: each way takes so many milliseconds. An uneven one stands still for a moment again and again, as where
+// a packet is lost or on a radio.
+let way = 0, uneven = false, still = 0;
+setInterval(() => { if (uneven) still = Date.now() + 60 + Math.random() * 140; }, 400);
 const line = net.createServer(near => {
   const far = net.connect(Number(new URL(address).port), '127.0.0.1');
   for (const [from, to] of [[near, far], [far, near]]) {
     let last = Promise.resolve();
-    const later = f => { const at = Date.now() + way; last = last.then(() => at > Date.now() ? wait(at - Date.now()) : 0).then(f); };
+    const later = f => { const at = Math.max(Date.now(), still) + way; last = last.then(() => at > Date.now() ? wait(at - Date.now()) : 0).then(f); };
     from.on('data', d => later(() => to.writable && to.write(d)));
     from.on('close', () => later(() => to.destroy()));
     from.on('error', () => {});
@@ -85,7 +88,39 @@ const unseen = async (name, begun, page) => {
   }));
 };
 const table = [];
+// A small video on a small screen, which SwiftShader can draw 60 times a second: so it is seen what the line does.
+const uneven_line = async () => {
+  const context = await browser.newContext({viewport: {width: 800, height: 450}});
+  await context.addCookies([{name: 'webnt', value: cookie, url: seen}]);
+  const page = await context.newPage();
+  let presents = new Map();
+  page.on('websocket', s => s.url().includes('/gpu/') || s.on('framereceived', ({payload}) => {
+    if (typeof payload === 'string' && payload.startsWith('k ')) presents.set(payload.split(' ')[2], (presents.get(payload.split(' ')[2]) ?? 0) + 1);
+  }));
+  await page.goto(`${seen}?gpu=any`);
+  await page.waitForFunction(() => Number(document.documentElement.dataset.pictures) > 0, null, {timeout: 60000});
+  const run = (...what) => spawnSync('python3', [path.join(root, 'scripts/desktop_picture.py'), 'test', path.join(dir, 'out/traffic.png'), '--size', '800x450', '--settle', '0', '--wait', '1', '--run', what.join('\t')], {stdio: 'ignore'});
+  run(programs.Edge, '--no-first-run', '--no-default-browser-check', '--start-maximized', '--user-data-dir=C:\\Users\\Public\\Edgesmall', 'http://127.0.0.1:8098/small.html');
+  await wait(20000);
+  for (const old of [false, true, false, true]) for (const [far, is] of [[0, false], [2, true], [50, true], [200, true]]) {  // for now: old
+    old ? fs.writeFileSync('/tmp/webnt-old-pace', '') : fs.rmSync('/tmp/webnt-old-pace', {force: true});
+    way = far, uneven = is;
+    await wait(12000);
+    presents = new Map();
+    const began = performance.now();
+    await wait(12000);
+    const most = Math.max(0, ...presents.values()) / (performance.now() - began) * 1000;
+    console.log(`[pace] ${old ? 'before' : 'fixed'}: ${far * 2} ms${is ? ', uneven' : ''}: ${most.toFixed(1)} pictures a second`);
+  }
+  way = 0, uneven = false;
+  console.log(`[picture small]\n${(await page.screenshot({type: 'jpeg', quality: 50})).toString('base64').replace(/.{4000}/g, '$&\n')}\n[end of small]`);
+  console.log((fs.readFileSync(path.join(dir, 'out/videos.log'), 'utf8').match(/how\?Film%20small\S+/g) ?? []).slice(-3).join('\n'));
+  run('taskkill.exe', '/f', '/im', 'msedge.exe');
+  await context.close();
+};
 try {
+  await uneven_line();
+  if (process.env.ONLY_UNEVEN) process.exit(0);  // for now
   for (const [name, program] of Object.entries(programs)) {
     cores(0), way = 0;
     const context = await browser.newContext({viewport: {width: 1920, height: 1080}});
