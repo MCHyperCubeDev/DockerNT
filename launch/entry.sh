@@ -4,6 +4,8 @@
 #   serve              what a platform that runs images needs: setup until there is a root, then run. Settings, all optional
 #                      (for each WEBNT_NAME also DOCKERNT_NAME, which is what people are told):
 #                      WEBNT_PASSWORD, or else one is made up and written to the log; PORT, 8080; WEBNT_DATA, /data
+#                      WEBNT_PUBLIC=1: when everybody has been gone for WEBNT_PUBLIC_MINUTES, 5, Windows goes back to what it was when
+#                      this was turned on (public.py). WEBNT_NO_PASSWORD=1: and the desktop, not the setup, needs no password
 #   run                shows the desktop at port WEBNT_PORT, 8080 in the container
 #   local LANGUAGE     makes the root from the Windows below WEBNT_HOST (setup/live.hpp)
 #   download LANGUAGE  makes it from the image Microsoft offers for download
@@ -18,7 +20,7 @@
 # With WEBNT_RAW, for setup.py, the progress is written as it comes: "step NAME", "total N", "done N", "error TEXT".
 # A root that is there is replaced when the new one is complete.
 set -euo pipefail
-for its in PASSWORD DATA GPU ADDRESS; do  # the settings had another name before 1.0, which stays good
+for its in PASSWORD DATA GPU ADDRESS PUBLIC PUBLIC_MINUTES NO_PASSWORD; do  # the settings had another name before 1.0, which stays good
     its_name=DOCKERNT_$its
     [[ ! ${!its_name:-} ]] || export "WEBNT_$its=${!its_name}"
 done
@@ -37,6 +39,15 @@ data=${WEBNT_DATA:-/data}
 root=$data/rootfs log=$data/install.txt
 # "x86" puts this file there last.
 complete() { [[ -f $root/Windows/SysWOW64/ntdll.dll ]]; }
+
+on() { [[ ${!1:-} =~ ^(1|[yY]es|[tT]rue|[oO]n|YES|TRUE|ON)$ ]]; }
+
+# Before something is added to Windows for good, or when it is no longer public: what others have left goes, and what it goes back to.
+end_public() {
+    [[ -d $root.pristine ]] || return 0
+    if [[ -f $root.pristine/manifest ]]; then python3 "$here/public.py" restore "$root" || return 1; fi
+    rm -rf "$root.pristine"
+}
 
 progress() {  # shows the lines pntsetup and fetch.py write
     if [[ ${WEBNT_RAW:-} ]]; then
@@ -177,7 +188,7 @@ local | download | image)
         rm "$data/windows.esd"
         ;;
     esac
-    rm -rf "$data/old"
+    rm -rf "$data/old" "$root.pristine"
     if [[ -d $root ]]; then mv "$root" "$data/old"; fi
     mv "$data/new" "$root"
     rm -rf "$data/old" "$data/rootfs.images"  # what the kernel prepared of the old one's DLLs
@@ -187,6 +198,7 @@ edge)
     [[ -d $root ]] || { echo "There is no Windows yet." >&2; exit 1; }
     from="${WEBNT_HOST:-/host}/Program Files (x86)/Microsoft/Edge/Application" to="$root/Program Files (x86)/Microsoft/Edge"
     [[ -f $from/msedge.exe ]] || { echo "This computer's Windows has no Edge." >&2; exit 1; }
+    end_public
     rm -rf "$to.new"
     mkdir -p "$to.new/Application"
     # Without the packed copy it keeps for repairs.
@@ -197,6 +209,7 @@ edge)
 x86)
     [[ -d $root ]] || { echo "There is no Windows yet." >&2; exit 1; }
     if complete; then echo "32-bit programs can run already."; exit 0; fi
+    end_public
     : > "$log"
     language=en-US
     for its in "$root"/Windows/System32/??-*/user32.dll.mui; do  # that of the root; English is always there beside it
@@ -244,6 +257,15 @@ setup | setup-x86)
 run)
     [[ -d $root ]] || { echo "There is no Windows yet." >&2; exit 1; }
     complete || { echo "The installed Windows has no part for 32-bit programs: setup-x86 or x86 adds it." >&2; exit 1; }
+    minutes=${WEBNT_PUBLIC_MINUTES:-5}
+    if on WEBNT_PUBLIC; then
+        [[ $minutes =~ ^[0-9]{1,4}(\.[0-9]{1,2})?$ && $minutes =~ [1-9] ]] || { note "DOCKERNT_PUBLIC_MINUTES is no number of minutes: 5 are taken."; minutes=5; }
+        # What was done before this was ended goes as well: files are only put back while nothing runs.
+        [[ ! -f $root.pristine/manifest ]] || python3 "$here/public.py" restore "$root" ||
+            cannot_start "Windows cannot go back to what it was. Without DOCKERNT_PUBLIC it is left as it is." "无法把 Windows 还原到初始状态。去掉 DOCKERNT_PUBLIC 后会保持现状。"
+    else
+        end_public || { note "What was done while this was public could not be undone. It stays."; rm -rf "$root.pristine"; }
+    fi
     system=$root/Windows/System32
     cp "$here/pntshell.exe" "$here/pntaudio.dll" "$here/pntd3d.dll" "$system/"  # those of this version
     narrow=$root/Windows/SysWOW64
@@ -254,8 +276,21 @@ run)
     ln -sfn "$here/pntgpu" "$data/pntgpu"
     secrets_of_page
     export WEBNT_SESSION=webnt
+    show=("$here/scripts/run_desktop_x64.sh" "$data" "${port[@]}")
+    if on WEBNT_PUBLIC; then
+        # shellcheck disable=SC2015  # it is one or the other
+        : > "$data/link" && ln -f "$data/link" "$data/link.2" 2>/dev/null && rm -f "$data/link" "$data/link.2" ||
+            cannot_start "The storage for $data has no hard links, which DOCKERNT_PUBLIC needs." "$data 所在的存储不支持硬链接，无法使用 DOCKERNT_PUBLIC。"
+        show=(python3 "$here/public.py" run "$root" "${show[@]}" --public "$(awk -v m="$minutes" 'BEGIN { print m * 60 }')")
+        if on WEBNT_NO_PASSWORD; then
+            show+=(--no-password)
+            note "Public, without a password: whoever finds the address can use this Windows and its network."
+        fi
+    elif on WEBNT_NO_PASSWORD; then
+        note "DOCKERNT_NO_PASSWORD is only for DOCKERNT_PUBLIC: the password is asked for."
+    fi
     set -m  # the desktop and all it starts are a group of their own, which ends with this
-    "$here/scripts/run_desktop_x64.sh" "$data" "${port[@]}" &
+    "${show[@]}" &
     desktop=$!
     trap 'kill -TERM -- -$desktop 2>/dev/null || true' TERM INT
     ended=0

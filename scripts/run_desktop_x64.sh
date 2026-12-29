@@ -27,6 +27,7 @@ while :; do
     done
     python3 "$here/web/desktop/gateway.py" "$name" --run pntshell.exe "$@" &
     gateway=$!
+    export WEBNT_AGAIN=1  # for the next one: somebody has been here
     wait -n $kernel $gateway || true
     sleep 0.2
     kill -0 $gateway 2>/dev/null || { wait $gateway; exit; }

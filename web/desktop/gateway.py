@@ -38,6 +38,8 @@ Each program can have a tab of the browser to itself instead: apps.py. "/app/...
 Programs that use Direct3D are drawn by the browser's GPU, while it has one. pntgpu (driver/webgpu), a process for each such
 program, connects to the abstract socket "NAME.gpu"; the browser is told "g <number>" and opens the WebSocket /gpu/<number>
 for it, whose bytes go to pntgpu and back as they are. Without that socket programs draw with the processor.
+
+For a public desktop (launch/public.py) this ends when nobody has looked for some time: --public SECONDS.
 """
 import argparse
 import asyncio
@@ -92,6 +94,8 @@ def made_from():
 STAY = 30 * 24 * 3600     # seconds until the password is asked for again
 QUIET = 0.25            # seconds without a new picture until rough ones are made better, a few at a time
 SAVING = 20             # pictures a second at most for a browser that asks for fewer
+EVERYBODY_GONE = 76     # what this ends with then, for launch/public.py
+ASKED, DEAD = 15, 60    # seconds: how often a browser is asked whether it is still there, and after how long without an answer it is not
 MOST = 1 << 20          # bytes in one message from the browser: the clipboard's text is the longest
 STRIPS = max(1, min(4, os.cpu_count() or 1))  # of a large picture, packed at the same time
 
@@ -438,6 +442,7 @@ class WebSocket:
 
     def __init__(self, reader, writer):
         self.reader, self.writer = reader, writer
+        self.heard = time.monotonic()   # when the browser last said anything
 
     async def send(self, data):
         kind, body = (1, data.encode()) if isinstance(data, str) else (2, data)
@@ -455,6 +460,7 @@ class WebSocket:
         whole = b''
         while True:
             a, b = await self.reader.readexactly(2)
+            self.heard = time.monotonic()
             n = b & 127
             if n == 126:
                 n, = struct.unpack('>H', await self.reader.readexactly(2))
@@ -753,6 +759,9 @@ class Gateway:
         self.twins = {}        # and the connection, for the second one
         self.zipped = {}       # our files, by name
         self.wrong = 0.0       # until when no password is tried
+        self.open = False      # whether everybody may come in without one
+        self.present = set()   # the connections of the pages that show the desktop, a program or the list of them
+        self.left = None       # when the last of them went
 
     async def answer(self, writer, status, body=b'', kind='text/plain; charset=utf-8', more=(), cache='no-store'):
         head = [f'HTTP/1.1 {status} {http.HTTPStatus(status).phrase}', f'Content-Type: {kind}', f'Content-Length: {len(body)}',
@@ -768,6 +777,8 @@ class Gateway:
         return f'{end}.{hmac.new(self.cookie.encode(), str(end).encode(), "sha256").hexdigest()}'
 
     def known(self, headers):
+        if self.open:
+            return True
         for part in headers.get('cookie', '').split(';'):
             name, _, value = part.strip().partition('=')
             end = value.partition('.')[0]
@@ -845,7 +856,8 @@ class Gateway:
         if self.name and (path == '/apps/session' or path.startswith('/app/') and path.endswith('/session')):
             if await self.upgrade(writer, headers):
                 if path == '/apps/session':
-                    return await self.apps.serve(WebSocket(reader, writer), path)
+                    with self.there(web := WebSocket(reader, writer)):
+                        return await self.apps.serve(web, path)
                 with self.twin(reader, writer) as web:
                     await self.apps.serve(web, path)
             return
@@ -914,12 +926,39 @@ class Gateway:
             await self.desktop(web)
 
     @contextlib.contextmanager
+    def there(self, web):
+        self.present.add(web)
+        try:
+            yield
+        finally:
+            self.present.discard(web)
+            self.left = time.monotonic()
+
+    async def everybody_gone(self, seconds):
+        """Returns when somebody has been here, and then nobody for this long."""
+        async def ask(web):
+            with contextlib.suppress(OSError, RuntimeError):
+                await web.frame(9, b'')
+        asked = 0.0
+        while self.present or self.left is None or time.monotonic() - self.left < seconds:
+            await asyncio.sleep(min(1, seconds / 10))
+            now = time.monotonic()
+            if now - asked >= ASKED:
+                asked = now
+                for web in list(self.present):
+                    if now - web.heard > DEAD:  # a phone that was put away, or a network that has gone, does not say so
+                        web.writer.transport.abort()
+                    else:
+                        asyncio.ensure_future(ask(web))
+
+    @contextlib.contextmanager
     def twin(self, reader, writer):
         little_waits(writer, 1 << 14)
         web = Twin(WebSocket(reader, writer))
         self.twins[web.name] = web
         try:
-            yield web
+            with self.there(web.web):
+                yield web
         finally:
             del self.twins[web.name]
             web.close()
@@ -1189,6 +1228,8 @@ async def main():
     parser.add_argument('--container', action='store_true',
                         help='listen on every address: this is a container, whose port is published on 127.0.0.1 only')
     parser.add_argument('--run', action='append', default=[], metavar='PROGRAM', help='start this in the session first')
+    parser.add_argument('--public', type=float, metavar='SECONDS', help=f'end with {EVERYBODY_GONE} when everybody has been gone for this long')
+    parser.add_argument('--no-password', action='store_true', help='whoever can open the page may use the desktop')
     args = parser.parse_args()
     if args.container:
         args.host = '0.0.0.0'
@@ -1203,11 +1244,20 @@ async def main():
         for program in args.run:
             await session.send('r\t' + program)
         session.close()
+    if os.environ.get('WEBNT_NOBODY'):  # Windows is only to get ready: launch/public.py ends this
+        return await asyncio.Event().wait()
     # With WEBNT_COOKIE whoever is logged in stays so when this is started again.
     gateway = Gateway(args.session, password_of(), tls is not None, os.environ.get('WEBNT_COOKIE'))
     server = await listen(gateway, args.host, args.port, tls)
+    gateway.open = args.no_password
+    if os.environ.get('WEBNT_AGAIN'):  # who restarted Windows may not have come back
+        gateway.left = time.monotonic()
     async with server:
-        await server.serve_forever()
+        if not args.public:
+            await server.serve_forever()
+        await gateway.everybody_gone(args.public)
+        print('Everybody has gone.', file=sys.stderr, flush=True)
+        os._exit(EVERYBODY_GONE)  # whatever else is still going on
 
 
 if __name__ == '__main__':

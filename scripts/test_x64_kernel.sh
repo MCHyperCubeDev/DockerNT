@@ -13,6 +13,7 @@ cc="x86_64-w64-mingw32-gcc -O1 -Wall -Wno-unused-value -Wno-unused-function -ffr
 $cc -shared -Wl,-e,0 -Wl,--image-base,0x180000000 -o "$root/Windows/System32/ntdll.dll" tests/x64/kernel/ntdll.c
 $cc -Wl,-e,entry -Wl,--subsystem,console -Wl,--image-base,0x140000000 -o "$root/program.exe" tests/x64/kernel/program.c
 $cc -Wl,-e,entry -Wl,--subsystem,console -Wl,--image-base,0x140000000 -o "$root/wait.exe" tests/x64/kernel/wait.c
+$cc -Wl,-e,entry -Wl,--subsystem,console -Wl,--image-base,0x140000000 -o "$root/write.exe" tests/x64/kernel/write.c
 cc32=${cc/x86_64/i686}
 $cc32 -shared -Wl,-e,0 -Wl,--image-base,0x77000000 -o "$root/Windows/SysWOW64/ntdll.dll" tests/x64/kernel/ntdll32.c
 $cc32 -Wl,-e,_entry -Wl,--subsystem,console -Wl,--image-base,0x400000 -msse2 -o "$root/program32.exe" tests/x64/kernel/program32.c
@@ -32,3 +33,4 @@ for fs in "" ldt base; do  # as this processor and Linux have it, without instru
 done
 python3 tests/x64/kernel/many.py build/linux-x64/pocketnt "$root" "$out/many.txt"
 echo "PASS: a hundred programs in one session"
+python3 tests/x64/public.py
