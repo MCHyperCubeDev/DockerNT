@@ -21,11 +21,11 @@ dockerNT はユーザーモードで動く NT カーネルです。Windows 自�
 - **Windows の入手元は 3 つ。** Microsoft からのダウンロード、お使いの PC の Windows（読み取りのみ）、または ISO・ESD・WIM ファイル。
 - **Microsoft のファイルは含みません。** Windows 11 のライセンスが必要です。
 
-**開発版にあり、次のリリースで提供：** 設定ページ、TURN 中継と UDP/TCP の選択、弱い回線ではフレーム数より先に画質を下げる制御、実験機能の描画コマンド送信。
+設定ページ、TURN 中継と UDP/TCP の選択、弱い回線ではフレーム数より先に画質を下げる制御、実験機能の描画コマンド送信。
 
-| プログラムごとのタブ | 設定（次のリリース） |
+| プログラムごとのタブ | 設定 |
 | --- | --- |
-| ![プログラムごとのタブ](../images/programs.jpg) | ![設定（次のリリース）](../images/settings.jpg) |
+| ![プログラムごとのタブ](../images/programs.jpg) | ![設定](../images/settings.jpg) |
 
 | Edge | フローティングボール |
 | --- | --- |
@@ -35,7 +35,7 @@ dockerNT はユーザーモードで動く NT カーネルです。Windows 自�
 
 ## インストール
 
-x64 プロセッサ、4 GB のメモリ、約 15 GB の空き容量が必要です。[リリース](https://github.com/MCHyperCubeDev/DockerNT/releases)から `dockernt-1.0.1-x64.zip` をダウンロードして展開します。
+x64 プロセッサ、4 GB のメモリ、約 15 GB の空き容量が必要です。[リリース](https://github.com/MCHyperCubeDev/DockerNT/releases)から `dockernt-1.0.2-x64.zip` をダウンロードして展開します。
 
 ### Windows
 
@@ -55,7 +55,7 @@ bash dockernt.sh --direct   # Docker を使わない
 ```sh
 docker run -d --name dockernt -p 127.0.0.1:8080:8080 -v dockernt:/data \
   --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges \
-  -e DOCKERNT_PASSWORD='...' ghcr.io/mchypercubedev/dockernt:1.0.1
+  -e DOCKERNT_PASSWORD='...' ghcr.io/mchypercubedev/dockernt:1.0.2
 ```
 
 その後 <http://127.0.0.1:8080> を開きます。
@@ -64,7 +64,7 @@ docker run -d --name dockernt -p 127.0.0.1:8080:8080 -v dockernt:/data \
 
 | 項目 | 値 |
 | --- | --- |
-| イメージ | `ghcr.io/mchypercubedev/dockernt:1.0.1` |
+| イメージ | `ghcr.io/mchypercubedev/dockernt:1.0.2` |
 | ポート | `8080`（HTTP と WebSocket） |
 | データフォルダー | `/data`、15 GB |
 | メモリ | 4 GB |
@@ -86,7 +86,6 @@ docker run -d --name dockernt -p 127.0.0.1:8080:8080 -v dockernt:/data \
 
 - ストアアプリは動きません。Direct3D 12 は GPU を使えません。録音は無音になります。
 - WebGPU 描画のテストは主にソフトウェア アダプターで、実機の GPU やスマートフォンではあまり確認していません。
-- 1.0.1 では UDP 接続中に動画がカクつくことがあります。アドレスに `?udp=0` を付けてください。
 - ファイルのアクセス許可など、Windows 自身の境界は内部では強制されません。信頼できないものは開かないでください。直接実行ではプログラムがあなたのファイルにアクセスできます。Docker ではコンテナー内だけです。
 
 ## おすすめ：WinUIonWeb

@@ -159,7 +159,7 @@ def app_of(folder):
         shutil.copy(HERE / file, app)
     shutil.copy(HERE / 'scripts/run_desktop_x64.sh', app / 'scripts')
     shutil.copy(BUILT / 'write.exe', app / 'pntshell.exe')
-    for name in ('pntaudio', 'pntd3d', 'pntsxs', 'pntaudio32', 'pntd3d32', 'pntsxs32'):
+    for name in ('pntaudio', 'pntd3d', 'pntsxs', 'pntui', 'pntaudio32', 'pntd3d32', 'pntsxs32', 'pntui32'):
         (app / f'{name}.dll').write_bytes(b'')
     data = folder / 'data'
     shutil.copytree(BUILT, data / 'rootfs', symlinks=True)

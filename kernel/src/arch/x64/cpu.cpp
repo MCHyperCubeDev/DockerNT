@@ -492,6 +492,8 @@ const char* kind_of(const u8* p) {
 }
 }  // namespace
 
+bool replaced_call(ucontext_t*, int) { return false; }
+bool standing() { return false; }
 void resume_stand(const Fault&) {}  // no instruction's work is done here
 
 bool pass_over(ucontext_t*, u64) { return false; }  // takes a decoder of x64's instructions

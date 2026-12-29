@@ -1115,12 +1115,21 @@ class Gpu {
   // that of a window), and in which canvas a surface is to be seen.
 
   static most = 24;  // pictures of one image that wait for the page
+  // All of them together may take this many bytes. A window of a phone's screen has 15 million, and a phone that has no more
+  // memory takes the GPU away, from all programs at once.
+  static room = /Android|Mobile/.test(navigator.userAgent) ? 256e6 : 1e9;
+  full(all) {
+    if (all.length >= Gpu.most) return true;
+    let bytes = 0;
+    for (const pictures of this.kept.values()) for (const {texture: t} of pictures) bytes += t.width * t.height * 4;
+    return all.length > 2 && bytes > Gpu.room;
+  }
   // Whether there are that many. Then the program has to wait too, which it does when it hears that nothing is done. Not for ever:
   // the page may never hear of them.
   unheard() {
     clearTimeout(this.deaf);
     this.deaf = 0;
-    if (this.asked.length || performance.now() < this.goes || ![...this.kept.values()].some(all => all.length >= Gpu.most && !all[0].seen)) return false;
+    if (this.asked.length || performance.now() < this.goes || ![...this.kept.values()].some(all => all.length && !all[0].seen && this.full(all))) return false;
     this.deaf = setTimeout(() => {
       this.goes = performance.now() + 1000;
       this.go();
@@ -1133,7 +1142,8 @@ class Gpu {
     const all = this.kept.get(picture);
     // The page speaks of a picture later than it comes, by as much as its own connection is slower than this one. Programs draw
     // the next one over it and may leave empty what is not new in that, so each stays as it was until the page has spoken of it.
-    const p = all.length && (all[0].seen || all.length >= Gpu.most) ? all.shift() : {};
+    const p = all.length && (all[0].seen || this.full(all)) ? all.shift() : {};
+    while (all.length > 1 && all[1].seen) all.shift().texture.destroy();  // more than were needed at once lately
     if (p.of !== of || p.texture.width !== width || p.texture.height !== height || p.texture.format !== format) {
       p.texture?.destroy();
       p.texture = this.device.createTexture({size: [width, height], format, usage: GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST});
@@ -1453,7 +1463,11 @@ self.onmessage = async ({data: {address, ways, tabs}}) => {
     gpu.number = number;
     self.postMessage({ways: gpu.ways});
     self.gpu = gpu;  // to look at from outside: tests/x64/webgpu/video.mjs
-    gpu.device.lost.then(() => socket.close());
+    gpu.device.lost.then(({reason, message}) => {
+      gpu.tell(`the GPU is lost: ${reason}, ${message}`);
+      self.postMessage({lost: message || reason});
+      socket.close();
+    });
     for (const m of waiting) gpu.take(m);
     for (const m of early) gpu.page(m);
   } catch (e) {

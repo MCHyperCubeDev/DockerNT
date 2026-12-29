@@ -48,7 +48,7 @@ std::shared_ptr<Process> process_ref() { return g_process; }
 
 static std::vector<std::pair<u64, u64>> g_host_text;  // executable host ranges
 
-static bool host_pc(u64 pc) {
+bool host_pc(u64 pc) {
     for (auto& [a, b] : g_host_text)
         if (pc >= a && pc < b) return true;
     return false;
@@ -207,22 +207,31 @@ StackGrowth grow_stack(u64 addr) {
     return StackGrowth::None;
 }
 
+static void on_sigsys(int, siginfo_t* si, void* ucv);
+
 static void on_fault(int sig, siginfo_t* si, void* ucv) {
     ENTER_HOST();
     auto* uc = static_cast<ucontext_t*>(ucv);
+    if (arch::replaced_call(uc, sig)) return on_sigsys(sig, si, ucv);
     u64 pc = arch::pc(uc);
     arch::Fault f{sig, si->si_code, reinterpret_cast<u64>(si->si_addr)};
-    const bool refused = sig == SIGSEGV && f.code == SEGV_ACCERR;
-    const StackGrowth grown = refused ? grow_stack(f.addr) : StackGrowth::None;
+    const u64 wants = sig == SIGSEGV ? arch::access_kind(uc, f) : 0;  // execute, write, read
+    // Whether there is memory we know ourselves. si_code may be wrong: Android's Linux 5.10 says SEGV_MAPERR for every fault of a process
+    // with several threads.
+    const StackGrowth grown = sig == SIGSEGV ? grow_stack(f.addr) : StackGrowth::None;
     if (grown == StackGrowth::Done || (grown == StackGrowth::Overflow && host_pc(pc))) return;
-    const bool write_stopped = (g_ec || g_wow) && refused && arch::access_kind(uc, f) == 1;
-    if (const auto why = write_stopped ? AddressSpace::get().stopped(f.addr) : AddressSpace::Stopped::Other; why != AddressSpace::Stopped::Other) {
-        if (why == AddressSpace::Stopped::Before) return;
+    if (sig == SIGSEGV && wants == 1 && AddressSpace::get().clean(f.addr)) {
         if (host_pc(pc)) return about_to_write(f.addr, 1);
         if (t_self && t_self->writes_code) return AddressSpace::get().mark(f.addr, 1, false);
         leave_piece(uc);
         leave_detour(uc, true);
         return raise_code_written(uc, f.addr);
+    }
+    // The guard goes first: of several threads that come to such a page at once one gets the exception, and for the others it is open then.
+    bool guarded = false;
+    if (sig == SIGSEGV && grown == StackGrowth::None) {
+        guarded = !arch::standing() && !host_pc(pc) && AddressSpace::get().clear_guard(f.addr);
+        if (!guarded && AddressSpace::get().allowed_since(f.addr, wants == 1 ? PROT_WRITE : wants == 8 ? PROT_EXEC : PROT_READ)) return;
     }
     arch::resume_stand(f);
     if (sig == SIGSEGV && host_pc(pc) && arch::pass_over(uc, f.addr)) return;
@@ -234,6 +243,7 @@ static void on_fault(int sig, siginfo_t* si, void* ucv) {
     sig = f.sig;
     const int code = f.code;
     const u64 addr = f.addr;
+    if (f.stood) guarded = sig == SIGSEGV && AddressSpace::get().clear_guard(addr);
 
     ExceptionRecord rec{};
     rec.ExceptionAddress = pc;
@@ -242,7 +252,7 @@ static void on_fault(int sig, siginfo_t* si, void* ucv) {
         case SIGBUS: {
             if (grown == StackGrowth::Overflow) {
                 rec.ExceptionCode = st::STACK_OVERFLOW;
-            } else if (sig == SIGSEGV && AddressSpace::get().clear_guard(addr)) {
+            } else if (guarded) {
                 rec.ExceptionCode = st::GUARD_PAGE_VIOLATION;
             } else if (sig == SIGBUS && code == BUS_ADRALN) {
                 rec.ExceptionCode = st::DATATYPE_MISALIGNMENT;
@@ -616,9 +626,16 @@ void terminate_thread(const std::shared_ptr<Thread>& th, u32 status) {
     ke::thread_ended(th->tid);
 }
 
+// Where the test in install_seccomp() makes a system call; 0 once it was seen.
+static volatile u64 g_probe;
+
 static void on_sigsys(int, siginfo_t* si, void* ucv) {
     ENTER_HOST();
     auto* uc = static_cast<ucontext_t*>(ucv);
+    if (g_probe && arch::pc(uc) == g_probe) {
+        g_probe = 0;
+        return;
+    }
     if (t_self) t_self->in_call.store(uc);
     const auto service = arch::service_of_trap(uc);
     if (!service) dump_and_die("unexpected system call", si, uc);
@@ -647,6 +664,29 @@ static void on_stop(int, siginfo_t*, void* ucv) {
 }
 
 // ---- seccomp ------------------------------------------------------------------------------
+
+// Does the filter see calls with any number? The Android side of newer Huawei tablets answers those that it has none for with ENOSYS,
+// before the filter, and Windows' own calls have whatever is in x8 (#471).
+#if defined(__aarch64__)
+static bool untrapped() {
+    void* page = mmap(nullptr, kPage, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (page == MAP_FAILED) return false;
+    const u32 code[] = {0xAA0003E8, kSvc, 0xD65F03C0};  // mov x8, x0; svc #0; ret
+    std::memcpy(page, code, sizeof code);
+    bool missed = false;
+    if (mprotect(page, kPage, PROT_READ | PROT_EXEC) == 0) {
+        __builtin___clear_cache(static_cast<char*>(page), static_cast<char*>(page) + sizeof code);
+        for (u64 number : {0x5000ull, 0x12345678ull, 0x20FB8DEA00ull}) {
+            g_probe = reinterpret_cast<u64>(page) + 8;
+            reinterpret_cast<u64 (*)(u64)>(page)(number);
+            missed |= g_probe != 0;
+        }
+        g_probe = 0;
+    }
+    munmap(page, kPage);
+    return missed;
+}
+#endif
 
 static void install_seccomp() {
     FILE* f = std::fopen("/proc/self/maps", "re");
@@ -693,6 +733,11 @@ static void install_seccomp() {
     if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) fatal("PR_SET_NO_NEW_PRIVS failed");
     if (syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &fp) != 0) fatal("seccomp filter rejected: %s", strerror(errno));
     PN_INFO("[trap] seccomp active: %zu host code ranges pass, every other svc traps", g_host_text.size());
+#if defined(__aarch64__)
+    g_untrapped = untrapped();
+    if (g_untrapped) PN_INFO("[trap] this Linux does not pass every svc to the filter: Windows' DLLs get another instruction");
+    if (std::getenv("POCKETNT_UNTRAPPED")) g_untrapped = true;  // for tests
+#endif
 }
 
 // Without the handler the question where a thread is would end its process.

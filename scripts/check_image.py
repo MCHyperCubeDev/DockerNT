@@ -15,7 +15,7 @@ import tarfile
 
 HOME = "opt/webnt/"
 # The programs for Windows we make ourselves. Any other one does not belong here, wherever it is.
-OURS = {HOME + name for name in ("pntshell.exe", "pntaudio.dll", "pntd3d.dll", "pntsxs.dll", "pntaudio32.dll", "pntd3d32.dll", "pntsxs32.dll")}
+OURS = {HOME + name for name in ("pntshell.exe", "pntaudio.dll", "pntd3d.dll", "pntsxs.dll", "pntui.dll", "pntaudio32.dll", "pntd3d32.dll", "pntsxs32.dll", "pntui32.dll")}
 MAGIC = {b"MSWIM\0\0\0": "a Windows image", b"WLPWM\0\0\0": "a Windows image", b"regf": "a registry hive", b"MSCF": "a cabinet",
          b"\xd0\xcf\x11\xe0": "an MSI or Office file"}
 SECRET = re.compile(rb"gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{40}|AKIA[0-9A-Z]{16}|npm_[A-Za-z0-9]{36}"

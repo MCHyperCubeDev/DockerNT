@@ -389,16 +389,20 @@ static void wow_process(u64 p, u64 pp) {
 }
 
 NTSTATUS setup_thread_memory(Thread* th, u64 reserve, u64 commit) {
-    (void)commit;
     auto& as = AddressSpace::get();
     u64 t = 0, ts = g_wow ? 0x4000 : 0x2000;
     VmPlacement low;
     if (g_wow) low.zero_bits = 0x7FFFFFFF;
     NTSTATUS s = as.allocate(t, ts, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE, low);
     if (!nt_success(s)) return s;
+    if (!reserve) reserve = process().image.MaximumStackSize;
+    if (!reserve) reserve = 1 << 20;
+    if (commit > reserve) {
+        const u64 rounded = align_up(commit, 1 << 20);
+        reserve = rounded >= commit ? rounded : commit;
+    }
     const u64 reserve32 = reserve;
     if (g_wow) reserve = 0x40000;  // of the 64-bit code
-    if (!reserve) reserve = 1 << 20;
     reserve = align_up(reserve, kAllocationGranularity);
     u64 sb = 0, ss = reserve;
     s = as.allocate(sb, ss, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
@@ -587,24 +591,37 @@ static void install_inherited(const BootSpec& spec) {
     }
 }
 
+// Where a command line goes on after its program. What browsers are to be told goes there: what follows --single-argument is an
+// address, whatever it is.
+static size_t after_program(const std::u16string& line) {
+    const size_t at = line.rfind(u'"', 0) == 0 ? line.find(u'"', 1) : line.find(u' ');
+    return at == line.npos ? line.size() : at + (line[at] == u'"');
+}
+
 // Android allows all apps together 32 processes of this kind, and a browser alone makes a dozen. What Chromium does on a phone
 // with little memory is asked for here: services within the browser, no page in waiting, and pages that share processes from
 // a few on. Pages of different sites stay apart as before. Whoever chooses features themselves has their way.
 // Gives the command line back, with that in it.
 #if defined(__ANDROID__)
-static std::u16string fewer_processes(const std::u16string& image, const std::u16string& line) {
+static std::u16string for_browsers(const std::u16string& image, const std::u16string& line) {
     const std::u16string name = upcase(image.substr(image.rfind(u'\\') + 1));
     if ((name != u"MSEDGE.EXE" && name != u"CHROME.EXE") || line.find(u"--type=") != line.npos || line.find(u"able-features") != line.npos ||
         line.find(u"--renderer-process-limit") != line.npos)
         return line;
-    // After the program: what follows --single-argument is an address, whatever it is.
-    size_t at = line.rfind(u'"', 0) == 0 ? line.find(u'"', 1) : line.find(u' ');
-    at = at == line.npos ? line.size() : at + (line[at] == u'"');
+    const size_t at = after_program(line);
     return line.substr(0, at) + u" --renderer-process-limit=3 --enable-features=NetworkServiceInProcess2 --disable-features=RendererAppContainer,"
            u"SpareRendererForSitePerProcess,AudioServiceOutOfProcess,StorageServiceOutOfProcess,msEntityExtraction" + line.substr(at);
 }
 #else
-static const std::u16string& fewer_processes(const std::u16string&, const std::u16string& line) { return line; }  // Linux allows enough
+// Linux allows enough. But whoever looks at the desktop may go and come back, or a phone may take its GPU away for a moment: then all
+// programs lose what they had there. Chromium takes that for the fault of the pages that draw with WebGL, and lets them have no more.
+static std::u16string for_browsers(const std::u16string& image, const std::u16string& line) {
+    const std::u16string name = upcase(image.substr(image.rfind(u'\\') + 1));
+    if ((name != u"MSEDGE.EXE" && name != u"CHROME.EXE" && name != u"MSEDGEWEBVIEW2.EXE") || line.find(u"--type=") != line.npos ||
+        line.find(u"--disable-domain-blocking-for-3d-apis") != line.npos)
+        return line;
+    return line.substr(0, after_program(line)) + u" --disable-domain-blocking-for-3d-apis" + line.substr(after_program(line));
+}
 #endif
 
 [[noreturn]] void boot(const BootSpec& spec) {
@@ -703,8 +720,9 @@ static const std::u16string& fewer_processes(const std::u16string&, const std::u
     u64 p = proc.peb ? proc.peb : alloc_guest(g_wow ? 0x2000 : 0x1000);
     proc.peb = p;
     *gp<u64>(p + peb::Mutant) = ~0ull;
-    // BitField: IsProtectedProcess, IsProtectedProcessLight
-    if (spec.protection) *gp<u8>(p + 3) |= (spec.protection & 7) == 1 ? 0x42 : 0x02;
+    // BitField: IsProtectedProcessLight. Not IsProtectedProcess, with which user32.dll does not start; who asks for the
+    // protection gets it.
+    if ((spec.protection & 7) == 1) *gp<u8>(p + 3) |= 0x40;
     proc.protection = static_cast<u8>(spec.protection);
     *gp<u64>(p + peb::ImageBaseAddress) = eb;
     *gp<u32>(p + peb::NumberOfProcessors) = g_config.cpus;
@@ -821,7 +839,7 @@ static const std::u16string& fewer_processes(const std::u16string&, const std::u
     }
 
     // Process parameters, normalized: every pointer is absolute.
-    const std::u16string cmdline = fewer_processes(spec.image, spec.cmdline);
+    const std::u16string cmdline = for_browsers(spec.image, spec.cmdline);
     // The environment: a child's block as its parent gave it, else ours, sorted as Windows keeps it.
     std::vector<std::u16string> env;
     if (!spec.environment.empty()) {
