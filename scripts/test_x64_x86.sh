@@ -8,25 +8,10 @@ dir=$(realpath "$1") failed=0
 shift
 [[ $# -gt 0 ]] || set -- console guest desktop
 
-# Where Linux itself ended a process, for which the kernel has no word: registers and our own functions, nothing of what is in memory.
-# Needs gdb and "core.%p" in /tmp as Linux' pattern for cores.
-ulimit -c unlimited 2>/dev/null
-state_at_death() {
-    local core
-    command -v gdb >/dev/null || return 0
-    for core in /tmp/core.*; do
-        [[ -f $core ]] || continue
-        echo "--- $core"
-        gdb -q -batch -ex 'p $_siginfo.si_signo' -ex 'p $_siginfo.si_code' -ex 'p $_siginfo._sifields._sigfault.si_addr' -ex 'info registers' \
-            -ex 'bt 16' -ex 'info threads' "$dir/pocketnt" "$core" 2>&1 | grep -v '^warning\|^\[New LWP' | head -80
-    done
-    rm -f /tmp/core.*
-}
-
 run() {  # name, what the output has to contain, seconds, program and arguments
     local name=x86-$1 want=$2 secs=$3 status
     shift 3
-    (cd "$dir" && timeout -s KILL "$secs" ./pocketnt --root rootfs --log "out/$name.log" -v --no-console "$@" > "out/$name.txt" 2> "out/$name.err" < /dev/null)
+    (cd "$dir" && timeout -s KILL "$secs" ./pocketnt --root rootfs --log "out/$name.log" "${LOUD:--v}" --no-console "$@" > "out/$name.txt" 2> "out/$name.err" < /dev/null)
     status=$?
     if tr -d '\r\0' < "$dir/out/$name.txt" | grep -qE "$want"; then
         echo "PASS  $name (exit $status)"
@@ -37,7 +22,7 @@ run() {  # name, what the output has to contain, seconds, program and arguments
         echo "--- output"; tail -c 1500 "$dir/out/$name.txt" | tr -d '\0'; tail -c 1500 "$dir/out/$name.err"
         echo "--- log, beginning"; head -40 "$dir/out/$name.log" | cut -c1-300
         echo "--- log, end"; tail -90 "$dir/out/$name.log" | cut -c1-300
-        [[ $status != 139 ]] || state_at_death
+        echo "--- where"; ./scripts/names_x64.py "$dir/out/$name.log" "$dir/rootfs" | tail -12
     fi
 }
 
@@ -74,13 +59,17 @@ guest() {  # the kernel's own tests (tests/guest), as 32-bit programs
     # BASELINE=1: as 64-bit ones first, to tell what fails there too.
     [[ -z ${BASELINE:-} ]] || X64=1 NO_BUILD=1 NO_DRIVERS=1 PNT_DIR=$dir ./scripts/test_local.sh "${tests[@]}" | sed 's/^/[64] /'
     X86=1 NO_BUILD=1 NO_DRIVERS=1 PNT_DIR=$dir ./scripts/test_local.sh "${tests[@]}" || failed=1
+    LOUD=-vv run fibers 'used up: c00000fd' 30 'C:\t\fibers.exe'
+    run fibers-without 'and again' 30 'C:\t\fibers.exe' 1
+    ./scripts/names_x64.py "$dir/out/x86-fibers.log" "$dir/rootfs"
+    tail -80 "$dir/out/x86-fibers.log"
 }
 
 desktop() {
     # shellcheck disable=SC2034  # for lib_x64_pictures.sh
     . scripts/lib_x64_pictures.sh
     picture x86-notepad --run "$w\\notepad.exe" --wait 60 --settle 4 --input 't A 32-bit program on Linux, without a virtual machine.'
-    picture x86-regedit --run "$w\\regedt32.exe" --wait 60 --settle 5
+    picture x86-regedit --run "$w\\regedit.exe" --wait 60 --settle 5
     local work=$dir/rootfs/x86
     mkdir -p "$work/npp"
     if fetch https://github.com/notepad-plus-plus/notepad-plus-plus/releases/download/v8.9.1/npp.8.9.1.portable.zip 3e1b4bf90d1a12fe7743784fdf79136a41ed3cf5d74283512e6de71eff21b8bd "$work/npp.zip"; then

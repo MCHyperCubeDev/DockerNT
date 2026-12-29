@@ -31,7 +31,7 @@ jobs:
       - name: Tools
         run: |
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update -q
-          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -y -q ninja-build gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 ccache gdb
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -y -q ninja-build gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 ccache
           pip install --break-system-packages -q ziglang==0.17.0 pillow
           printf '#!/bin/sh\nexec python3 -m ziglang "$@"\n' | sudo tee /usr/local/bin/zig >/dev/null
           sudo chmod +x /usr/local/bin/zig
@@ -75,9 +75,7 @@ jobs:
           ./scripts/install_x64.sh --drivers-only pnt
           rm /tmp/windows.esd
       - name: Console programs
-        run: |
-          sudo sysctl -q -w kernel.core_pattern=/tmp/core.%p
-          ./scripts/test_x64_x86.sh pnt console
+        run: ./scripts/test_x64_x86.sh pnt console
       - name: The kernel's tests as 32-bit programs
         if: success() || failure()
         run: |
