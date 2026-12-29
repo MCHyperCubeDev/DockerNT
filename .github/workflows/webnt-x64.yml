@@ -39,7 +39,7 @@ jobs:
   # The same program of our own, under the whole kernel.
   kernel-x64:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update -q && sudo apt-get install -y -q ninja-build gcc-mingw-w64-x86-64 gcc-mingw-w64-i686

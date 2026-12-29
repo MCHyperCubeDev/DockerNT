@@ -72,6 +72,7 @@ Restart in the Start menu starts Windows again; after Shut down the page offers 
 
 The ball at the side of the page says whether sound and input go over UDP or TCP, and there one can choose: automatic, UDP direct, UDP relayed, TCP.
 Pictures always go over TCP.
+A page whose pictures stand still for 15 seconds connects again, though UDP goes on.
 
 Inside Windows the names that were PocketNT's, such as the card's, are dockerNT's since 1.0.1.
 
