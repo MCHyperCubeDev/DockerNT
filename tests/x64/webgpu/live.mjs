@@ -95,13 +95,6 @@ try {
   for (let i = 0; i < 20; ++i) await page.mouse.wheel(0, i < 10 ? 120 : -120), await page.waitForTimeout(250);
   await picture('scrolled');
 
-  // As many pictures as a fast screen shows. This one has 60, and is only said to have more.
-  const quick = `data:text/html,<title>Slow</title><body><div id="a" style="position:absolute;width:80px;height:80px;background:red"></div><script>let n=0,t=performance.now();(function f(now){a.style.left=now/4%25600+'px';++n;if(now-t>2000){document.title=(n/2>90?'Fast ':'Slow ')+Math.round(n/2);n=0;t=now}requestAnimationFrame(f)})(t)</script>`;
-  await page.evaluate(() => send('H 120'));
-  result(await start(['--run', chrome + quick, '--title', 'Fast ', '--wait', '60', '--settle', '1']) === 0, 'Chrome draws more than 90 pictures a second for a screen that shows 120');
-  await picture('fast');
-  await page.evaluate(() => send('H 60'));
-
   // From far away, what the mouse does is shown before the server knows of it: here it hears of everything 700 ms late.
   const page3 = `data:text/html,<title>Lines</title><body style="font:16px/24px sans-serif;margin:20px"><script>for(let n=0;n<400;n++)document.write('<div>Line '+n+' of a page to scroll, '+(n*7919%25997)+'</div>')</script>`;
   result(await start(['--run', chrome + page3, '--title', 'Lines', '--wait', '60', '--settle', '6']) === 0, 'a page to scroll opens');
@@ -203,6 +196,22 @@ try {
     return n / d.length * 400;
   }, shot);
   result(empty < 2, `nothing of the window is empty when the page hears of its pictures late: ${empty.toFixed(1)} %`);
+
+  // As many pictures as a fast screen shows. This one shows 60, and is only said to show more. Without WebGPU: here that is drawn by
+  // the processor too, and slower than programs draw.
+  await page.goto(`${address}?gpu=0`);
+  await page.waitForTimeout(8000);
+  const quick = `data:text/html,<title>Rate 0</title><body><div id="a" style="position:absolute;width:80px;height:80px;background:red"></div><script>let n=0,t=performance.now();(function f(now){a.style.left=now/4%25600+'px';++n;if(now-t>2000){document.title='Rate '+Math.round(n*1000/(now-t));n=0;t=now}requestAnimationFrame(f)})(t)</script>`;
+  const rate = async (hertz, ...program) => {  // the title says how many there were in a second
+    await page.evaluate(line => { say_hertz = () => {}; send(line); }, `H ${hertz}`);
+    const titles = await new Promise(done => execFile('python3', [path.join(root, 'scripts/desktop_picture.py'), 'test', path.join(dir, 'out/live.png'), '--settle', '7', ...program],
+      (e, stdout, stderr) => done(stdout + stderr)));
+    console.log(titles);
+    return Number(titles.match(/Rate (\d+)/)?.[1] ?? -1);
+  };
+  const usual = await rate(60, '--run', chrome + quick, '--title', 'Rate [1-9]', '--wait', '60'), fast = await rate(120);
+  await picture('fast');
+  result(usual > 50 && usual < 66 && fast > 90, `Chrome draws ${usual} pictures a second for a screen that shows 60, and ${fast} for one that shows 120`);
 } finally {
   await browser.close();
 }
