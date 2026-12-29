@@ -644,6 +644,7 @@ Rect screen_for(Window* w);         // what a maximized window without a caption
 void set_view(Window* w, i32 cx, i32 cy);  // 0, 0: back to the desktop
 void view_gone(Window* w);          // the window is being destroyed
 void bring_to_front(u64 view);      // the input is for this view from now on, 0: the desktop
+bool has_keyboard(u64 view);        // whether what is typed goes to this view now
 void fit_later(Window* w);          // has its thread call
 void fit_window(Call& c, Window* w);
 

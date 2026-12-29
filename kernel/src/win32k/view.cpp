@@ -250,6 +250,12 @@ void view_gone(Window* w) {
     if (display().front == w->hwnd) display().front = 0;
 }
 
+bool has_keyboard(u64 view) {
+    Queue* q = find_queue(foreground_thread());
+    Window* now = q ? window(q->active) : nullptr;
+    return now && view_of(now) == view;
+}
+
 void bring_to_front(u64 view) {
     Display& d = display();
     d.front = window(view) && window(view)->view_w ? view : 0;

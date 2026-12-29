@@ -1436,6 +1436,19 @@ void take_line(const std::string& line, Client* from = nullptr) {
             bring_to_front(from->view);
         }
     }
+    // A window becomes the active one on its own thread, some time after it was asked to. Until then keys would go to another
+    // program, whose window has just closed or was used before. A key that is let go counts wherever it is.
+    if (from && from->view && std::strchr("kct", line[0]) && !(line[0] == 'k' && line.ends_with(" 0"))) {
+        for (int tries = 0;; ++tries) {
+            {
+                UserGuard g;
+                if (!window(from->view) || tries == 100) return;
+                if (has_keyboard(from->view)) break;
+                if (tries % 20 == 0) bring_to_front(from->view);
+            }
+            ::usleep(5000);
+        }
+    }
     if (line[0] != 'f') input_line(line);
 }
 

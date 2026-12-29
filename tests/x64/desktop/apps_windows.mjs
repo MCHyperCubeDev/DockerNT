@@ -84,6 +84,7 @@ try {
   await notepad.keyboard.press('Alt+F4');
   await notepad.waitForTimeout(3000);
   await picture(notepad, 'save');
+  if (explorer.isClosed()) throw new Error('what was typed for Notepad went to Explorer, whose other window had just closed');
   await Promise.all([notepad.waitForEvent('close', {timeout: 30000}), notepad.keyboard.press('n')]);
   console.log('ok      Notepad asks in its tab whether to save, and closes');
   await list.bringToFront();
