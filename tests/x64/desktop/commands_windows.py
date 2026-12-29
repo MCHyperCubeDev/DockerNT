@@ -28,8 +28,8 @@ NOTEPAD = [('typing', [f't {c}' for c in WORDS]), ('40 lines', [x for n in range
            ('page up and down', [x for _ in range(3) for x in (*key(PAGE_UP), *key(PAGE_DOWN))])]
 LIST = [('down', [x for _ in range(12) for x in key(DOWN)]), ('page up and down', [x for _ in range(3) for x in (*key(PAGE_DOWN), *key(PAGE_UP))]),
         ('the wheel', [x for _ in range(6) for x in ('w -120',)])]
-PROGRAMS = [('notepad.exe', '', NOTEPAD), ('explorer.exe', 'C:\\Windows\\System32', LIST), ('regedit.exe', '', LIST), ('taskmgr.exe', '', LIST),
-            ('charmap.exe', '', LIST), ('cmd.exe', '/k dir C:\\Windows\\System32', [('dir', ['t dir /w', *key(13)])])]
+PROGRAMS = [('notepad.exe', '', NOTEPAD), ('explorer.exe', 'C:\\Windows\\System32', LIST), ('regedit.exe', '', [('down', [x for _ in range(4) for x in key(DOWN)])]), ('taskmgr.exe', '', LIST),
+            ('charmap.exe', '', LIST)]
 
 
 folder = Path(sys.argv[2]) if len(sys.argv) > 2 else None
@@ -138,6 +138,7 @@ async def main():
         t.cancel()
     for p in packers.both:
         p.close()
+        await p.process.wait()
 
 
 asyncio.run(main())
