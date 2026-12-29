@@ -587,6 +587,7 @@ struct Display {
     bool follows = false;            // it is where the pointer takes it: this far from there
     i32 grab_x = 0, grab_y = 0;
     bool plans = false;  // the display wants to know where the windows are (host.cpp: plan)
+    volatile bool commands = false;  // a display wants what programs draw as commands, too (commands.hpp)
     u64 lifted = 0;  // the same window while the display shows it by itself (host.cpp): moving it changes no picture
     std::atomic<u32> reading{0};  // a program looks at the screen's pixels
     std::atomic<u32> event_log{0};  // the event log service: 1 when a program wants it, 2 when it was started

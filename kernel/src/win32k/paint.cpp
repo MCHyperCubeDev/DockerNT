@@ -4,6 +4,7 @@
 #include "../boot.hpp"
 #include "../log.hpp"
 #include "../syscall.hpp"
+#include "commands.hpp"
 #include "draw.hpp"
 #include "window.hpp"
 
@@ -485,6 +486,7 @@ static Rects scroll_bits(Window* w, i32 dx, i32 dy, const Rect& area, const Rect
             for (i32 y = r.top; y < r.bottom; ++y)
                 std::memcpy(t->surf + size_t(y - oy) * t->surf_w + (r.left - ox),
                             copy.data() + size_t(y - b.top) * b.width() + (r.left - b.left), size_t(r.width()) * 4);
+            drew_copy(t, offset(r, -ox, -oy), dx, dy);
         }
         damage(b);
     }

@@ -16,6 +16,7 @@ struct Glyph {
     i32 left = 0, top = 0;      // bitmap origin relative to the pen position on the baseline (top: up)
     i32 advance = 0;            // pixels
     std::vector<u8> alpha;      // width * height coverage, 0..255
+    mutable u32 told = 0;       // its number for displays (commands.cpp)
 };
 
 // The coverage bits of OS/2: Unicode subranges and code pages (FONTSIGNATURE).

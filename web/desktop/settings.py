@@ -4,12 +4,13 @@ It is kept as JSON in the file WEBNT_SETTINGS, which scripts/run_desktop_x64.sh 
 
   {"udp": false}               the desktop goes over TCP only (udp.py)
   {"gpu": false}               programs draw with the processor
+  {"commands": true}           an experiment: what programs draw goes to the browser as commands, where that is less (gateway.py)
   {"zone": "Asia/Shanghai"}    Windows' time zone, from its next start on
 
   {"public": true, "minutes": 5, "open": true}    who may come in, always all three: launch/public.py; open: without a password
   {"admin": {"salt": ..., "hash": ...}}           the password for this page, if it is not that of the desktop
 
-What the environment turns off, WEBNT_UDP=0, WEBNT_GPU=0 or WEBNT_PUBLIC=0, stays off. What else it says of these is only the beginning: what
+What the environment turns off, WEBNT_UDP=0, WEBNT_GPU=0, WEBNT_COMMANDS=0 or WEBNT_PUBLIC=0, stays off. What else it says of these is only the beginning: what
 is set here counts.
 
 Who may come in is only changed with a password, and so is everything while visitors are there. It is that of the desktop, unless there is one
@@ -35,7 +36,7 @@ Europe/London Africa/Casablanca Europe/Paris Europe/Berlin Europe/Warsaw Africa/
 Asia/Jerusalem Europe/Moscow Europe/Istanbul Asia/Riyadh Africa/Nairobi Asia/Tehran Asia/Dubai Asia/Kabul Asia/Karachi Asia/Tashkent Asia/Kolkata
 Asia/Kathmandu Asia/Dhaka Asia/Yangon Asia/Bangkok Asia/Ho_Chi_Minh Asia/Jakarta Asia/Shanghai Asia/Hong_Kong Asia/Taipei Asia/Singapore Australia/Perth Asia/Tokyo Asia/Seoul
 Australia/Adelaide Australia/Brisbane Australia/Sydney Pacific/Guam Asia/Vladivostok Pacific/Auckland Pacific/Fiji'''.split()
-SWITCHES = {'udp': 'WEBNT_UDP', 'gpu': 'WEBNT_GPU'}
+SWITCHES = {'udp': 'WEBNT_UDP', 'gpu': 'WEBNT_GPU', 'commands': 'WEBNT_COMMANDS'}
 ACCESS = {'public', 'minutes', 'open'}
 OFF = {'0', 'no', 'false', 'off'}      # as in launch/entry.sh
 
@@ -94,13 +95,21 @@ class Settings:
     def fixed(self, name):
         return self.first[name] == '0'
 
+    def on(self, name):
+        """As it is set here, or else as this was started; commands are off unless they are asked for."""
+        return not self.fixed(name) and self.values.get(name, name != 'commands' or self.first[name] == '1')
+
     def apply(self):
         """Where these are used, the environment is asked (udp.py, gateway.py, apps.py)."""
         for name, of in SWITCHES.items():
-            if self.values.get(name, True) and self.first[name] is None:
+            if not self.on(name):
+                self.env[of] = '0'
+            elif name == 'commands':
+                self.env[of] = '1'
+            elif self.first[name] is None:
                 self.env.pop(of, None)
             else:
-                self.env[of] = self.first[name] if self.values.get(name, True) else '0'
+                self.env[of] = self.first[name]
 
     def key(self):
         """Whose password it takes: that "own" to this, or that of the desktop, the "page"; or none does."""
@@ -118,7 +127,7 @@ class Settings:
         return hmac.compare_digest(hash_of(password, admin['salt']), admin['hash'])
 
     def told(self):
-        return {'udp': self.env.get('WEBNT_UDP') != '0', 'gpu': self.env.get('WEBNT_GPU') != '0', 'fixed': [name for name in SWITCHES if self.fixed(name)],
+        return {**{name: self.on(name) for name in SWITCHES}, 'fixed': [name for name in SWITCHES if self.fixed(name)],
                 'zone': self.zone, 'zones': [z for z in ZONES if zone_there(z)], 'restart': self.zone != self.runs, 'began': self.began,
                 'public': self.public is not None, 'minutes': self.values.get('minutes') or max(1, round((self.public or 300) / 60)), 'open': not self.asks,
                 'key': self.key(), 'held': self.held, 'admin': 'admin' in self.values}

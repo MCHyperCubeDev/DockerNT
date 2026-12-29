@@ -62,6 +62,7 @@
 #include "../oldlinux.hpp"
 #include "../nls.hpp"
 #include "../nt/power.hpp"
+#include "commands.hpp"
 #include "draw.hpp"
 #include "window.hpp"
 
@@ -137,6 +138,7 @@ std::string numbers(char what, std::initializer_list<i32> v) {
 //   S                               asks for what programs play
 //   L                               can show a window that is dragged by itself
 //   W                               wants to know where the windows are
+//   C                               wants what programs draw as commands, too; again when it has missed some
 // It is told, by lines too:
 //   f <width> <height> <bytes a row> <offset>   the picture, with its shared memory
 //   d <x> <y> <width> <height>                  a part of it changed (Drawing has how to copy it whole)
@@ -147,6 +149,9 @@ std::string numbers(char what, std::initializer_list<i32> v) {
 //   e | m                       a view's window is gone | was minimized
 //   S <rate> <frames> <count> <ring>   what programs play, with its shared memory: at `count` how many frames there have
 //                               ever been (64 bits), at `ring` the last of them, two 16-bit samples each. Not on a phone.
+//   C <bytes>                   what programs draw as commands, with its shared memory: how many words there have ever been (64 bits), and at
+//                               kDrawnAt the last of them, in a ring of so many bytes (commands.hpp). Under the lock of the frame, all that are
+//                               there are in the picture. They are hints: what of the picture they do not explain has to be looked for.
 // and, for the desktop:
 //   l <hwnd> <1 if minimized><TAB>program<TAB>title   a window, new or changed;  - <hwnd>   it is gone
 //   w <hwnd>                    the window in front, 0 for none;  u <hwnd>   the same, but it has a view
@@ -166,6 +171,8 @@ std::string numbers(char what, std::initializer_list<i32> v) {
 //                               Not told while a window is apart (L)
 //   n <windows>, p <text>, a 1 (a program records), y <0|1> (the screen has to stay on), s <verb> <path> (`programs`, `wallpaper`, `icon`: what pntshell.exe has written when it was started with `list`, `wallpaper` or `icon`; `shell`: what is pinned and in the notification area; `menu`: Start), x <1 to start again>
 
+constexpr u64 kDrawnAt = 4096, kDrawnWords = 1 << 18;  // the ring of commands
+
 struct Client {
     int fd = -1;
     bool known = false, gone = false, fresh = false;
@@ -176,6 +183,7 @@ struct Client {
     bool listens = false;    // asked for the sound
     bool lifts = false;      // asked for windows that are dragged
     bool plans = false;      // asked for where the windows are
+    bool draws = false, draws_anew = false;  // asked for commands; and has not been answered
     std::string passed;      // where the mouse went last over a view that was not in front: only its reader uses this
     std::vector<std::string> icons;     // asked for
     std::vector<std::string> pictures;  // of windows, too
@@ -183,6 +191,8 @@ struct Client {
     int memory = -1;
     u8* frame = nullptr;
     i32 frame_w = 0, frame_h = 0;
+    u8* drawn_ring = nullptr;        // the commands it is told
+    std::map<u32, u64> letters;      // the glyphs among them: where
     Rect caret, caret_in;
     DrawnCaret drawn;
     std::string layers;  // of a view: where the browser shows what its GPU has drawn, as last told
@@ -194,6 +204,7 @@ struct Client {
     Rect clip;             // where the mouse can go, as last told
     ~Client() {
         if (frame) munmap(frame, kFrameHeader + size_t(frame_w) * frame_h * 4);
+        if (drawn_ring) munmap(drawn_ring, kDrawnAt + kDrawnWords * 4);
         if (memory >= 0) ::close(memory);
         if (fd >= 0) ::close(fd);
     }
@@ -574,6 +585,11 @@ std::string lift_place(Window* w) {
     return s;
 }
 
+// Whether it is mixed with what is behind it.
+bool blended(Window* w) {
+    return (w->layered & ~0x88 && !((w->layered & 7) == 2 && w->alpha == 255)) || see_through(w) || visuals_alone(w);
+}
+
 void compose(const Rect& dirty) {
     Rects left{dirty};
     struct Later { Window* w; Rects r; bool shadow = false; };
@@ -605,7 +621,7 @@ void compose(const Rect& dirty) {
                 continue;
             }
             if (w->has_shape) mine = intersect_all(mine, shifted(Rects(w->shape.begin(), w->shape.end()), w->rect().left, w->rect().top));
-            if ((w->layered & ~0x88 && !((w->layered & 7) == 2 && w->alpha == 255)) || see_through(w) || visuals_alone(w)) {
+            if (blended(w)) {
                 later.push_back({w, mine});
                 shadow();
                 continue;
@@ -635,6 +651,78 @@ void compose(const Rect& dirty) {
         }
     }
     if (ready()) draw_caret(g_to.pixels, g_to.w, g_to.h, dirty);
+}
+
+// ---- what programs have drawn, as commands (commands.hpp) ----
+
+std::vector<u32> g_drawn;  // since the last picture
+
+void add_words(Client& c, const u32* words, size_t n) {
+    auto& written = *reinterpret_cast<std::atomic<u64>*>(c.drawn_ring);
+    auto* ring = reinterpret_cast<u32*>(c.drawn_ring + kDrawnAt);
+    const u64 at = written.load(std::memory_order_relaxed);
+    for (size_t i = 0; i < n; ++i) ring[(at + i) % kDrawnWords] = words[i];
+    written.store(at + n, std::memory_order_release);
+}
+
+// The glyph with this number is among what the display can still read. False: it is not known any more.
+bool add_letter(Client& c, u32 number) {
+    const u64 now = reinterpret_cast<std::atomic<u64>*>(c.drawn_ring)->load(std::memory_order_relaxed);
+    // It keeps them, but may have missed one, if it was far behind: so they are said again from time to time.
+    if (auto it = c.letters.find(number); it != c.letters.end() && now - it->second < kDrawnWords * 4) return true;
+    ToldGlyph g;
+    if (!told_glyph(number, g)) return false;
+    if (c.letters.size() > 20000) c.letters.clear();
+    c.letters[number] = now;
+    const size_t bytes = size_t(g.width) * g.height;
+    std::vector<u32> words(kDrawnHead + (bytes + 3) / 4);
+    words[0] = static_cast<u32>(words.size()), words[1] = DRAWN_GLYPH, words[2] = number;
+    words[3] = static_cast<u32>(g.width | g.height << 16), words[4] = static_cast<u32>(g.left), words[5] = static_cast<u32>(g.top);
+    std::memcpy(&words[kDrawnHead], g.alpha, bytes);
+    add_words(c, words.data(), words.size());
+    return true;
+}
+
+// Tells a display of g_drawn what is seen in the picture that it is about to get: the desktop's (view 0) or that of a view.
+void tell_drawn(Client& c, u64 view, i32 width, i32 height) {
+    if (!c.drawn_ring || !ready()) return;
+    std::map<u32, Rects> seen;  // of each window
+    auto seen_of = [&](Window* w) -> const Rects& {
+        auto [it, fresh] = seen.try_emplace(static_cast<u32>(w->hwnd));
+        Rects& r = it->second;
+        if (!fresh || !w->visible() || !w->surf || w->destroying || w->has_shape || view_of(w) != view || blended(w) || (!view && w->hwnd == g_lift.hwnd)) return r;
+        r = {intersect(intersect(seen_rect(w), offset(Rect{0, 0, w->surf_w, w->surf_h}, w->rect().left, w->rect().top)), Rect{0, 0, width, height})};
+        for (Window* o = w->prev(); o && !r.empty(); o = o->prev())
+            if (o->visible() && o->surf && !o->destroying && view_of(o) == view) subtract(r, seen_rect(o));
+        std::erase_if(r, [](const Rect& one) { return one.empty(); });
+        return r;
+    };
+    std::vector<u32> one;
+    for (size_t at = 0; at < g_drawn.size(); at += g_drawn[at]) {
+        const u32* d = &g_drawn[at];
+        Window* w = window(d[2]);
+        if (!w) continue;
+        const Rects& where = seen_of(w);
+        if (where.empty() || where.size() > 8) continue;
+        const i32 x = w->rect().left, y = w->rect().top;
+        one.assign(d, d + d[0]);
+        if (d[1] == DRAWN_TEXT) {
+            bool known = true;
+            for (size_t i = kDrawnHead; i < one.size() && known; i += 3) {
+                known = add_letter(c, one[i]);
+                one[i + 1] += static_cast<u32>(x), one[i + 2] += static_cast<u32>(y);
+            }
+            if (!known) continue;
+        }
+        const Rect all = offset(Rect{static_cast<i32>(d[3]), static_cast<i32>(d[4]), static_cast<i32>(d[5]), static_cast<i32>(d[6])}, x, y);
+        for (const Rect& part : where) {
+            Rect r = intersect(all, part);
+            if (d[1] == DRAWN_COPY) r = intersect(r, offset(part, static_cast<i32>(d[7]), static_cast<i32>(d[8])));
+            if (r.empty()) continue;
+            one[3] = static_cast<u32>(r.left), one[4] = static_cast<u32>(r.top), one[5] = static_cast<u32>(r.right), one[6] = static_cast<u32>(r.bottom);
+            add_words(c, one.data(), one.size());
+        }
+    }
 }
 
 // Where the browser shows what its GPU has drawn, from the back to the front: 16 numbers for each (web/desktop/desktop.js).
@@ -874,6 +962,21 @@ void look_at(Client& c, std::vector<std::string>& out) {
 
 bool send_frame(Client& c, int memory, i32 w, i32 h);
 
+// Answers "C".
+void begin_drawn(Client& c) {
+    c.letters.clear();
+    if (c.drawn_ring) return;
+    constexpr size_t size = kDrawnAt + kDrawnWords * 4;
+    const int fd = static_cast<int>(syscall(SYS_memfd_create, "pocketnt-drawn", 1 /*MFD_CLOEXEC*/));
+    if (fd < 0) return;
+    void* p = ftruncate(fd, static_cast<off_t>(size)) == 0 ? mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
+    if (p != MAP_FAILED) {
+        c.drawn_ring = static_cast<u8*>(p);
+        send_memory(c, "C " + std::to_string(kDrawnWords * 4), fd);
+    }
+    ::close(fd);
+}
+
 // Gives the screen and the views the sizes they are to have.
 void arrange(std::vector<std::shared_ptr<Client>>& all) {
     static std::vector<std::shared_ptr<Client>> before;
@@ -1085,8 +1188,20 @@ i64 now_us() {
             UserGuard g;
             if (std::none_of(all.begin(), all.end(), [&](auto& c) { return c.get() == desk; })) desk = nullptr;  // it has gone; views may be left
             arrange(all);
+            bool draws = false;
+            for (auto& c : all) {
+                bool anew = false;
+                {
+                    std::lock_guard lk(g_clients_mu);
+                    std::swap(anew, c->draws_anew);
+                }
+                if (anew) begin_drawn(*c);
+                draws |= c->known && c->draws && !c->hidden;
+            }
+            want_commands(draws);
             if (now_ms() >= display().not_before) std::swap(dirty, display().dirty);
             dirty = intersect(dirty, Rect{0, 0, g_w, g_h});
+            if (!dirty.empty()) take_commands(g_drawn);
             // Views first, then the screen: it is not composed while nobody looks.
             for (auto& c : all) {
                 if (!c->known) continue;
@@ -1099,6 +1214,7 @@ i64 now_us() {
                     g_to = {reinterpret_cast<u32*>(c->frame + kFrameHeader), c->frame_w, c->frame_h, c->view};
                     c->drawn.before(g_to.pixels, g_to.w, g_to.h, c->view, part);
                     compose(part);
+                    tell_drawn(*c, c->view, c->frame_w, c->frame_h);
                     if (c->drawn.after(g_to.pixels, g_to.w)) ev->notify_all();
                     own[c.get()].push_back(numbers('d', {part.left, part.top, part.width(), part.height()}));
                 }
@@ -1194,6 +1310,8 @@ i64 now_us() {
                 }
                 if (drawn) drawn->before(g_to.pixels, g_w, g_h, 0, dirty);
                 compose(dirty);
+                for (auto& c : all)
+                    if (c->known && !c->view) tell_drawn(*c, 0, g_w, g_h);
                 if (drawn && drawn->after(g_to.pixels, g_w)) ev->notify_all();  // to be told of
                 if (!before.empty()) {
                     std::vector<u32> now_there;
@@ -1421,6 +1539,12 @@ void take_line(const std::string& line, Client* from = nullptr) {
     if (from && line[0] == 'W') {
         std::lock_guard lk(g_clients_mu);
         from->plans = true;
+        display().ev.notify_all();
+        return;
+    }
+    if (from && line[0] == 'C') {
+        std::lock_guard lk(g_clients_mu);
+        from->draws = from->draws_anew = true;
         display().ev.notify_all();
         return;
     }

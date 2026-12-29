@@ -159,6 +159,7 @@ Environment variables for debugging:
 | `POCKETNT_SOUND=file.wav` | what programs play goes into this file, not to the speaker |
 | `POCKETNT_GPU_LOG=1` | `pntgpu` logs every command it is given |
 | `WEBNT_GPU=0` | for `run_desktop_x64.sh`: programs never draw with the browser's GPU |
+| `WEBNT_COMMANDS=1` | for `gateway.py`: sends what programs draw as commands, where that is less than the pixels |
 | `WEBNT_GPU_PACK=1` | for `gateway.py`: packs what goes to the browser's GPU, which it does by itself unless the page's address is this computer's; 0: never |
 | `WEBNT_PICTURES=0` | for `gateway.py`: does without `pntpicture`, which packs the desktop's picture |
 | `WEBNT_GPU_TRAFFIC=1` | `pntgpu` (x64) logs every second how much it sent, and what |

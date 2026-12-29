@@ -9,6 +9,7 @@
 #include "../log.hpp"
 #include "../nls.hpp"
 #include "../syscall.hpp"
+#include "commands.hpp"
 #include "window.hpp"
 
 namespace pn::win32k {
@@ -85,6 +86,7 @@ void fill(Dc& d, const Rect& r0, u32 pixel, u32 rop) {
             if (code == 0xF0) std::fill(row + r.left, row + r.right, pixel);
             else for (i32 x = r.left; x < r.right; ++x) row[x] = rop3(code, pixel, 0, row[x]);
         }
+        if (code == 0xF0) drew_fill(d, r, pixel);
     }
     touched(d, done);
 }
@@ -204,6 +206,8 @@ i32 draw_text(Dc& d, FontInstance& f, i32 x, i32 baseline, const char16_t* s, si
     bool mono = bm.bpp == 1;  // no smoothing: a point is on or off
     if (mono) pixel = (pixel >> 16 & 0xFF) + (pixel >> 8 & 0xFF) + (pixel & 0xFF) > 382 ? 0xFFFFFF : 0;
     u32 sr = pixel >> 16 & 0xFF, sg = pixel >> 8 & 0xFF, sb = pixel & 0xFF;
+    std::vector<DrawnLetter> letters;
+    const bool tells = !mono && commands_wanted();
     for (size_t i = 0; i < n; ++i) {
         u32 cp = s[i];
         size_t at = i;
@@ -212,6 +216,7 @@ i32 draw_text(Dc& d, FontInstance& f, i32 x, i32 baseline, const char16_t* s, si
         i32 gx = pen + g.left, gy = baseline - g.top;
         Rect box = intersect(Rect{gx, gy, gx + g.width, gy + g.height}, all);
         done = unite(done, box);
+        if (tells && !box.empty()) letters.push_back({&g, pen, baseline});
         if (!box.empty()) for (const Rect& b : d.clips) for (i32 yy = 0; yy < g.height; ++yy) {
             i32 py = gy + yy;
             if (py < b.top || py >= b.bottom) continue;
@@ -238,6 +243,7 @@ i32 draw_text(Dc& d, FontInstance& f, i32 x, i32 baseline, const char16_t* s, si
         if (dy) baseline -= dy[at];
     }
     touched(d, done);
+    drew_text(d, letters, pixel);
     if (f.underline) fill(d, Rect{x, baseline + 1, pen, baseline + 2}, pixel);
     if (f.strikeout) fill(d, Rect{x, baseline - f.ascent / 3, pen, baseline - f.ascent / 3 + 1}, pixel);
     return pen - x;
@@ -419,6 +425,7 @@ void blit(Dc& dst, i32 x, i32 y, i32 cx, i32 cy, Dc* src, i32 xs, i32 ys, i32 cx
     // A copy within one bitmap may overlap: read from a copy of the source.
     std::vector<u32> copy;
     i32 sx0 = part.left, sy0 = part.top;
+    const bool as_it_is = sb && code == 0xCC && !mono && !to_mono && !op && !mx && !my && cxs == cx && cys == cy;
     if (sb && sb->row(0) == db.row(0)) {
         copy.assign(size_t(cxs) * cys, 0);
         for (i32 j = 0; j < cys; ++j)
@@ -461,6 +468,8 @@ void blit(Dc& dst, i32 x, i32 y, i32 cx, i32 cy, Dc* src, i32 xs, i32 ys, i32 cx
         }
     }
     touched(dst, done);
+    if (as_it_is && !copy.empty()) drew_copy(dst, to, to.left - sx0, to.top - sy0);
+    else if (as_it_is) drew_bitmap(dst, to, *sb, sx0, sy0);
 }
 
 // NtGdiBitBlt(hdcDst, x, y, cx, cy, hdcSrc, xSrc, ySrc, rop, crBack, fl)

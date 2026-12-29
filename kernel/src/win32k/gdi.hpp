@@ -54,6 +54,7 @@ struct Bitmap : GdiObject {
     void load();
     void store(i32 top, i32 bottom);
     u64 selected_into = 0;  // HDC
+    std::vector<u32> drawn;  // what was drawn into it, while a display wants to know (commands.hpp)
     u32* bits() { return external ? external : pixels.data(); }
     u32* row(i32 y) {
         if (dib_bits && !shadow) return gp<u32>(dib_bits + u64(bottom_up ? height - 1 - y : y) * dib_stride);

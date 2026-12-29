@@ -360,6 +360,13 @@ viewer. It remembers what the browser shows. What has only moved up or down is m
 pixels that differ are sent, with a palette where they have few colors. When answers take longer than 30 ms, photographs come as JPEG
 first, and better when nothing else has changed for a while. Without that program the gateway sends what has changed as it is.
 
+**Drawing commands**, an experiment that is off unless `/settings` or `WEBNT_COMMANDS=1` turns it on. win32k writes down the text, fills
+and copies that programs draw, also those that reach the window through a bitmap (`win32k/commands.cpp`), and with each picture
+says which of them are seen in it, in a ring that the gateway reads together with the pixels. They are only hints: `pntpicture` does them in
+what the browser shows, exactly as the browser will, and sends them for the tiles where they help and are less than the pixels. What is
+still different then goes as pixels, like all else. So a program that draws what no command says, or a command that is wrong, costs bytes
+but never shows anything wrong.
+
 **Lines that are slow or lose packets.** Everything goes over TCP, because hosters pass nothing else on, and TCP stops for each lost
 packet. The gateway measures what the line carries (`Line`) and keeps only so much on the way that an answer to the mouse does not wait
 behind old pictures. When pictures have to wait for that, photographs and what moves like a film become rougher, step by step: a lower

@@ -167,6 +167,11 @@ const leave = ref(), dialog = ref();
                       :Description="about('gpu', text('For programs such as Edge. Needs WebGPU in the browser. Open the desktop again and start the programs anew afterwards.', '用于 Edge 等程序，浏览器需要支持 WebGPU。修改后请重新打开桌面，并重新启动程序。'))">
           <ToggleSwitch id="gpu" :IsOn="state.gpu" :IsEnabled="can('gpu')" v-bind="on" @update:IsOn="v => change('gpu', v)" />
         </SettingsCard>
+        <TextBlock :Text="text('Experiments', '实验功能')" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+        <SettingsCard :key="`commands${version}`" :Header="text('Send drawing commands', '直接传输绘制指令')" HeaderIcon="&#xE790;"
+                      :Description="about('commands', text('For ordinary windows, text, colours and what moves are drawn by the browser. Everything else still comes as pictures. From the next time the desktop is opened.', '普通窗口的文字、填色和移动由浏览器来画，其余部分仍然传图片。下次打开桌面时生效。'))">
+          <ToggleSwitch id="commands" :IsOn="state.commands" :IsEnabled="can('commands')" v-bind="on" @update:IsOn="v => change('commands', v)" />
+        </SettingsCard>
       </template>
 
       <template v-if="state && Parameter === 'system'">

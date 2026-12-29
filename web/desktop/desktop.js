@@ -75,11 +75,9 @@ function stored(place) { return [place % kKeptAcross * kTile, Math.floor(place /
 // through a sheet of its own, and what was painted like that is looked at when no more comes. Should it be empty, all of the
 // picture is asked for again, and from then on pixels are taken by themselves, which is slower.
 let aside = null, by_pixels = false, painted = [], look = 0;
-function move(places) {  // x, y, width, height, and the y it goes to
-  const all = [];
-  for (let i = 0; i < places.length; i += 5) all.push(places.subarray(i, i + 5));
+function move(all) {  // x, y, width, height, and where it goes to, each
   if (by_pixels) {
-    for (const [one, to] of all.map(([x, y, w, h, to]) => [paint.getImageData(x, y, w, h), [x, to]])) paint.putImageData(one, ...to);
+    for (const [one, to] of all.map(([x, y, w, h, ...to]) => [paint.getImageData(x, y, w, h), to])) paint.putImageData(one, ...to);
     return;
   }
   aside ??= document.createElement('canvas').getContext('2d');
@@ -88,10 +86,10 @@ function move(places) {  // x, y, width, height, and the y it goes to
     aside.clearRect(x, y, w, h);
     aside.drawImage(canvas, x, y, w, h, x, y, w, h);
   }
-  for (const [x, y, w, h, to] of all) {
-    paint.clearRect(x, to, w, h);
-    paint.drawImage(aside.canvas, x, y, w, h, x, to, w, h);
-    painted.push([x, to, w, h]);
+  for (const [x, y, w, h, left, top] of all) {
+    paint.clearRect(left, top, w, h);
+    paint.drawImage(aside.canvas, x, y, w, h, left, top, w, h);
+    painted.push([left, top, w, h]);
   }
 }
 const kLook = 8;  // one pixel of so many, across and down
@@ -122,19 +120,84 @@ function look_at_painted() {
   send('n');
 }
 
+// What programs have drawn, where the server says that instead of the pixels: pictures.cpp, pack_commands(). Returns what draws it, and the
+// tiles it is in. Characters are kept, in memory only.
+let letters = [];
+function commands_of(bytes) {
+  const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const columns = Math.ceil((screen?.[0] ?? canvas.width) / kTile), rows = Math.ceil((screen?.[1] ?? canvas.height) / kTile);
+  const count = data.getUint16(0, true), fresh = data.getUint16(2, true), active = i => bytes[8 + (i >> 3)] >> (i & 7) & 1;
+  if (data.getUint16(4, true)) letters = [];
+  let at = 8 + Math.ceil(columns * rows / 8);
+  const u8 = () => bytes[at++], u16 = () => (at += 2, data.getUint16(at - 2, true)), i16 = () => (at += 2, data.getInt16(at - 2, true)), u32 = () => (at += 4, data.getUint32(at - 4, true));
+  for (let i = 0; i < fresh; ++i) {
+    const width = u8(), height = u8(), left = i16(), top = i16();
+    letters.push({width, height, left, top, alpha: bytes.slice(at, at += width * height)});
+  }
+  function pieces([l, t, r, b]) {
+    const all = [];
+    for (let row = Math.floor(t / kTile); row * kTile < b; ++row)
+      for (let column = Math.floor(l / kTile); column * kTile < r; ++column) {
+        const first = column;
+        while (column * kTile < r && active(row * columns + column)) ++column;
+        if (column > first) all.push([Math.max(l, first * kTile), Math.max(t, row * kTile), Math.min(r, column * kTile), Math.min(b, (row + 1) * kTile)]);
+      }
+    return all;
+  }
+  const all = [];
+  for (let i = 0; i < count; ++i) {
+    const kind = u8(), box = [u16(), u16(), u16(), u16()], where = pieces(box);
+    if (kind === 3) {
+      const dx = i16(), dy = i16();
+      all.push(() => move(where.map(([l, t, r, b]) => [l - dx, t - dy, r - l, b - t, l, t])));
+      continue;
+    }
+    const ink = u32();
+    if (kind === 1) {
+      const style = `#${ink.toString(16).padStart(6, '0')}`;
+      all.push(() => {
+        paint.fillStyle = style;
+        for (const [l, t, r, b] of where) paint.fillRect(l, t, r - l, b - t);
+      });
+      continue;
+    }
+    const under = u32(), length = u16(), baseline = i16(), numbers = Array.from({length}, u16), [left, top, right, bottom] = box;
+    const image = new ImageData(right - left, bottom - top), to = new Uint32Array(image.data.buffer).fill(colour(under));
+    const [red, green, blue] = [ink >> 16, ink >> 8 & 255, ink & 255], full = colour(ink);
+    let pen = 0;
+    for (const number of numbers) {
+      pen += i16();
+      const g = letters[number], x0 = pen + g.left - left, y0 = baseline - g.top - top;
+      for (let y = Math.max(0, -y0); y < Math.min(g.height, image.height - y0); ++y)
+        for (let x = Math.max(0, -x0); x < Math.min(g.width, image.width - x0); ++x) {
+          const a = g.alpha[y * g.width + x];
+          if (!a) continue;
+          const n = (y + y0) * image.width + x + x0, p = to[n];  // as the canvas has them: red is lowest
+          to[n] = a >= 250 ? full : (0xff000000 | Math.floor((blue * a + (p >>> 16 & 255) * (255 - a)) / 255) << 16 |
+                                     Math.floor((green * a + (p >>> 8 & 255) * (255 - a)) / 255) << 8 | Math.floor((red * a + (p & 255) * (255 - a)) / 255)) >>> 0;
+        }
+    }
+    all.push(() => { for (const [l, t, r, b] of where) paint.putImageData(image, left, top, l - left, t - top, r - l, b - t); });
+  }
+  const tiles = [];
+  for (let i = 0; i < columns * rows; ++i) if (active(i)) tiles.push([i % columns * kTile, Math.floor(i / columns) * kTile, kTile * kTile]);
+  document.documentElement.dataset.commands = Number(document.documentElement.dataset.commands || 0) + count;
+  return [() => { for (const one of all) one(); }, tiles];
+}
+
 // Only what is new, as web/native/pictures.cpp packs it. Returns what paints it, all at once.
 async function changes(data) {
-  const [, moves, keeps1, photos, across, shows] = new Uint16Array(data, 0, 6), keeps = keeps1 - 1, [plain, jpeg] = new Uint32Array(data, 12, 2);
-  const places = new Uint16Array(data, 20, moves * 5 + photos * 2 + (keeps + shows) * 3), at = 20 + places.byteLength;
+  const [, moves, keeps1, photos, across, shows] = new Uint16Array(data, 0, 6), keeps = keeps1 - 1, [plain, jpeg, said] = new Uint32Array(data, 12, 3);
+  const places = new Uint16Array(data, 24, moves * 5 + photos * 2 + (keeps + shows) * 3), at = 24 + places.byteLength;
   const [pixels, photo] = await Promise.all([
     plain ? inflate(new Uint8Array(data, at, plain)) : null,
     jpeg ? createImageBitmap(new Blob([new Uint8Array(data, at + plain, jpeg)], {type: 'image/jpeg'})) : null]);
-  const tiles = [];
+  const tiles = [], [carry_out, drawn] = said ? commands_of(new Uint8Array(pixels.buffer, 0, said)) : [null, []];
   if (pixels) {
     const bytes = new Uint8Array(pixels.buffer), words = new Uint16Array(pixels.buffer), whole = new Uint32Array(pixels.buffer);
     const palette = new Uint32Array(256);
     let count = 0;
-    for (let i = 0; i < bytes.length;) {
+    for (let i = said; i < bytes.length;) {
       const [column, row, , , added, how] = words.subarray(i / 2, i / 2 + 6), [x, y, width, height] = bytes.subarray(i + 4, i + 8);
       const image = new ImageData(width, height), to = new Uint32Array(image.data.buffer);
       i += 12;
@@ -169,7 +232,7 @@ async function changes(data) {
       store.drawImage(canvas, places[i] * kTile, places[i + 1] * kTile, kTile, kTile, ...to);
     }
     if (moves) {  // all of them go equally far
-      move(places.subarray(0, moves * 5));
+      move(Array.from({length: moves}, (_, i) => places.subarray(i * 5, i * 5 + 5)).map(([x, y, w, h, to]) => [x, y, w, h, x, to]));
       let [l, t, r, b] = [1e9, 1e9, 0, 0];
       for (let i = 0; i < moves * 5; i += 5) {
         const [x, y, width, height, to] = places.subarray(i, i + 5);
@@ -177,6 +240,7 @@ async function changes(data) {
       }
       ahead.moved(places[4] - places[1], [l, t, r, b]);
     }
+    carry_out?.();
     const wide = photo ? photo.width / across : 0;  // of a tile in there: on a slow line there are fewer pixels
     // Enlarged, a tile must not take colours from what is next to it in there but not on the screen. A rectangle has all in its place.
     const at_photo = i => [places[moves * 5 + i * 2], places[moves * 5 + i * 2 + 1]], [left, top] = photos ? at_photo(0) : [];
@@ -204,7 +268,7 @@ async function changes(data) {
     clearTimeout(look);
     if (painted.length > 500) look_at_painted();
     else if (painted.length) look = setTimeout(look_at_painted, 200);
-    if (!moves) ahead.redrawn([...again, ...tiles.map(([image, x, y]) => [x, y, image.width * image.height]),
+    if (!moves) ahead.redrawn([...again, ...drawn, ...tiles.map(([image, x, y]) => [x, y, image.width * image.height]),
                                ...Array.from({length: photos}, (_, i) => [places[i * 2] * kTile, places[i * 2 + 1] * kTile, kTile * kTile])]);
   };
 }

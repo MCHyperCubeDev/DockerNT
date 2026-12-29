@@ -8,21 +8,28 @@
 // The browser also keeps tiles that go away after they have been there for a while (kKept of them, in memory). When the same comes
 // again, as with a menu, or a window that was behind another one, only where it is kept is said.
 //
+// Where the session says what programs draw (kernel/src/win32k/commands.hpp), that is tried first: rectangles, characters and what has
+// moved are drawn in `shown` as the browser will draw them, in those tiles where it brings the picture nearer to what it has to be, and
+// only if they take fewer bytes than the pixels. What is still wrong then is found like anything else that is new.
+//
 //   pntpicture DESCRIPTOR
 //
 // The descriptor is of memory that the gateway puts pixels into (BGRX, as many a row as the part is wide). On descriptor 0 it asks, with
-// eight numbers of 32 bits: 1, x, y, width, height, the screen's width and height, how good photographs have to be at first: a JPEG
-// quality, or 0 when they may not lose anything; 100 more: also with half as many pixels across and down.
+// nine numbers of 32 bits: 1, x, y, width, height, the screen's width and height, how good photographs have to be at first: a JPEG
+// quality, or 0 when they may not lose anything; 100 more: also with half as many pixels across and down; how many bytes of commands
+// there are behind the pixels.
 // Or 2 and how many tiles may be sent better now. Or 3: the browser has nothing of what was sent before, nor of what it was to keep. On descriptor 1 comes, except
-// after 3: how long the message is, 0 when there is nothing to send; whether there is more to send better later; the message.
+// after 3: how long the message is, 0 when there is nothing to send; whether there is more to send better later, or, after 1, whether
+// the session is to say all characters again; the message.
 //
 // What comes out, all little-endian, for web/desktop/desktop.js:
-//   u16 65535, moves, 1 + tiles to keep, tiles in the JPEG, tiles a row in the JPEG, kept tiles to show;  u32 bytes of the deflated part;  u32 bytes of the JPEG
+//   u16 65535, moves, 1 + tiles to keep, tiles in the JPEG, tiles a row in the JPEG, kept tiles to show;  u32 bytes of the deflated part;  u32 bytes of the JPEG;
+//                               u32 bytes of commands, which the deflated part begins with
 //   for each move:              u16 x, y, width, height, and the y it goes to
 //   for each tile in the JPEG:  u16 column, row
 //   for each tile to keep, as it is before anything of this is done:  u16 column, row, where it is kept
 //   for each kept tile to show:  u16 column, row, where it is kept
-//   the deflated part, for each of the other tiles:  u16 column, row;  u8 x, y, width, height of what is new in it;  u16 how many colors
+//   the deflated part: the commands, which are carried out after the moves, as pack_commands() has them. Then for each of the other tiles:  u16 column, row;  u8 x, y, width, height of what is new in it;  u16 how many colors
 //                               are added to those of the tiles before;  u16 1: these are forgotten first, 256: there is
 //                               nothing but the pixels themselves, u32.  The colors, u32; then for each pixel the number of its
 //                               color, u8, filled up to a multiple of 4
@@ -64,6 +71,7 @@ constexpr int kStays = 700;      // ms that a tile has to have been as it is, to
 constexpr int kFilm = 250;       // ms: what changes again so soon is a film, also where it has few colors
 constexpr int kText = 24;        // colors that such a tile may have and still be sent as it is, when the line is slow
 constexpr int kUsual = 75;       // the quality below which the line is slow
+constexpr size_t kLetters = 16000;  // that are kept, here and by the browser
 constexpr int kLittle = 512;     // pixels: where less is new, it is sent
 
 struct Tile {
@@ -72,6 +80,12 @@ struct Tile {
 
 struct Kept {
     int column, row, place;
+};
+
+struct Letter {
+    int width, height, left, top;
+    std::vector<u8> alpha;
+    int number = -1;  // that the browser has it by
 };
 
 struct Pictures {
@@ -84,6 +98,13 @@ struct Pictures {
     std::vector<u64> kept = std::vector<u64>(kKept);  // the hash of what is there; 0: nothing
     std::vector<i64> used = std::vector<i64>(kKept);  // and when it was used last
     std::vector<u8> plain, out;  // the part to be deflated; the message
+    u32 commands = 0;            // how many bytes of plain are commands
+    std::vector<Letter> letters;                 // that the session has said
+    std::unordered_map<u64, u16> letter_places;  // the same by their hash
+    std::unordered_map<u32, u16> letter_numbers; // and by the session's numbers
+    int letters_told = 0;                        // how many of them the browser has
+    bool letters_anew = false;                   // there are too many
+    std::vector<size_t> drawn;                   // the tiles that commands have changed in this picture
     std::unique_ptr<libdeflate_compressor, decltype(&libdeflate_free_compressor)> packer{libdeflate_alloc_compressor(kLevel), libdeflate_free_compressor};
 
     u32* row(int y) { return shown.data() + size_t(y) * width; }
@@ -314,6 +335,362 @@ void keep(Pictures& s, const u32* now, int x, int y, int w, int h, i64 time, std
         }
 }
 
+// ---- what programs have drawn ----
+
+struct Command {
+    enum Kind { Fill = 1, Text, Copy, Glyph } kind;
+    int box[4];  // what it changes: left, top, right, bottom
+    u32 colour = 0, under = 0;  // under: what there is behind a text, which has to be of one colour
+    int dx = 0, dy = 0;
+    struct Placed {
+        u16 letter;
+        int x, baseline;
+    };
+    std::vector<Placed> text;
+};
+
+bool cut(int box[4], int l, int t, int r, int b) {
+    box[0] = std::max(box[0], l), box[1] = std::max(box[1], t), box[2] = std::min(box[2], r), box[3] = std::min(box[3], b);
+    return box[0] < box[2] && box[1] < box[3];
+}
+
+// As the session has written them. What does not fit together is left out: programs on the desktop may reach that memory.
+std::vector<Command> read_commands(Pictures& s, const u32* p, size_t n, int x, int y, int w, int h) {
+    std::vector<Command> all;
+    for (size_t at = 0, size; at + 9 <= n && (size = p[at]) >= 9 && size <= n - at; at += size) {
+        const u32* c = p + at;
+        if (c[1] == Command::Glyph) {
+            const u32 wide = c[3] & 0xFFFF, high = c[3] >> 16;
+            const int left = int(c[4]), top = int(c[5]);
+            if (!wide || !high || wide > 64 || high > 64 || (size - 9) * 4 < wide * high || std::abs(i64{left}) > 1000 || std::abs(i64{top}) > 1000) continue;
+            u64 id = (u64{c[3]} << 32 ^ u32(left) * 31u ^ u32(top)) * 0xD6E8FEB86659FD93 ^ hash(c + 9, int(size - 9));
+            if (auto it = s.letter_places.find(id); it != s.letter_places.end()) {
+                s.letter_numbers[c[2]] = it->second;
+                continue;
+            }
+            if (s.letters.size() >= kLetters) return s.letters_anew = true, std::vector<Command>{};
+            const u16 place = u16(s.letters.size());
+            const u8* alpha = reinterpret_cast<const u8*>(c + 9);
+            s.letters.push_back({int(wide), int(high), left, top, {alpha, alpha + wide * high}, -1});
+            s.letter_places[id] = s.letter_numbers[c[2]] = place;
+            continue;
+        }
+        Command one{Command::Kind(c[1]), {int(c[3]), int(c[4]), int(c[5]), int(c[6])}, 0, 0, 0, 0, {}};
+        if (!cut(one.box, x, y, x + w, y + h)) continue;
+        if (one.kind == Command::Fill) {
+            one.colour = c[7] & 0xFFFFFF;
+        } else if (one.kind == Command::Copy) {
+            one.dx = int(c[7]), one.dy = int(c[8]);
+            if (std::abs(i64{one.dx}) >= s.width || std::abs(i64{one.dy}) >= s.height || !cut(one.box, one.dx, one.dy, s.width + one.dx, s.height + one.dy)) continue;
+        } else if (one.kind == Command::Text) {
+            if (c[8] != (size - 9) / 3) continue;
+            one.colour = c[7] & 0xFFFFFF;
+            for (const u32* l = c + 9; l < c + size; l += 3) {
+                const auto it = s.letter_numbers.find(l[0]);
+                const int px = int(l[1]), baseline = int(l[2]);
+                if (it == s.letter_numbers.end() || std::abs(i64{px}) > 30000 || std::abs(i64{baseline}) > 30000) continue;
+                one.text.push_back({it->second, px, baseline});
+            }
+            if (one.text.empty()) continue;
+        } else {
+            continue;
+        }
+        all.push_back(std::move(one));
+    }
+    // What a later one covers is not worth drawing, unless something was copied from there meanwhile.
+    std::vector<const Command*> over;
+    std::vector<u8> gone(all.size());
+    for (size_t i = all.size(); i-- > 0;) {
+        const Command& c = all[i];
+        gone[i] = std::any_of(over.begin(), over.end(), [&](const Command* o) {
+            return o->box[0] <= c.box[0] && o->box[1] <= c.box[1] && o->box[2] >= c.box[2] && o->box[3] >= c.box[3];
+        });
+        if (gone[i]) continue;
+        if (c.kind == Command::Copy) over.clear();
+        else if (c.kind == Command::Fill && over.size() < 64) over.push_back(&c);
+    }
+    size_t to = 0;
+    for (size_t i = 0; i < all.size(); ++i)
+        if (!gone[i]) {
+            if (to != i) all[to] = std::move(all[i]);
+            ++to;
+        }
+    all.erase(all.begin() + ptrdiff_t(to), all.end());
+    return all;
+}
+
+// The parts of a box that are in tiles in which commands count, those side by side as one. desktop.js has the same.
+template <typename Do>
+void pieces(const Pictures& s, const std::vector<u8>& active, const int box[4], Do&& go) {
+    for (int r = box[1] / kTile; r * kTile < box[3]; ++r)
+        for (int c = box[0] / kTile; c * kTile < box[2]; ++c) {
+            const int first = c;
+            while (c * kTile < box[2] && active[size_t(r) * s.columns + c]) ++c;
+            if (c > first) go(std::max(box[0], first * kTile), std::max(box[1], r * kTile), std::min(box[2], c * kTile), std::min(box[3], (r + 1) * kTile));
+        }
+}
+
+// One character over a colour, or over others: as the kernel does it (draw.cpp: draw_text).
+u32 ink(u32 colour, u32 under, u32 a) {
+    if (a >= 250) return colour;
+    u32 out = 0;
+    for (int bits = 0; bits < 24; bits += 8) out |= ((colour >> bits & 255) * a + (under >> bits & 255) * (255 - a)) / 255 << bits;
+    return out;
+}
+
+// Does them in `shown`. `did` is what the browser is to do for the same: only what changes something.
+void carry_out(Pictures& s, const std::vector<Command>& all, const std::vector<u8>& active, std::vector<Command>& did) {
+    did.clear();
+    std::vector<u32> sheet;
+    for (const Command& c : all) {
+        bool any = false;
+        if (c.kind == Command::Fill) {
+            pieces(s, active, c.box, [&](int l, int t, int r, int b) {
+                for (int y = t; y < b; ++y) std::fill(s.row(y) + l, s.row(y) + r, c.colour);
+                any = true;
+            });
+            if (any) did.push_back(c);
+            continue;
+        }
+        if (c.kind == Command::Copy) {
+            for (int r = (c.box[1] - c.dy) / kTile; r * kTile < c.box[3] - c.dy; ++r)
+                for (int k = (c.box[0] - c.dx) / kTile; k * kTile < c.box[2] - c.dx; ++k)
+                    if (!s.known[size_t(r) * s.columns + k]) goto next;
+            {
+                const int wide = c.box[2] - c.box[0];
+                sheet.resize(size_t(wide) * (c.box[3] - c.box[1]));
+                for (int y = c.box[1]; y < c.box[3]; ++y) memcpy(&sheet[size_t(y - c.box[1]) * wide], s.row(y - c.dy) + c.box[0] - c.dx, size_t(wide) * 4);
+                pieces(s, active, c.box, [&](int l, int t, int r, int b) {
+                    for (int y = t; y < b; ++y) memcpy(s.row(y) + l, &sheet[size_t(y - c.box[1]) * wide + l - c.box[0]], size_t(r - l) * 4);
+                    any = true;
+                });
+            }
+            if (any) did.push_back(c);
+        next:
+            continue;
+        }
+        // Text: as many characters at a time as have one colour behind them.
+        Command run{Command::Text, {}, c.colour, 0, 0, 0, {}};
+        auto one_colour = [&](const int box[4], u32& colour, bool& fresh) {
+            bool same = true;
+            pieces(s, active, box, [&](int l, int t, int r, int b) {
+                if (fresh) colour = s.row(t)[l], fresh = false;
+                for (int y = t; y < b && same; ++y) same = std::all_of(s.row(y) + l, s.row(y) + r, [&](u32 p) { return p == colour; });
+            });
+            return same && !(colour >> 24);
+        };
+        auto draw = [&] {
+            if (run.text.empty()) return;
+            const int l = run.box[0], t = run.box[1], wide = run.box[2] - l;
+            sheet.assign(size_t(wide) * (run.box[3] - t), run.under);
+            for (const auto& p : run.text) {
+                const Letter& g = s.letters[p.letter];
+                const int gx = p.x + g.left, gy = p.baseline - g.top;
+                for (int y = std::max(gy, t); y < std::min(gy + g.height, run.box[3]); ++y)
+                    for (int x = std::max(gx, l); x < std::min(gx + g.width, run.box[2]); ++x)
+                        if (const u32 a = g.alpha[size_t(y - gy) * g.width + x - gx]) {
+                            u32& to = sheet[size_t(y - t) * wide + x - l];
+                            to = ink(run.colour, to, a);
+                        }
+            }
+            pieces(s, active, run.box, [&](int l2, int t2, int r2, int b2) {
+                for (int y = t2; y < b2; ++y) memcpy(s.row(y) + l2, &sheet[size_t(y - t) * wide + l2 - l], size_t(r2 - l2) * 4);
+            });
+            did.push_back(run);
+            run.text.clear();
+        };
+        for (const auto& p : c.text) {
+            const Letter& g = s.letters[p.letter];
+            int box[4] = {p.x + g.left, p.baseline - g.top, p.x + g.left + g.width, p.baseline - g.top + g.height};
+            if (!cut(box, c.box[0], c.box[1], c.box[2], c.box[3])) continue;
+            bool seen = false;
+            pieces(s, active, box, [&](int, int, int, int) { seen = true; });
+            if (!seen) continue;
+            if (!run.text.empty()) {
+                const int more[4] = {std::min(run.box[0], box[0]), std::min(run.box[1], box[1]), std::max(run.box[2], box[2]), std::max(run.box[3], box[3])};
+                bool fresh = false;
+                if (run.text.back().baseline == p.baseline && box[0] - run.box[2] < kTile && one_colour(more, run.under, fresh)) {
+                    std::copy_n(more, 4, run.box);
+                    run.text.push_back(p);
+                    continue;
+                }
+                draw();
+            }
+            bool fresh = true;
+            if (!one_colour(box, run.under, fresh)) continue;
+            std::copy_n(box, 4, run.box);
+            run.text.push_back(p);
+        }
+        draw();
+    }
+}
+
+// For the browser, all little-endian:  u16 how many commands, how many new characters;  u16 1: those before are forgotten;  u16 0;  a bit for
+// each tile of the screen, row by row, whether commands count there;  for each new character:  u8 width, height;  i16 left, top;  its alpha;
+// then for each command:  u8 which; u16 left, top, right, bottom;  and for a fill:  u32 colour;  for a copy:  i16 how far it comes from, across and down;  for a text:  u32
+// colour, and behind it;  u16 how many;  i16 baseline;  for each character u16 its number, then for each i16 how far it is from the one before.
+// Filled up to a multiple of 4.
+// `fresh`: the new characters, which only count when this is sent.
+void pack_commands(Pictures& s, const std::vector<Command>& all, const std::vector<u8>& active, std::vector<u8>& to, std::vector<u16>& fresh) {
+    for (const Command& c : all)
+        for (const auto& p : c.text)
+            if (Letter& g = s.letters[p.letter]; g.number < 0) g.number = s.letters_told + int(fresh.size()), fresh.push_back(p.letter);
+    to.clear();
+    put16(to, {int(all.size()), int(fresh.size()), s.letters_told == 0, 0});
+    std::vector<u8> bits((active.size() + 7) / 8);
+    for (size_t i = 0; i < active.size(); ++i) bits[i / 8] |= u8(active[i] << (i % 8));
+    put(to, bits.data(), bits.size());
+    for (u16 place : fresh) {
+        const Letter& g = s.letters[place];
+        const u8 head[2] = {u8(g.width), u8(g.height)};
+        put(to, head, 2);
+        put16(to, {g.left, g.top});
+        put(to, g.alpha.data(), g.alpha.size());
+    }
+    for (const Command& c : all) {
+        to.push_back(u8(c.kind));
+        put16(to, {c.box[0], c.box[1], c.box[2], c.box[3]});
+        if (c.kind == Command::Copy) {
+            put16(to, {c.dx, c.dy});
+            continue;
+        }
+        put(to, &c.colour, 4);
+        if (c.kind == Command::Fill) continue;
+        put(to, &c.under, 4);
+        put16(to, {int(c.text.size()), c.text[0].baseline});
+        for (const auto& p : c.text) put16(to, {s.letters[p.letter].number});
+        for (int x = 0; const auto& p : c.text) put16(to, {p.x - x}), x = p.x;
+    }
+    to.resize((to.size() + 3) & ~size_t{3});
+}
+
+void copy_tiles(Pictures& s, const std::vector<u8>& which, std::vector<u32>& kept, bool back) {
+    size_t at = 0;
+    if (!back) kept.resize(size_t(std::count(which.begin(), which.end(), 1)) * kTile * kTile);
+    for (size_t i = 0; i < which.size(); ++i) {
+        if (!which[i]) continue;
+        const int x = int(i) % s.columns * kTile, top = int(i) / s.columns * kTile, wide = std::min(kTile, s.width - x);
+        for (int y = top; y < std::min(top + kTile, s.height); ++y, at += kTile) {
+            if (back) memcpy(s.row(y) + x, &kept[at], size_t(wide) * 4);
+            else memcpy(&kept[at], s.row(y) + x, size_t(wide) * 4);
+        }
+        at = (at + kTile * kTile - 1) / (kTile * kTile) * (kTile * kTile);
+    }
+}
+
+size_t deflated(Pictures& s, const std::vector<u8>& data) {
+    if (data.empty()) return 0;
+    std::vector<u8> to(libdeflate_zlib_compress_bound(s.packer.get(), data.size()));
+    return libdeflate_zlib_compress(s.packer.get(), data.data(), data.size(), to.data(), to.size());
+}
+
+// Tries what the session says that programs have drawn. When that is worth it, s.plain begins with it, and it is done in `shown`.
+void use_commands(Pictures& s, const u32* now, int x, int y, int w, int h, std::vector<Command> all, bool moved) {
+    // What has moved up or down was found without them, and is done already.
+    if (moved) std::erase_if(all, [](const Command& c) { return c.kind == Command::Copy; });
+    if (all.empty()) return;
+    const size_t count = s.known.size();
+    std::vector<u8> active(count);
+    std::vector<int> differ(count);
+    std::vector<int> boxes(count * 4), after(count * 4);
+    auto wrong = [&](const int box[4]) {
+        int n = 0;
+        for (int i = box[1]; i < box[3]; ++i) {
+            const u32 *a = now + size_t(i - y) * w - x, *b = s.row(i);
+            for (int k = box[0]; k < box[2]; ++k) n += a[k] != b[k];
+        }
+        return n;
+    };
+    bool any = false;
+    for (int r = y / kTile; r * kTile < y + h; ++r)
+        for (int c = x / kTile; c * kTile < x + w; ++c) {
+            const size_t at = size_t(r) * s.columns + c;
+            int* box = &boxes[at * 4];
+            if (!s.known[at] || !changed(s, {c, r}, now, x, y, w, h, box)) continue;
+            const int all_of[4] = {c * kTile, r * kTile, std::min((c + 1) * kTile, s.width), std::min((r + 1) * kTile, s.height)};
+            if (!std::any_of(all.begin(), all.end(), [&](const Command& k) { int b[4]; std::copy_n(k.box, 4, b); return cut(b, all_of[0], all_of[1], all_of[2], all_of[3]); })) continue;
+            differ[at] = wrong(box);
+            active[at] = 1, any = true;
+        }
+    if (!any) return;
+    std::vector<u32> old, drawn;
+    const std::vector<u8> tried = active;
+    copy_tiles(s, tried, old, false);
+    // What the browser keeps costs next to nothing: such a tile is shown again.
+    if (!s.places.empty()) {
+        for (size_t at = 0; at < count; ++at) {
+            const int* box = &boxes[at * 4];
+            if (!active[at] || (box[2] - box[0]) * (box[3] - box[1]) < kLittle) continue;
+            for (int i = box[1]; i < box[3]; ++i) memcpy(s.row(i) + box[0], now + size_t(i - y) * w + box[0] - x, size_t(box[2] - box[0]) * 4);
+            if (s.places.contains(hash_tile(s, {int(at) % s.columns, int(at) / s.columns}))) active[at] = 0;
+        }
+        copy_tiles(s, tried, old, true);
+    }
+    std::vector<Command> did;
+    for (int tries = 0;; ++tries) {
+        carry_out(s, all, active, did);
+        bool worse = false;
+        for (size_t at = 0; at < count; ++at) {
+            if (!active[at]) continue;
+            const int c = int(at) % s.columns, r = int(at) / s.columns;
+            int* box = &after[at * 4];
+            const bool still = changed(s, {c, r}, now, x, y, w, h, box);
+            if (!still) box[0] = box[2] = 0;
+            else if (wrong(box) * 2 > differ[at]) active[at] = 0, worse = true;
+        }
+        if (!worse || did.empty()) break;
+        copy_tiles(s, tried, old, true);
+        if (tries == 2) return;
+    }
+    if (did.empty() || std::find(active.begin(), active.end(), 1) == active.end()) return copy_tiles(s, tried, old, true);
+    copy_tiles(s, tried, drawn, false);
+    std::vector<u8> commands, plain;
+    std::vector<u16> fresh;
+    pack_commands(s, did, active, commands, fresh);
+    // What the pixels would take instead, and those that are still needed.
+    std::swap(plain, s.plain);
+    size_t cost[2];
+    for (int with = 0; with < 2; ++with) {
+        Palette colors;
+        size_t more = 0;
+        s.plain.clear();
+        if (with) s.plain = commands;
+        for (size_t at = 0; at < count; ++at) {
+            const int* box = &(with ? after : boxes)[at * 4];
+            if (!active[at] || box[0] >= box[2]) continue;
+            for (int i = box[1]; i < box[3]; ++i) memcpy(s.row(i) + box[0], now + size_t(i - y) * w + box[0] - x, size_t(box[2] - box[0]) * 4);
+            if (!add_numbers(s, colors, {int(at) % s.columns, int(at) / s.columns}, box)) more += 2500;  // as a JPEG, or more
+        }
+        cost[with] = deflated(s, s.plain) + more;
+    }
+    std::swap(plain, s.plain);
+    const bool worth = cost[1] < cost[0];
+    copy_tiles(s, tried, worth ? drawn : old, true);
+    if (!worth) {
+        for (u16 place : fresh) s.letters[place].number = -1;
+        return;
+    }
+    s.plain = std::move(commands);
+    s.commands = u32(s.plain.size());
+    s.letters_told += int(fresh.size());
+    for (const Command& c : did) {
+        bool rough = false;
+        if (c.kind == Command::Copy)
+            for (int r = (c.box[1] - c.dy) / kTile; r * kTile < c.box[3] - c.dy; ++r)
+                for (int k = (c.box[0] - c.dx) / kTile; k * kTile < c.box[2] - c.dx; ++k) rough |= s.rough[size_t(r) * s.columns + k] != 0;
+        pieces(s, active, c.box, [&](int l, int t, int r, int b) {
+            for (int k = l / kTile; k * kTile < r; ++k) {
+                const size_t at = size_t(t / kTile) * s.columns + k;
+                const bool whole = l <= k * kTile && t % kTile == 0 && r >= std::min((k + 1) * kTile, s.width) && b >= std::min((t / kTile + 1) * kTile, s.height);
+                if (c.kind == Command::Fill && whole) s.rough[at] = 0;
+                if (rough) s.rough[at] = 1;
+            }
+        });
+    }
+    for (size_t at = 0; at < count; ++at)
+        if (active[at]) s.drawn.push_back(at);
+}
+
 struct Failure {
     jpeg_error_mgr base;
     jmp_buf back;
@@ -399,7 +776,7 @@ bool finish(Pictures& s, const std::vector<Move>& moves, const std::vector<Tile>
     s.out.clear();
     put16(s.out, {65535, int(moves.size()), 1 + int(keeps.size()), int(photos.size()), photos.empty() ? 0 : across_of(photos), int(shows.size())});
     const size_t lengths = s.out.size();
-    s.out.resize(lengths + 8);
+    s.out.resize(lengths + 12);
     for (const Move& m : moves) put16(s.out, {m.x, m.y, m.w, m.h, m.to});
     for (const Tile& t : photos) put16(s.out, {t.column, t.row});
     for (const auto* all : {&keeps, &shows})
@@ -408,8 +785,8 @@ bool finish(Pictures& s, const std::vector<Move>& moves, const std::vector<Tile>
     s.out.resize(at + most);
     const u32 packed = most ? u32(libdeflate_zlib_compress(s.packer.get(), s.plain.data(), s.plain.size(), s.out.data() + at, most)) : 0;
     s.out.resize(at + packed);
-    const u32 both[2] = {packed, u32(jpeg_bytes)};
-    memcpy(&s.out[lengths], both, 8);
+    const u32 sizes[3] = {packed, u32(jpeg_bytes), s.commands};
+    memcpy(&s.out[lengths], sizes, 12);
     put(s.out, jpeg, jpeg_bytes);
     free(jpeg);
     return !most || packed;
@@ -417,8 +794,10 @@ bool finish(Pictures& s, const std::vector<Move>& moves, const std::vector<Tile>
 
 // A part of the desktop is new: w x h pixels at (x, y) of a screen of that size. The message is empty when all of
 // it is there already. False: it failed. quality: of photographs, or 0.
-bool picture(Pictures& s, const u32* now, int x, int y, int w, int h, int width, int height, int quality) {
+bool picture(Pictures& s, const u32* now, int x, int y, int w, int h, int width, int height, int quality, size_t told) {
     s.out.clear();
+    s.commands = 0;
+    s.drawn.clear();
     if (x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > width || y + h > height || width > 65535 || height > 65535) return false;
     if (s.width != width || s.height != height) {
         s.width = width, s.height = height;
@@ -435,7 +814,9 @@ bool picture(Pictures& s, const u32* now, int x, int y, int w, int h, int width,
     const i64 time = now_ms();
     s.plain.clear();
     keep(s, now, x, y, w, h, time, keeps);
+    std::vector<Command> commands = read_commands(s, now + size_t(w) * h, told, x, y, w, h);
     find_moves(s, now, x, y, w, h, time, moves);
+    use_commands(s, now, x, y, w, h, std::move(commands), !moves.empty());
     for (int r = y / kTile; r * kTile < y + h; ++r)
         for (int c = x / kTile; c * kTile < x + w; ++c) {
             const Tile t{c, r};
@@ -484,6 +865,7 @@ bool picture(Pictures& s, const u32* now, int x, int y, int w, int h, int width,
             }
             if (box[0] == l && box[1] == top && box[2] == right && box[3] == bottom) s.rough[at] = 0;
         }
+    for (size_t at : s.drawn) s.since[at] = time;
     if (moves.empty() && photos.empty() && s.plain.empty() && shows.empty()) return true;
     return finish(s, moves, photos, quality, keeps, shows);
 }
@@ -492,6 +874,7 @@ bool picture(Pictures& s, const u32* now, int x, int y, int w, int h, int width,
 // whether it is worth asking again, also when there is nothing yet.
 bool refine(Pictures& s, int most, bool& left) {
     s.out.clear();
+    s.commands = 0;
     std::vector<Tile> photos;
     left = false;
     for (int r = 0; r < s.rows; ++r)
@@ -526,18 +909,20 @@ int main(int argc, char** argv) {
     const int memory = atoi(argv[1]);
     const u32* pixels = nullptr;
     size_t size = 0;
-    for (int ask[8]; all(read, 0, ask, sizeof ask);) {
+    for (int ask[9]; all(read, 0, ask, sizeof ask);) {
         if (ask[0] == 3) {
             // Nor what it was to keep: the last message may not have been sent, or came when the canvas was empty already.
             std::fill(s.known.begin(), s.known.end(), u8(0));
             std::fill(s.kept.begin(), s.kept.end(), u64(0));
             std::fill(s.used.begin(), s.used.end(), i64(0));
             s.places.clear();
+            s.letters_told = 0;
+            for (Letter& g : s.letters) g.number = -1;
             continue;
         }
         bool left = false;
         if (ask[0] == 1) {
-            const size_t needs = size_t(std::max(0, ask[3])) * size_t(std::max(0, ask[4])) * 4;
+            const size_t needs = size_t(std::max(0, ask[3])) * size_t(std::max(0, ask[4])) * 4 + size_t(std::max(0, ask[8]));
             if (needs > size) {  // the gateway has made it larger
                 struct stat now;
                 if (pixels) munmap(const_cast<u32*>(pixels), size);
@@ -546,7 +931,12 @@ int main(int argc, char** argv) {
                 if (p == MAP_FAILED) return 1;
                 pixels = static_cast<const u32*>(p);
             }
-            if (!picture(s, pixels, ask[1], ask[2], ask[3], ask[4], ask[5], ask[6], ask[7])) return 1;
+            if (!picture(s, pixels, ask[1], ask[2], ask[3], ask[4], ask[5], ask[6], ask[7], size_t(std::max(0, ask[8])) / 4)) return 1;
+            if (s.letters_anew) {
+                s.letters.clear(), s.letter_places.clear(), s.letter_numbers.clear();
+                s.letters_told = 0, s.letters_anew = false;
+                left = true;
+            }
         } else if (!refine(s, ask[1], left)) {
             return 1;
         }

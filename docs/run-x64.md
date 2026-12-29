@@ -80,7 +80,7 @@ Inside Windows the names that were PocketNT's, such as the card's, are dockerNT'
 
 *Settings* in the ball, and the gear over the list of programs, open `/settings`: whether to try UDP, whether programs draw with the graphics card,
 Windows' time zone, which counts from its next start on, and a button for that. These are of the server, for everybody, and are kept in
-`settings.json` beside Windows. *Save mobile data* is of the browser alone. What `DOCKERNT_UDP=0` or `DOCKERNT_GPU=0` turns off cannot be turned on there.
+`settings.json` beside Windows. *Save mobile data* is of the browser alone. *Send drawing commands* is an experiment and off at first: text, colours and what moves in ordinary windows then go to the browser as commands where that is less than pictures. What `DOCKERNT_UDP=0`, `DOCKERNT_GPU=0` or `DOCKERNT_COMMANDS=0` turns off cannot be turned on there.
 
 Under *Access* the desktop is made public, see below, with the minutes until it goes back and whether visitors need the password. This takes the password
 of the desktop once more, or one of its own if you set one there; it has to be set when visitors are given that of the desktop. While the desktop is
@@ -135,6 +135,7 @@ then on. Of the sources a platform has `download` and an uploaded file.
 | `TZ` | the time zone, such as `Asia/Shanghai`; without it UTC |
 | `DOCKERNT_GPU` | `0`: the processor always draws |
 | `DOCKERNT_UDP` | `0`: the desktop goes over TCP only |
+| `DOCKERNT_COMMANDS` | `1`: drawing commands are sent from the beginning, an experiment; `0`: never |
 | `DOCKERNT_PUBLIC` | `1`: Windows goes back to what it was when everybody has gone, see below; `0`: never, whatever the page of the settings says. This and the next two are easier set on that page |
 | `DOCKERNT_PUBLIC_MINUTES` | after how many minutes, 5 if nothing is said |
 | `DOCKERNT_NO_PASSWORD` | `1`, only with `DOCKERNT_PUBLIC`: the desktop needs no password |
@@ -143,7 +144,7 @@ then on. Of the sources a platform has `download` and an uploaded file.
 | `DOCKERNT_TURN_GB` | after how many GB in a month the relay is not used any more, 950 if nothing is said |
 | `DOCKERNT_ADDRESS` | the page's address, only if the log says that a proxy hides it |
 
-`dockernt.sh` and `dockernt.cmd` hand on `DOCKERNT_GPU`, `DOCKERNT_UDP`, `DOCKERNT_PUBLIC`, `DOCKERNT_PUBLIC_MINUTES`,
+`dockernt.sh` and `dockernt.cmd` hand on `DOCKERNT_GPU`, `DOCKERNT_UDP`, `DOCKERNT_COMMANDS`, `DOCKERNT_PUBLIC`, `DOCKERNT_PUBLIC_MINUTES`,
 `DOCKERNT_NO_PASSWORD` and those of the relay from where they are started: `DOCKERNT_PUBLIC=1 ./dockernt.sh`, or `set DOCKERNT_PUBLIC=1` and then `dockernt.cmd` in the same window.
 
 From many mobile networks UDP only gets through with a relay. Without one the desktop goes over TCP there. Cloudflare's is free up to 1000 GB a month and

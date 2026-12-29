@@ -78,6 +78,13 @@ try {
   await until('the graphics card is off', () => kept().gpu === false && kept().udp === false);
   await flip('gpu');
   await until('and on', () => kept().gpu === true);
+  const commands = async () => (await (await fetch(`${url}settings/state`, {headers: {cookie}})).json()).commands;
+  assert.equal(await commands(), false, 'the experiment is on by itself');
+  await flip('commands');
+  await until('drawing commands are on', () => kept().commands === true);
+  assert.equal(await commands(), true);
+  await flip('commands');
+  await until('and off', () => kept().commands === false);
   await flip('saving');
   assert.equal(await page.evaluate(() => localStorage.getItem('dockernt-saving')), '1');
 

@@ -120,6 +120,7 @@ def _ours():  # not os.getuid(): kernel/src/hostinfo.hpp, same_user
 
 
 OURS = _ours()
+DRAWN_AT = 4096         # where the commands are in their memory: kDrawnAt in host.cpp
 PIECE = 1 << 18         # bytes that go on at a time between pntgpu and the browser
 # What a browser may say to the session. Starting programs (r) is not among it: that is what the desktop is for.
 ALLOWED = re.compile(r'(?:k \d{1,3} [01]|c \d{1,7}|m -?\d{1,5} -?\d{1,5} [0-7]|[wh] -?\d{1,5}|z \d{1,4} \d{1,4}(?: \d{2,3})?|H \d{2,3}|f|T \d{1,2}|F \d{1,10}(?: \d \d{1,5} \d{1,5} [1-4](?: \d{1,4}){3}){1,10}|[tp] [^\r\n\0]*)')
@@ -128,7 +129,7 @@ ALLOWED = re.compile(r'(?:k \d{1,3} [01]|c \d{1,7}|m -?\d{1,5} -?\d{1,5} [0-7]|[
 PACKERS = ThreadPoolExecutor(STRIPS)
 RESTART = 'U 9 0'       # what the taskbar says for that (web/ui/Taskbar.vue, kDo)
 PICTURES = next((str(f) for f in (HERE.parents[1] / 'pntpicture', HERE.parents[1] / 'build/linux-x64/pntpicture') if os.access(f, os.X_OK)), None)
-NOTHING = struct.pack('<6H2I', 65535, 0, 1, 0, 0, 0, 0, 0)  # a picture without anything new, for what waits for the next one
+NOTHING = struct.pack('<6H3I', 65535, 0, 1, 0, 0, 0, 0, 0, 0)  # a picture without anything new, for what waits for the next one
 
 
 def packed(pixels):
@@ -169,23 +170,25 @@ class Pictures:
         return self
 
     def ask(self, *numbers):
-        self.process.stdin.write(struct.pack('<8i', *numbers, *[0] * (8 - len(numbers))))
+        self.process.stdin.write(struct.pack('<9i', *numbers, *[0] * (9 - len(numbers))))
 
     async def answer(self):
         size, left = struct.unpack('<2I', await self.process.stdout.readexactly(8))
         return await self.process.stdout.readexactly(size), left
 
-    async def picture(self, pixels, x, y, w, h, width, height, rough):
-        """The message for the browser; empty when it has all of that already."""
-        if len(pixels) > self.size:
+    async def picture(self, pixels, x, y, w, h, width, height, rough, drawn=b''):
+        """The message for the browser; empty when it has all of that already. drawn: what of it programs have said they draw."""
+        if len(pixels) + len(drawn) > self.size:
             if self.memory:
                 self.memory.close()
-            self.size = max(len(pixels), width * height * 4)
+            self.size = max(len(pixels) + len(drawn), width * height * 4)
             os.ftruncate(self.fd, self.size)
             self.memory = mmap.mmap(self.fd, self.size)
         self.memory[:len(pixels)] = pixels
-        self.ask(1, x, y, w, h, width, height, rough)
-        return (await self.answer())[0]
+        self.memory[len(pixels):len(pixels) + len(drawn)] = drawn
+        self.ask(1, x, y, w, h, width, height, rough, len(drawn))
+        data, self.anew = await self.answer()   # anew: the session has to say all characters again
+        return data
 
     async def better(self, most):
         """Some of what was sent roughly, and whether there is more."""
@@ -244,6 +247,8 @@ class Session:
         self.sound = None       # what programs play: rate, frames in the ring, where their count is, where the ring is
         self.sound_memory = None
         self.width = self.height = self.stride = self.offset = 0
+        self.drawn = None       # what programs draw, as commands: the shared memory; how many words of it have been read
+        self.drawn_read = 0
         self.lift = None        # the window that is dragged: number, width, height, bytes a row, offset, memory
 
     async def send(self, line):
@@ -280,6 +285,10 @@ class Session:
                     fd = self.fds.pop(0)
                     self.lift = *map(int, line.split()[1:6]), self.mapped(fd)
                     os.close(fd)
+                elif line.startswith('C '):
+                    fd = self.fds.pop(0)
+                    self.drawn = self.mapped(fd)
+                    os.close(fd)
                 elif line.startswith('S '):
                     self.sound = tuple(map(int, line.split()[1:5]))
                     if self.sound_memory:
@@ -314,25 +323,37 @@ class Session:
             fcntl.lockf(self.frame, fcntl.LOCK_UN, 1)
 
     def copy(self, x, y, w, h):
-        """The pixels there, all of one moment, and the number of the lift that is not in them. None if the frame has another
-        size than we were told last."""
+        """The pixels there, all of one moment, the number of the lift that is not in them, and the commands since the last ones. None
+        if the frame has another size than we were told last."""
         with self.still():
             if struct.unpack_from('<2I', self.memory, 4) != (self.width, self.height):
                 return None
-            return rows_of(self.memory, self.offset, self.stride, x, y, w, h), struct.unpack_from('<I', self.memory, 24)[0]
+            return rows_of(self.memory, self.offset, self.stride, x, y, w, h), struct.unpack_from('<I', self.memory, 24)[0], self.commands()
+
+    def commands(self):
+        """What programs have drawn since this was asked last (kernel/src/win32k/host.cpp: tell_drawn); None when that was too much."""
+        if not self.drawn:
+            return b''
+        words = (len(self.drawn) - DRAWN_AT) // 4
+        first, self.drawn_read = self.drawn_read, struct.unpack_from('<Q', self.drawn)[0]
+        if self.drawn_read - first > words:
+            return None
+        a, b = first % words, self.drawn_read % words
+        parts = [(a, b)] if a <= b else [(a, words), (0, b)]
+        return b''.join(self.drawn[DRAWN_AT + x * 4:DRAWN_AT + y * 4] for x, y in parts)
 
     def copy_lift(self, lift, x, y, w, h):
         with self.still():
-            return rows_of(lift[5], lift[4], lift[3], x, y, w, h), lift[0]
+            return rows_of(lift[5], lift[4], lift[3], x, y, w, h), lift[0], b''
 
     async def pixels(self, x, y, w, h, lift=None):
-        """A part of the picture, and the number of the lift."""
+        """A part of the picture, the number of the lift, and commands (copy)."""
         loop = asyncio.get_running_loop()
         try:
             copied = await (loop.run_in_executor(None, self.copy_lift, lift, x, y, w, h) if lift else loop.run_in_executor(None, self.copy, x, y, w, h))
         except (ValueError, TypeError, OSError):  # another frame has come meanwhile
             copied = None
-        return copied or (None, 0)
+        return copied or (None, 0, b'')
 
     async def packed(self, pixels, x, y, w, h, lift=False):
         """What goes to the browser."""
@@ -355,9 +376,10 @@ class Session:
         self.forget()
         for fd in self.fds:
             os.close(fd)
-        if self.sound_memory:
-            self.sound_memory.close()
-        self.fds, self.sound_memory = [], None
+        for memory in (self.sound_memory, self.drawn):
+            if memory:
+                memory.close()
+        self.fds, self.sound_memory, self.drawn = [], None, None
 
 
 class Line:
@@ -1224,6 +1246,8 @@ class Gateway:
         if not tab:
             await session.send('L')
             await session.send('W')
+        if packer and os.environ.get('WEBNT_COMMANDS') == '1':
+            await session.send('C')
         await web.send(f'j {web.name}')
         await web.invite()
 
@@ -1344,7 +1368,7 @@ class Gateway:
                     due = now + 1 / SAVING
                 if lift_dirty:
                     (l, t, r, b), lift_dirty, lift = lift_dirty, None, session.lift
-                    pixels, number = await session.pixels(l, t, r - l, b - t, lift)
+                    pixels, number, _ = await session.pixels(l, t, r - l, b - t, lift)
                     data = pixels and await session.packed(pixels, l, t, r - l, b - t, True)
                     if data and lift is session.lift:
                         await web.picture(data)
@@ -1358,7 +1382,7 @@ class Gateway:
                 if l < r and t < b:
                     size = session.width, session.height
                     packing = True
-                    pixels, number = await session.pixels(l, t, r - l, b - t)
+                    pixels, number, drawn = await session.pixels(l, t, r - l, b - t)
                     if pixels and number and not number == lift_there == session.lift[0]:  # the picture of the window comes first
                         packing = False
                         dirty, layout, plan = around(dirty, (l, t, r - l, b - t)), layout or mine, plan or where
@@ -1369,7 +1393,9 @@ class Gateway:
                     if pixels and size == (session.width, session.height):
                         if packer:
                             quality = web.line.quality()
-                            data = await packer.picture(pixels, l, t, r - l, b - t, *size, quality)
+                            data = await packer.picture(pixels, l, t, r - l, b - t, *size, quality, drawn or b'')
+                            if drawn is None or packer.anew:
+                                await session.send('C')
                             better, quiet = better or quality > 0, time.monotonic() + QUIET
                             if mine or where or number != lift_shown:
                                 data = data or NOTHING
