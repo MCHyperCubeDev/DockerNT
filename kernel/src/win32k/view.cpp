@@ -191,6 +191,12 @@ Rect screen_for(Window* w) {
     return Rect{0, 0, screen_w(), screen_h()};
 }
 
+bool fills_view(Window* w) { return w->view_w && w->viewed && (w->style() & WS_THICKFRAME) && !(w->style() & WS_MINIMIZE); }
+Rect rect_in_view(Window* w) {
+    const i32 b = (w->style() & WS_CAPTION) ? frame_width(w) : 0;  // the frame is outside
+    return Rect{-b, -b, w->view_w + b, w->view_h + b};
+}
+
 // Puts a window where it belongs after its view or the screen has another size. On its own thread.
 void fit_window(Call& c, Window* w) {
     tell_dpi(c, w);
@@ -207,8 +213,7 @@ void fit_window(Call& c, Window* w) {
         }
         Rect r = w->rect();
         if (sizes) {
-            const i32 b = (w->style() & WS_CAPTION) ? frame_width(w) : 0;
-            r = Rect{-b, (w->style() & WS_CAPTION) ? -b : 0, w->view_w + b, w->view_h + b};
+            r = rect_in_view(w);
         } else {
             r = offset(r, std::max(0, (w->view_w - r.width()) / 2) - r.left, std::max(0, (w->view_h - r.height()) / 2) - r.top);
         }

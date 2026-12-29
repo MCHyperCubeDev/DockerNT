@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Stands in for the session's host where each program has a tab (apps.py), for apps.mjs: windows that can be started, looked at alone
-and closed. A window is one colour; where it is pressed it gets a yellow square. What it is told goes to stdout."""
+and closed. A window is one colour; where it is pressed it gets a yellow square. What it is told goes to stdout.
+With a second argument there is a program too that draws with the browser's GPU, in two windows, for apps_gpu.mjs."""
 import array
 import base64
+import json
 import mmap
 import os
 import socket
@@ -15,6 +17,8 @@ import time
 HEADER = 4096
 PROGRAMS = {'C:\\menu\\Notepad.lnk': ('记事本', 'C:\\Windows\\notepad.exe', 0x2040C0), 'C:\\menu\\File Explorer.lnk': ('File Explorer', '', 0x20A040),
             'C:\\menu\\Nothing.lnk': ('Nothing', 'C:\\nothing.exe', 0)}
+if len(sys.argv) > 2:
+    PROGRAMS['C:\\menu\\Painter.lnk'] = 'Painter', 'C:\\painter.exe', 0xFF000000  # all of it is seen through
 # Two JPEGs of 64x36: an orange one and a blue one.
 PAPERS = (('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA0JCgsKCA0LCgsODg0PEyAVExISEyccHhcgLikxMC4pLSwzOko+MzZGNywtQFdBRkxOUlNSMj5aYVpQYEpRUk//2wBDAQ4ODh'
           'MREyYVFSZPNS01T09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT0//wAARCAAkAEADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAA'
@@ -81,6 +85,90 @@ def papered(blue):
     tell(f's wallpaper {f.name}')
 
 
+class Painter:
+    """Draws with the GPU: the left of each window has one colour, the right another. In place of pntgpu, whose commands these are."""
+    def __init__(self):
+        self.windows, self.number, self.serial, self.half = [], 0, 0, {}
+        threading.Thread(target=self.run, daemon=True).start()
+
+    @staticmethod
+    def command(what, *words):
+        return struct.pack(f'<{len(words) + 2}I', what, 8 + 4 * len(words), *words)
+
+    def json(self, what):
+        s = json.dumps(what).encode()
+        n = len(s)
+        s += b'\0' * (-n % 4)
+        return self.command(1, n, *struct.unpack(f'<{len(s) // 4}I', s))
+
+    def send(self, *commands):
+        self.serial += 1
+        data = b''.join(commands) + self.command(26, self.serial, 0)
+        self.c.sendall((struct.pack('>BB', 0x82, len(data)) if len(data) < 126 else struct.pack('>BBH', 0x82, 126, len(data))) + data)
+
+    def message(self):
+        def read(n):
+            data = b''
+            while len(data) < n:
+                more = self.c.recv(n - len(data))
+                if not more:
+                    raise OSError
+                data += more
+            return data
+        n = read(2)[1] & 127
+        n = int.from_bytes(read(2 if n == 126 else 8), 'big') if n > 125 else n
+        mask = read(4)
+        return bytes(b ^ mask[i % 4] for i, b in enumerate(read(n)))
+
+    def run(self):
+        while True:
+            try:
+                self.c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                self.c.connect('\0' + sys.argv[1] + '.gpu')
+                self.c.sendall(b'gpu\n')
+                hello = self.message().decode()
+                with lock:
+                    self.number = int(hello.split('number ')[1].split('\n')[0])
+                    print(f'drawn by {self.number}', flush=True)
+                    for n in self.windows:
+                        self.paint(n, (1, 0, 0, 1), True)
+                        self.paint(n, (0, 0, 1, 1))
+                    for v in views:
+                        self.place(v)
+                while True:
+                    m = self.message()
+                    if m[:4] == b'\4\0\0\0':
+                        print('the GPU says: ' + m[8:].decode(), flush=True)
+            except OSError:
+                self.number = 0
+                time.sleep(0.2)
+
+    def paint(self, window, colour, whole=False):
+        """One picture. What is not new in it is empty, as programs leave it."""
+        if not self.number:
+            return
+        of, commands = window, []
+        if whole:
+            commands = [self.json({'k': 'texture', 'id': of, 'd': {'size': [600, 400], 'format': 'bgra8unorm', 'usage': 0x17}})]
+        self.send(*commands, self.json({'k': 'clear', 'of': of, 'mip': 0, 'first': 0, 'count': 1, 'volume': False, 'format': 'bgra8unorm', 'color': colour}),
+                  self.command(30, of, 0, 600, 400, window, self.serial + 1))
+        tell(f'k {self.number} {window} {window} {self.serial} 600 400' + ('' if whole else ' 300 0 600 400'))
+
+    def place(self, view):
+        if view.window in self.windows and self.number:
+            tell(f'b 0 {self.number} {view.window} 1 256 0 0 600 400 0 50 600 400 0 50 600 450', view.c)
+
+
+painter = None
+
+
+def icon(program):
+    """Of 48 pixels, in the corner of a picture of 256, as the shell gives small ones."""
+    with tempfile.NamedTemporaryFile('w', encoding='utf-8', suffix='.txt', delete=False) as f:
+        f.write(program + '\t256 ' + ('c04020ff' * 48 + '00000000' * 208) * 48 + '00000000' * 256 * 208)
+    tell(f's icon {f.name}')
+
+
 def start(program):
     if program == 'wallpaper':
         return papered(False)
@@ -98,6 +186,12 @@ def start(program):
         time.sleep(1)
         opened('文档', 'C:\\Windows\\explorer.exe', colour)
         closed(count - 1)
+    elif name == 'Painter':
+        global painter
+        painter = Painter()
+        for n in 1, 2:
+            opened(f'Painter {n}', target, colour)
+            painter.windows.append(count)
     elif colour:
         opened('无标题 - 记事本', target, colour)
 
@@ -150,6 +244,8 @@ class Client:
                 if self not in views:
                     views.append(self)
                 self.picture(w, h)
+                if painter:
+                    painter.place(self)
             elif kind == 'o' and int(rest) in windows:
                 tell(f'o {rest} 2 ' + 'ff0040c0' * 4, self.c)
             elif kind == 'x':
@@ -164,6 +260,10 @@ class Client:
             elif line == 'k 113 1':  # F2: the title changes
                 windows[self.window] = '笔记.txt - 记事本', *windows[self.window][1:]
                 known(self.window)
+            elif line == 'k 118 1':  # F7: it draws again
+                painter.paint(self.window, (0, 1, 0, 1))
+            elif line == 'k 119 1':  # F8: as it was
+                painter.paint(self.window, (0, 0, 1, 1))
             elif line == 'k 114 1':  # F3: it opens another window, some time later
                 threading.Timer(0.2, opened, ('第二个窗口', 'C:\\Windows\\notepad.exe', 0xA02080)).start()
             elif line == 'k 115 1':  # F4: it closes
@@ -172,7 +272,9 @@ class Client:
                 papered(True)
             elif line == 'k 116 1':  # F5: it is minimized
                 tell('m', self.c)
-        if line.startswith('r\t'):
+        if line.startswith('r\tpntshell.exe\ticon\t'):
+            icon(line.split('\t')[-1])
+        elif line.startswith('r\t'):
             threading.Thread(target=start, args=(line.split('\t')[-1],), daemon=True).start()
 
 

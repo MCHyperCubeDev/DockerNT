@@ -40,6 +40,7 @@ std::string utf8(const std::wstring &s);
 std::string pixels(HICON icon);  // the size and the icon, as there
 unsigned number_of(const std::wstring &path);  // what the page calls it (web/desktop/bar.py)
 bool to_page(const wchar_t *what, const std::string &text);  // by way of a file, which the kernel names to it
+bool icon_to_page(const std::wstring &path);  // the largest one of a program: 256 pixels
 bool to_page(const std::vector<Program> &found);
 // Starts the one with this path, and returns when that is done.
 int start(const wchar_t *path);

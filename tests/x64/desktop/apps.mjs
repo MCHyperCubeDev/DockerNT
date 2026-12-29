@@ -67,6 +67,34 @@ try {
   await until('and it has the keyboard', () => /v 101 800 600 96\n(.*\n)*101: f\n/.test(told));
   await until('its icon', () => notepad.evaluate(() => document.querySelector('link[rel=icon]')?.href.startsWith('data:image/png')));
 
+  // The browser can install it, with its own name and icon, and the list.
+  const installable = async page => {
+    const s = await context.newCDPSession(page), {installabilityErrors} = await s.send('Page.getInstallabilityErrors'), {url, data} = await s.send('Page.getAppManifest');
+    await s.detach();
+    return {why: installabilityErrors.map(e => e.errorId).filter(e => e !== 'in-incognito').join(), url, manifest: JSON.parse(data || '{}')};
+  };
+  for (const [page, name] of [[notepad, '记事本'], [list, 'dockerNT']]) {
+    await until(`${name} can be installed`, async () => { const i = await installable(page); return !i.why && i.manifest.name === name || (told += `\n${JSON.stringify(i)}`, false); });
+    const {manifest} = await installable(page);
+    assert.ok(new URL(page.url()).pathname.startsWith(manifest.scope));
+    for (const {src, sizes} of manifest.icons) {  // without the cookie, as browsers may ask
+      const r = await fetch(new URL(src, url)), b = Buffer.from(await r.arrayBuffer());
+      assert.equal(`${r.status} ${b.readUInt32BE(16)}x${b.readUInt32BE(20)}`, `200 ${sizes}`);
+    }
+    if (page === notepad) {
+      assert.equal(manifest.start_url, `/app/start/${manifest.icons[0].src.match(/icon\/(\w+)-/)[1]}`);
+      assert.equal((await fetch(new URL(manifest.icons[0].src.replace(/-(\w)/, (_, c) => c === '0' ? '-1' : '-0'), url))).status, 401);
+      const middle = await page.evaluate(async src => {
+        const i = new Image(), c = new OffscreenCanvas(192, 192).getContext('2d');
+        i.src = src;
+        await i.decode();
+        c.drawImage(i, 0, 0);
+        return [...c.getImageData(96, 96, 1, 1).data, ...c.getImageData(190, 190, 1, 1).data].join();
+      }, manifest.icons[0].src);
+      assert.equal(middle, '32,64,192,255,32,64,192,255', 'a small icon fills all of it');
+    }
+  }
+
   const explorer = await click('.grid a:has-text("File Explorer")');
   await until('a second one, whose first window was only a picture', async () => await pixel(explorer, 400, 300) === '32,160,64,255');
   assert.equal(await explorer.title(), '文档');
@@ -85,6 +113,9 @@ try {
   await notepad.mouse.click(100, 50);
   await until('the mouse goes to the window of the tab', async () => await pixel(notepad, 100, 50) === '255,255,0,255');
   assert.equal(await pixel(explorer, 100, 50), '32,160,64,255');
+  await explorer.mouse.move(300, 200);
+  await notepad.mouse.wheel(0, 100);  // its mouse has not moved since the click
+  await until('the wheel turns what the mouse is over in this tab', () => told.includes('101: m 100 50 0\n101: w -120\n'));
   await notepad.keyboard.press('Shift+A');
   await until('keys too', () => told.includes('101: k 65 1\n'));
   await notepad.keyboard.press('F2');
@@ -155,6 +186,17 @@ try {
   await sharp.context().close();
   await notepad.click('#note button');
   await until('the first tab has it again', async () => await pixel(notepad, 400, 300) === '32,64,192,255');
+  // What is installed asks for the password when the last one is too long ago, and goes on where it was to begin.
+  const later = await (await browser.newContext({viewport: {width: 640, height: 480}, locale: 'zh-CN'})).newPage(), begin = (await list.locator('.grid a:has-text("记事本")').getAttribute('href'));
+  await later.goto(url + begin.slice(1));
+  await later.fill('input[type=password]', 'wrong');
+  await later.keyboard.press('Enter');
+  await later.waitForSelector('text=密码不对');
+  await later.fill('input[type=password]', 'a password');
+  await later.keyboard.press('Enter');
+  await until('an installed program begins after the password', async () => await pixel(later, 400, 300) === '32,64,192,255');
+  await later.keyboard.press('F4');
+  await later.context().close();
   const desktop = await context.newPage();
   await desktop.goto(url);
   await until('the desktop ends the tabs', async () => (await notepad.locator('#note').textContent()).includes('桌面模式') && (await list.textContent('#ended')).includes('桌面'));

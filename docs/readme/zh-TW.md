@@ -23,7 +23,7 @@ dockerNT 是一個使用者模式的 NT 核心，直接回應 Windows 內建 DLL
 
 ## 部署教學
 
-需要 x64 處理器、4 GB 記憶體和約 15 GB 可用空間。從[發行頁面](https://github.com/MCHyperCubeDev/DockerNT/releases)下載 `dockernt-1.0.0-x64.zip` 並解壓縮。
+需要 x64 處理器、4 GB 記憶體和約 15 GB 可用空間。從[發行頁面](https://github.com/MCHyperCubeDev/DockerNT/releases)下載 `dockernt-1.0.1-x64.zip` 並解壓縮。
 
 ### Windows
 
@@ -43,7 +43,7 @@ bash dockernt.sh --direct   # 不用 Docker
 ```sh
 docker run -d --name dockernt -p 127.0.0.1:8080:8080 -v dockernt:/data \
   --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges \
-  -e DOCKERNT_PASSWORD='...' ghcr.io/mchypercubedev/dockernt:1.0.0
+  -e DOCKERNT_PASSWORD='...' ghcr.io/mchypercubedev/dockernt:1.0.1
 ```
 
 然後開啟 <http://127.0.0.1:8080>。
@@ -52,7 +52,7 @@ docker run -d --name dockernt -p 127.0.0.1:8080:8080 -v dockernt:/data \
 
 | 欄位 | 填寫 |
 | --- | --- |
-| 映像 | `ghcr.io/mchypercubedev/dockernt:1.0.0` |
+| 映像 | `ghcr.io/mchypercubedev/dockernt:1.0.1` |
 | 連接埠 | `8080`（HTTP 和 WebSocket） |
 | 資料夾 | `/data`，15 GB |
 | 記憶體 | 4 GB |
@@ -72,7 +72,7 @@ docker run -d --name dockernt -p 127.0.0.1:8080:8080 -v dockernt:/data \
 
 ## 已知限制
 
-- 不支援 32 位元程式和市集應用程式，Direct3D 12 不能用顯示卡；錄音是靜音。
+- 不支援市集應用程式，Direct3D 12 不能用顯示卡；錄音是靜音。
 - WebGPU 繪製只用軟體顯示卡測試過，還沒有在真實顯示卡上確認。
 - 內部不強制執行 Windows 自己的安全界線（例如檔案權限），請不要開啟不信任的內容。直接執行時，程式能存取你的檔案；用 Docker 時只能存取容器內部。
 
