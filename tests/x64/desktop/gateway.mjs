@@ -43,6 +43,17 @@ try {
   page.on('websocket', s => { if (s.url().endsWith('/session')) sockets.push(s); });
   page.on('pageerror', e => { throw e; });
   await page.goto(url);
+  // Ctrl and the wheel never zoom a page, wherever the mouse is: the browser is told so in time.
+  const zooms = async (x, y) => {
+    await page.evaluate(() => addEventListener('wheel', event => { window.zoomed = event.ctrlKey && !event.defaultPrevented; }, {once: true}));
+    await page.mouse.move(x, y);
+    await page.keyboard.down('Control');
+    await page.mouse.wheel(0, 100);
+    await page.waitForFunction(() => 'zoomed' in window);
+    await page.keyboard.up('Control');
+    return page.evaluate(() => { const was = window.zoomed; delete window.zoomed; return was; });
+  };
+  assert.equal(await zooms(5, 5), false, 'the page of the password zooms');
   await page.fill('input[type=password]', 'wrong');
   await page.keyboard.press('Enter');
   await page.waitForSelector('text=not the password');
@@ -58,7 +69,7 @@ try {
   await until('a part that changed', async () => String(await pixel(100, 50)) === '255,128,0,255');
   assert.equal(String(await pixel(89, 50)), '32,64,96,255');
   await page.mouse.up();
-  await until('the mouse', () => told.includes('m 100 50 0\nm 100 50 1\nm 100 50 0\n'));
+  await until('the mouse', () => told.replace(/^S\n/gm, '').includes('m 100 50 0\nm 100 50 1\nm 100 50 0\n'));  // S, the sound, comes by another way
   const near = (a, b) => Math.abs(a - b) < 10;
   await until('the sound, left and right, without a gap', async () => {
     const [left, right] = await hear(page);
@@ -66,6 +77,11 @@ try {
   });
   await page.mouse.wheel(0, 100);
   await until('the wheel', () => told.includes('w -120\n'));
+  assert.equal(await zooms(100, 50), false, 'the desktop zooms');
+  await until('Ctrl and the wheel, for the program', () => told.includes('k 162 1\nw -120\nk 162 0\n'));
+  await page.evaluate(() => document.body.append(Object.assign(document.createElement('div'), {id: 'over', style: 'position: fixed; inset: 0; z-index: 9999'})));
+  assert.equal(await zooms(100, 50), false, 'what is over the desktop zooms');  // as the taskbar and the ball are
+  await page.evaluate(() => document.getElementById('over').remove());
   await page.keyboard.press('Shift+A');
   await until('keys', () => told.includes('k 160 1\nk 65 1\nk 65 0\nk 160 0\n'));
   await page.keyboard.insertText('记事本');
