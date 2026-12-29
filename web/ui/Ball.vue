@@ -154,6 +154,7 @@ const facts = computed(() => [
   ['way', text('Connection', '连接方式'), udp.value === 'relay' ? text('UDP, relayed', 'UDP（中转）') : udp.value ? 'UDP' : 'TCP'],
   ['rate', text('Download', '下载流量'), line.value && amount(line.value.rate)],
   ['card', text('GPU', 'GPU 状态'), drawn.value],
+  ['lost', text('GPU was lost', '显卡中途丢失'), card.value?.losses?.times && text(`${card.value.losses.times} times: ${card.value.losses.why}`, `${card.value.losses.times} 次：${card.value.losses.why}`)],
   ['busy', text("Server's processor", '服务器处理器'), line.value?.busy >= 0 && `${line.value.busy}%`],
   ['size', text('Screen', '画面'), size.value],
   ['made', text('Version', '版本'), made.value],

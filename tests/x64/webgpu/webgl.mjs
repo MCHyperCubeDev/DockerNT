@@ -69,7 +69,13 @@ try {
   // The page of a report (for now): whether it loses the GPU by itself when the server is far away.
   way = 200;
   edge('city', 'https://webglsamples.org/city/city.html');
-  await wait(60000);
+  const takes = async () => { for (const worker of page.workers().filter(w => w.url().includes('gpu.js'))) console.log('[takes]', await worker.evaluate(() => {
+    const g = self.gpu, of = all => { let n = 0, bytes = 0; for (const t of all) ++n, bytes += t.width ? t.width * t.height * t.depthOrArrayLayers * 4 : t.size ?? 0; return `${n}: ${(bytes / 1e6).toFixed(0)} MB`; };
+    if (!g) return 'nothing';
+    const made = [...g.made.values()];
+    return `kept ${of([...g.kept.values()].flat().map(p => p.texture))} (${[...g.kept.values()].map(a => a.length)}), surfaces ${of([...g.surfaces.values()].map(s => s.texture))}, textures ${of(made.filter(o => o instanceof GPUTexture))}, buffers ${of(made.filter(o => o instanceof GPUBuffer))}, failures ${g.failures}`;
+  }).catch(e => e.message)); };
+  for (let i = 0; i < 6; ++i) await wait(10000), await takes();
   way = 0;
   await picture('city').catch(e => console.log(`no picture: ${e.message.split('\n')[0]}`));
   run('taskkill.exe', '/f', '/im', 'msedge.exe');
@@ -77,9 +83,10 @@ try {
     await wait(2000);
     edge(name, `http://127.0.0.1:8097/${name}.html`, ...more);
     await until(() => said().includes(`${name} draws`));
-    for (let i = 0; i < 3; ++i) {
+    for (let i = 0; i < 3; ++i) {  // twice the page is loaded again, and once the GPU goes by itself
       const lost = said().filter(s => s === `${name} lost`).length;
-      await look();
+      if (i !== 1) await look();
+      else for (const w of page.workers().filter(w => w.url().includes('gpu.js'))) await w.evaluate(() => { self.gpu?.device.destroy(); }).catch(() => {});
       await until(() => said().filter(s => s === `${name} lost`).length > lost, 15000);
       await wait(4000);
     }
