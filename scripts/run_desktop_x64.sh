@@ -29,17 +29,24 @@ while :; do
     gateway=$!
     wait -n $kernel $gateway || true
     sleep 0.2
-    kill -0 $gateway 2>/dev/null || { wait $gateway; exit; }
-    ended=0
-    wait $kernel || ended=$?
-    if ((ended == 75)); then
-        echo "Windows restarts."
-        kill $gateway
-        wait $gateway || true
-        continue
+    if kill -0 $gateway 2>/dev/null; then  # Windows has ended
+        ended=0
+        wait $kernel || ended=$?
+        if ((ended == 75)); then
+            echo "Windows restarts."
+            kill $gateway
+            wait $gateway || true
+            continue
+        fi
     fi
     ended=0
     wait $gateway || ended=$?  # it stays, and says that Windows has ended
     ((ended == 75)) || exit $ended
     echo "Windows is turned on again."
+    # Who was quick has asked while the old one was still ending.
+    for _ in $(seq 100); do
+        kill -0 $kernel 2>/dev/null || break
+        sleep 0.1
+    done
+    kill -9 $kernel 2>/dev/null || true
 done
