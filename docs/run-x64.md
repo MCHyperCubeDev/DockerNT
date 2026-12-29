@@ -72,6 +72,8 @@ Restart in the Start menu starts Windows again; after Shut down the page offers 
 
 The ball at the side of the page says whether the desktop goes over UDP or TCP.
 
+Inside Windows the names that were PocketNT's, such as the card's, are dockerNT's since 1.0.1.
+
 ## The graphics card
 
 Programs that use Direct3D 11, such as Edge and Chrome, draw with the graphics card of the computer whose browser shows the desktop,
