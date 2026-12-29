@@ -105,7 +105,7 @@ try {
   // Scrolled up and down: every pixel is what it was made to be, whether it was sent, or moved by the page itself.
   let bytes = 0;
   sockets.forEach(s => s.on('framereceived', ({payload}) => { if (typeof payload !== 'string' && payload.readUInt16LE(4)) bytes += payload.length; }));
-  const wrong = by => page.evaluate(by => {
+  const wrong = (by, on = page) => on.evaluate(by => {
     const d = document.getElementById('screen').getContext('2d').getImageData(0, 0, 640, 480).data;
     let wrong = 0;
     for (let y = 40; y < 440; ++y) for (let x = 0; x < 640; ++x) {
@@ -128,6 +128,7 @@ try {
   }
   if (packed) assert.ok(sizes[1] < sizes[0] / 3 && sizes[7] < sizes[0] / 5, `scrolling costs less than the page: ${sizes}`);
   console.log(`ok      scrolling, in bytes: ${sizes}`);
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.bypixels), undefined, 'this browser paints as it should');
   // What was there for a while and comes again is not sent again.
   sizes.length = 0;
   for (const by of [999, 5000, 999, 5000]) {
@@ -332,6 +333,38 @@ try {
   // The bundler has a hash in the names of the others.
   assert.deepEqual(scripts.filter(s => !/\?v=[0-9a-f]{12}$/.test(s) && !/-[\w-]{8}\.js$/.test(s)), []);
   console.log('ok      scripts have another address in each version');
+
+  // On some phones a canvas is empty where another one, or itself, was painted onto it. The page notices, and does without.
+  if (packed) {
+    const poor = await context.newPage();
+    await poor.addInitScript(() => {
+      const right = CanvasRenderingContext2D.prototype.drawImage;
+      CanvasRenderingContext2D.prototype.drawImage = function (from, ...where) {
+        if (this.canvas.id !== 'screen' || !(from instanceof HTMLCanvasElement)) return right.call(this, from, ...where);
+        this.clearRect(...where.slice(-4));
+        window.lost = (window.lost ?? 0) + 1;
+      };
+    });
+    await poor.goto(url);
+    await until('a picture', () => poor.evaluate(() => Number(document.documentElement.dataset.pictures) > 0));
+    let other = 0;  // photographs are only exact when the server knows that the line is good
+    await until('the page in a poor browser', async () => {
+      await poor.keyboard.insertText(`page ${other = other === 2000 ? 5000 : 2000}`);
+      await new Promise(go => setTimeout(go, 300));
+      return await wrong(other, poor) === 0;
+    });
+    await poor.keyboard.insertText(`page ${other - 29}`);
+    await until('that it mends itself', async () => await wrong(other - 29, poor) === 0);
+    const lost = await poor.evaluate(() => [window.lost, document.documentElement.dataset.bypixels].join());
+    assert.match(lost, /^[1-9]\d*,true$/);
+    for (const by of [other, other - 40, 999]) {
+      await poor.keyboard.insertText(`page ${by}`);
+      await until(`the page at ${by} in a poor browser`, async () => await wrong(by, poor) === 0);
+    }
+    assert.equal(await poor.evaluate(() => [window.lost, document.documentElement.dataset.bypixels].join()), lost, 'it does not try again');
+    await poor.close();
+    console.log('ok      a browser that loses what is painted from a canvas');
+  }
 
   // A phone: Windows draws all of its pixels, and a finger does not bring up the keyboard.
   const pocket = await browser.newContext({viewport: {width: 412, height: 750}, deviceScaleFactor: 2.75, hasTouch: true, isMobile: true, storageState: await context.storageState()});
