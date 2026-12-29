@@ -57,7 +57,15 @@ const scroll = async page => {
 try {
   const context = await browser.newContext({viewport: {width: 1280, height: 800}});
   await context.addCookies([{name: 'webnt', value: cookie, url: address}]);
+  // What the kernel says: which surfaces are in a tab, and how many pictures each has got.
+  const surfaces = new Map(), news = new Map();
   context.on('page', p => {
+    p.on('websocket', s => s.on('framereceived', ({payload}) => {
+      if (typeof payload !== 'string') return;
+      const n = payload.split(' ');
+      if (n[0] === 'k') news.set(`${n[1]} ${n[2]}`, (news.get(`${n[1]} ${n[2]}`) ?? 0) + 1);
+      if (n[0] === 'b') surfaces.set(p, n.slice(2).flatMap((_, i, all) => i % 16 ? [] : [`${all[i]} ${all[i + 1]}`]));
+    }));
     p.on('pageerror', e => console.log(`[page] ${e}`));
     p.on('crash', () => result(false, `a tab crashed: ${p.url()}`));
   });
@@ -70,7 +78,7 @@ try {
   })) {
     const open = async file => {
       const page = context.waitForEvent('page', {timeout: 120000});
-      run([program, '--no-first-run', '--no-default-browser-check', ...(name === 'Edge' ? ['--disable-features=CalculateNativeWinOcclusion'] : []), `--user-data-dir=C:\\Users\\Public\\${name}tabs`, '--new-window', `http://127.0.0.1:8098/${file}`].join('\t'));
+      run([program, '--no-first-run', '--no-default-browser-check', `--user-data-dir=C:\\Users\\Public\\${name}tabs`, '--new-window', `http://127.0.0.1:8098/${file}`].join('\t'));
       return page;
     };
     // Some tab has to be there before the program looks for a GPU. That is the one that draws.
@@ -101,7 +109,9 @@ try {
     // As when the tabs are on two screens: the program must not think that one window covers the other.
     await one.evaluate(() => { window.pictures = []; addEventListener('webnt-fps', ({detail}) => window.pictures.push(detail)); });
     await two.mouse.click(500, 400);
+    news.clear();
     await wait(6000);
+    console.log(`meanwhile, by surface: ${JSON.stringify([...news])}; the first window has ${surfaces.get(one)}, the other ${surfaces.get(two)}`);
     const behind = (await one.evaluate(() => window.pictures)).slice(2);
     result(behind.filter(n => n > 0).length * 2 > behind.length, `what moves in the first window of ${name} goes on while the user is in the other: ${behind.join(' ')} pictures a second`);
     await one.bringToFront();
