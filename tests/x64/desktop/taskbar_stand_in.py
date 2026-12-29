@@ -109,7 +109,7 @@ class Desktop:
             self.tell(f'o {rest} 32 ' + ''.join(pixels[i:i + 4][::-1].hex() for i in range(0, len(pixels), 4)))
         elif kind == 'O':
             n, w, h = map(int, rest.split())
-            if n not in self.windows or self.windows[n][4]:
+            if n not in self.windows:
                 return self.tell(f'O {n} 0 0')
             _, _, colour, (l, t, r, b), _ = self.windows[n]
             k = min(w / (r - l), h / (b - t), 1)
