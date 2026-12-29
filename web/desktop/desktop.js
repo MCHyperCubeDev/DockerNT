@@ -208,9 +208,10 @@ function arrange() {
     const [name, layer] = [...old].find(([, l]) => l.gpu === one.gpu && test(l)) ?? [];
     if (layer) old.delete(name), Object.assign(one, {name, layer});
   };
+  const drawer = gpu => gpus.get(gpu) ?? app?.elsewhere(gpu);  // what draws it is here, or in another tab
   for (const [numbers, box] of [[onDesktop, behind], [shown ? onLift : [], shown?.behind]]) for (let i = 0; i + 16 <= numbers.length; i += 16) {
     const [gpu, surface, opaque, opacity, sx, sy, sw, sh, dx, dy, dw, dh, l, t, r, b] = numbers.slice(i, i + 16);
-    if (!gpus.has(gpu) || !(sw > 0 && sh > 0 && dw > 0 && dh > 0)) continue;
+    if (!drawer(gpu) || !(sw > 0 && sh > 0 && dw > 0 && dh > 0)) continue;
     const x = Math.floor(sx), y = Math.floor(sy), width = Math.ceil(sx + sw) - x, height = Math.ceil(sy + sh) - y;
     // The canvas has a pixel for each of the surface's; from there to the page.
     const kx = dw / sw, ky = dh / sh;
@@ -229,7 +230,7 @@ function arrange() {
     const message = {show: name, surface, x, y, width, height, opaque: opaque === 1}, state = JSON.stringify(message);
     if (!layer.state) message.canvas = layer.canvas.transferControlToOffscreen();
     if (layer.canvas.parentNode !== place) place.append(layer.canvas);
-    if (layer.state !== state) gpus.get(gpu).postMessage(message, message.canvas ? [message.canvas] : []);
+    if (layer.state !== state) drawer(gpu).postMessage(message, message.canvas ? [message.canvas] : []);
     const style = layer.canvas.style, [l, t, r, b] = clip;
     style.zIndex = order;
     style.opacity = opacity / 256;
@@ -243,7 +244,7 @@ function arrange() {
   for (const [name, layer] of old) drop(name, layer);
 }
 function drop(name, layer) {
-  gpus.get(layer.gpu)?.postMessage({hide: name});
+  (gpus.get(layer.gpu) ?? app?.elsewhere(layer.gpu))?.postMessage({hide: name});
   layer.canvas.remove();
   layers.delete(name);
 }
@@ -298,8 +299,12 @@ function follow() {
 
 let ways;  // to get pictures of videos (gpu.js): the first worker has found out for all
 function program(number) {
-  const address = `${base}/gpu/${number}`, worker = new Worker(`gpu.js${version}`, {name: `gpu ${number}`});
-  worker.postMessage({address, ways});
+  const address = `${base}/gpu/${number}`, worker = new Worker(`/gpu.js${version}`, {name: `gpu ${number}`});
+  worker.postMessage({address, ways, tabs: !!app});
+  if (app) {  // what it was thought that another tab draws
+    for (const [name, layer] of [...layers]) if (layer.gpu === Number(number)) drop(name, layer);
+    app.stay_awake(worker);
+  }
   gpus.set(Number(number), worker);
   drawing.add(worker);
   worker.addEventListener('message', ({data}) => {
@@ -310,6 +315,7 @@ function program(number) {
     say_who_draws();
   });
   say_who_draws();
+  if (app) arrange();
 }
 
 // For the ball over the desktop (web/ui/Ball.vue): why the graphics card does not draw, or for how many programs it does.
@@ -317,7 +323,7 @@ let card = 'asking';
 const drawing = new Set();
 function say_who_draws(now = card) {
   card = now;
-  window.webntCard = {card, programs: drawing.size};
+  window.webntCard = {card, programs: drawing.size || (app?.helped ? 1 : 0)};
   dispatchEvent(new Event('webnt-card'));
 }
 
@@ -578,9 +584,9 @@ socket.onopen = () => {
 socket.addEventListener('open', async () => {
   const wanted = new URLSearchParams(location.search).get('gpu');  // 0: never; any: also one that pretends
   const adapter = wanted === '0' ? null : await navigator.gpu?.requestAdapter({powerPreference: 'high-performance'}).catch(() => null);
-  const able = !app && adapter && (wanted === 'any' || !adapter.info?.isFallbackAdapter);
+  const able = adapter && (wanted === 'any' || !adapter.info?.isFallbackAdapter);
   send(able ? 'g' : 'g 0');
-  say_who_draws(able ? 'ready' : app ? 'tab' : wanted === '0' ? 'off' : !isSecureContext ? 'insecure' : !navigator.gpu ? 'unsupported' : 'none');
+  say_who_draws(able ? 'ready' : wanted === '0' ? 'off' : !isSecureContext ? 'insecure' : !navigator.gpu ? 'unsupported' : 'none');
 });
 
 // How many pictures a second this screen shows, which programs then draw: at most 120, and 60 where data costs money, or while the
@@ -635,7 +641,7 @@ socket.addEventListener('open', wishes);
   matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener('change', () => { later(); watch(); }, {once: true});
 })();
 
-app?.start({send, listen, wishes});
+app?.start({send, listen, wishes, counted, say_who_draws});
 
 // ---- the mouse ----
 

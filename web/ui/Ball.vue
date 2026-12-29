@@ -81,7 +81,7 @@ function close() {
 }
 
 const full = ref(false), can = document.fullscreenEnabled;
-const go = path => location.assign(path);
+const go = path => location.assign(path + location.search);
 document.addEventListener('fullscreenchange', () => { full.value = !!document.fullscreenElement; });
 async function toggle_full() {
   close();
@@ -114,7 +114,6 @@ const card = ref(window.webntCard);
 addEventListener('webnt-card', () => { card.value = window.webntCard; });
 const drawn = computed(() => {
   switch (card.value?.card) {
-  case 'tab': return text('This tab is drawn by the server', '标签页里由服务器处理器绘制');
   case 'ready': return card.value.programs ? text(`Draws for ${card.value.programs}`, `正在绘制 ${card.value.programs} 个程序`) : text('Ready, no program uses it', '可用，还没有程序使用');
   case 'off': return text('Turned off (gpu=0)', '已关闭（gpu=0）');
   case 'insecure': return text('Needs HTTPS', '需要用 HTTPS 打开');

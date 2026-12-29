@@ -1016,8 +1016,8 @@ class Gateway:
                 elif tab and text in ('H 0', 'H 1'):
                     tab.hidden = text == 'H 0'
                     wake.set()
-                elif tab and text[:2] in ('g', 'g '):
-                    pass  # windows in tabs are drawn by the server's processor
+                elif tab and text in ('g', 'g 0'):
+                    await self.apps.can_draw(tab, text == 'g')
                 elif text in ('g', 'g 0') and not gpus.server:
                     self.gpus = gpus
                     await gpus.start(self.name, text == 'g' and os.environ.get('WEBNT_GPU') != '0')

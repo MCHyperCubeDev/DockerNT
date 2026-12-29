@@ -1145,6 +1145,7 @@ class Gpu {
 
   page(message) {
     if (message.turn) return this.turn(message);
+    if (message.tab && this.of_tab(message)) return;
     this.asked.push(message);
     this.look();
     if (this.deaf) this.go();
@@ -1154,7 +1155,8 @@ class Gpu {
     const changed = new Set();
     while (this.asked.length && !(this.asked[0].serial > this.serial)) {
       const m = this.asked.shift();
-      if (m.kept) this.put(m), changed.add(m.surface);
+      if (m.tab) this.show_afar(m);
+      else if (m.kept) this.put(m), changed.add(m.surface);
       else if (m.gone) this.surfaces.get(m.gone)?.texture.destroy(), this.surfaces.delete(m.gone);
       else if (m.hide) this.forget(this.shown.get(m.hide)), this.shown.delete(m.hide);
       else this.show(m), changed.add(m.surface);
@@ -1164,6 +1166,85 @@ class Gpu {
     if (this.encoder) this.device.queue.submit([this.encoder.finish()]);
     this.encoder = null;
   }
+  // ---- the other tabs ----
+  // They show windows of the same program (app.js), and get the pixels that are new in them. The next ones go only when a tab has
+  // drawn the last ones, and none while nobody sees it.
+  afar = new Map();     // by tab and name: as in shown, with `news`, the part of the surface that is to be sent, and `sent`
+  tabs = new Map();     // by tab: {channel, rests}
+  of_tab({tab, bye, rests, seen, show, hide}) {
+    if (bye) {
+      this.tabs.get(tab)?.channel.close();
+      this.tabs.delete(tab);
+      for (const [name, a] of this.afar) if (a.tab === tab) this.afar.delete(name);
+      return true;
+    }
+    if (!this.tabs.has(tab)) {
+      if (!show) return true;
+      this.tabs.set(tab, {channel: new BroadcastChannel(`dockernt-gpu ${tab}`), rests: false});
+    }
+    if (rests !== undefined) this.tabs.get(tab).rests = rests;
+    if (seen && this.afar.has(`${tab} ${seen}`)) this.afar.get(`${tab} ${seen}`).sent = false;
+    this.send_soon();
+    return !show && !hide;
+  }
+  show_afar({tab, show, hide, surface, x, y, width, height, opaque}) {
+    if (hide) return this.afar.delete(`${tab} ${hide}`);
+    if (!this.tabs.has(tab)) return;
+    this.afar.set(`${tab} ${show}`, {tab, show, surface, x, y, width, height, opaque, news: [x, y, x + width, y + height], sent: this.afar.get(`${tab} ${show}`)?.sent});
+    this.send_soon();
+  }
+  changed(surface, [l, t, r, b]) {
+    for (const a of this.afar.values()) if (a.surface === surface) {
+      const [x, y, right, bottom] = [Math.max(l, a.x), Math.max(t, a.y), Math.min(r, a.x + a.width), Math.min(b, a.y + a.height)];
+      if (x >= right || y >= bottom) continue;
+      const n = a.news;
+      a.news = n ? [Math.min(n[0], x), Math.min(n[1], y), Math.max(n[2], right), Math.max(n[3], bottom)] : [x, y, right, bottom];
+      this.send_soon();
+    }
+  }
+  send_soon() {  // not with the display's pictures: there are none in a tab that nobody sees
+    this.sending ??= setTimeout(() => {
+      this.sending = null;
+      for (const a of this.afar.values()) if (a.news && !a.sent && !this.tabs.get(a.tab).rests && this.surfaces.has(a.surface)) this.send_pixels(a);
+    });
+  }
+  async send_pixels(a) {
+    const [l, t, r, b] = a.news, w = r - l, h = b - t, stride = Math.ceil(w / 64) * 64, d = this.device, {channel} = this.tabs.get(a.tab);
+    const {show, x, y, width, height} = a;
+    a.news = null;
+    a.sent = true;
+    const pipeline = this.helper(`afar ${a.opaque}`, () => {
+      const module = this.shader(Gpu.whole + `@group(0) @binding(0) var t: texture_2d<f32>;
+@group(0) @binding(1) var<uniform> at: vec4<i32>;
+@fragment fn fragment(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    let c = textureLoad(t, vec2<i32>(p.xy) + at.xy, 0);
+    return ${a.opaque ? 'vec4(c.rgb, 1)' : 'vec4(c.rgb / max(c.a, 0.001), c.a)'};
+}
+`);
+      return d.createRenderPipeline({layout: 'auto', vertex: {module}, fragment: {module, targets: [{format: 'rgba8unorm'}]}});
+    });
+    const e = d.createCommandEncoder(), at = d.createBuffer({size: 16, usage: GPUBufferUsage.UNIFORM, mappedAtCreation: true});
+    new Int32Array(at.getMappedRange()).set([l, t]);
+    at.unmap();
+    const texture = d.createTexture({size: [w, h], format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC});
+    const buffer = d.createBuffer({size: stride * 4 * h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
+    const pass = e.beginRenderPass({colorAttachments: [{view: texture.createView(), loadOp: 'clear', storeOp: 'store'}]});
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, d.createBindGroup({layout: pipeline.getBindGroupLayout(0), entries: [{binding: 0, resource: this.surfaces.get(a.surface).texture.createView()}, {binding: 1, resource: {buffer: at}}]}));
+    pass.draw(3);
+    pass.end();
+    e.copyTextureToBuffer({texture}, {buffer, bytesPerRow: stride * 4}, [w, h]);
+    d.queue.submit([e.finish()]);
+    try {
+      await buffer.mapAsync(GPUMapMode.READ);
+      channel.postMessage({gpu: this.number, show, width, height, x: l - x, y: t - y, w, h, stride, pixels: buffer.getMappedRange().slice()});
+    } catch (e) {  // the tab, or the device, has gone meanwhile
+      if (this.tabs.has(a.tab)) this.tell(`for another tab: ${e.message}`);
+    } finally {
+      for (const o of [buffer, texture, at]) o.destroy();
+    }
+  }
+
   // Once for each of the display's pictures: what came in between nobody would have seen.
   refresh() {
     this.soon = 0;
@@ -1271,7 +1352,9 @@ class Gpu {
     }
     for (let [l, t, r, b] of parts.length ? parts : [[0, 0, width, height]]) {
       l = Math.max(0, l), t = Math.max(0, t), r = Math.min(width, r), b = Math.min(height, b);
-      if (l < r && t < b) this.commands.copyTextureToTexture({texture: p, origin: [l, t]}, {texture: s.texture, origin: [l, t]}, [r - l, b - t]);
+      if (l >= r || t >= b) continue;
+      this.commands.copyTextureToTexture({texture: p, origin: [l, t]}, {texture: s.texture, origin: [l, t]}, [r - l, b - t]);
+      this.changed(surface, [l, t, r, b]);
     }
   }
   show({show, canvas, surface, x, y, width, height, opaque}) {
@@ -1321,8 +1404,14 @@ importScripts(`scroll.js${self.location.search}`);  // what the wheel moves
 // The page starts one of these for each program that draws, with the address to get the lists from. What it says after that is
 // what is to be seen of the program's pictures.
 const early = [];
-self.onmessage = async ({data: {address, ways}}) => {
+self.onmessage = async ({data: {address, ways, tabs}}) => {
   let gpu;
+  const number = Number(address.match(/\d+$/)[0]);
+  if (tabs) {
+    const channel = new BroadcastChannel('dockernt-gpu');
+    channel.onmessage = ({data}) => { if (data.tab && (data.gpu ?? number) === number) gpu ? gpu.page(data) : early.push(data); };
+    channel.postMessage({begun: number});
+  }
   self.onmessage = ({data}) => gpu ? gpu.page(data) : early.push(data);
   const socket = new WebSocket(address);
   socket.binaryType = 'arraybuffer';
@@ -1335,7 +1424,8 @@ self.onmessage = async ({data: {address, ways}}) => {
       self.postMessage('ended');
       self.close();
     };
-    gpu = await Gpu.open(m => { if (socket.readyState === WebSocket.OPEN) socket.send(m); }, Number(address.match(/\d+$/)[0]), socket.extensions.includes('permessage-deflate'), ways);
+    gpu = await Gpu.open(m => { if (socket.readyState === WebSocket.OPEN) socket.send(m); }, number, socket.extensions.includes('permessage-deflate'), ways);
+    gpu.number = number;
     self.postMessage({ways: gpu.ways});
     self.gpu = gpu;  // to look at from outside: tests/x64/webgpu/video.mjs
     gpu.device.lost.then(() => socket.close());

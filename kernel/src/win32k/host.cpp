@@ -153,7 +153,7 @@ std::string numbers(char what, std::initializer_list<i32> v) {
 //   O <hwnd> <w> <h> <hex>      the picture of a window, the fourth byte as in the desktop's; 0 0 when there is none
 //   h 1                         the shell is there, with its taskbar
 //   k <gpu> <surface> <picture> <serial> <w> <h>, and l t r b of each part that is new: a picture the browser's GPU has drawn;  w 0: gone
-//   b <1 if a d follows that belongs to it>, and add_layers' numbers: where these are to be seen, all of them
+//   b <1 if a d follows that belongs to it>, and add_layers' numbers: where these are to be seen, all of them; a view is told its own
 //   L <number> <w> <h> <bytes a row> <offset>   for a display that sent L: a window is being dragged, and this is its own
 //                               picture, with its shared memory (Lift). The desktop's is without it from the next d on: the
 //                               frame's header says which are. D <x> <y> <w> <h>: a part of it is new.  B: as b, in it
@@ -183,6 +183,7 @@ struct Client {
     i32 frame_w = 0, frame_h = 0;
     Rect caret, caret_in;
     DrawnCaret drawn;
+    std::string layers;  // of a view: where the browser shows what its GPU has drawn, as last told
     bool closed = false, minimized = false;
     i32 touch_x = -1, touch_y = -1;
     u32 touch = 0, shape = 1;
@@ -626,13 +627,14 @@ void add_layers(Window* w, const Rect& shown, std::string& out) {
     for (Window* k = w->first_child(); k; k = k->next()) kids.push_back(k);
     for (size_t i = kids.size(); i-- > 0;) add_layers(kids[i], shown, out);
 }
-std::string layers_shown() {
+// Of the desktop, or of a view.
+std::string layers_shown(u64 view, i32 width, i32 height) {
     std::string out;
     if (!ready()) return out;
     std::vector<Window*> all;
     for (Window* w = desktop()->first_child(); w; w = w->next())
-        if (w->overlays && w->surf && !w->destroying && !view_of(w) && w->hwnd != g_lift.hwnd) all.push_back(w);
-    for (size_t i = all.size(); i-- > 0;) add_layers(all[i], Rect{0, 0, g_w, g_h}, out);
+        if (w->overlays && w->surf && !w->destroying && view_of(w) == view && (view || w->hwnd != g_lift.hwnd)) all.push_back(w);
+    for (size_t i = all.size(); i-- > 0;) add_layers(all[i], Rect{0, 0, width, height}, out);
     return out;
 }
 
@@ -1060,6 +1062,9 @@ i64 now_us() {
             for (auto& c : all) {
                 if (!c->known) continue;
                 Rect part = c->view ? intersect(dirty, Rect{0, 0, c->frame_w, c->frame_h}) : dirty;
+                if (c->view && c->frame)  // before the picture that has the holes for them
+                    if (std::string now = layers_shown(c->view, c->frame_w, c->frame_h); now != c->layers)
+                        own[c.get()].push_back((part.empty() ? "b 0" : "b 1") + (c->layers = now));
                 if (c->view && c->frame && !part.empty()) {
                     Drawing now(c->memory);
                     g_to = {reinterpret_cast<u32*>(c->frame + kFrameHeader), c->frame_w, c->frame_h, c->view};
@@ -1130,7 +1135,7 @@ i64 now_us() {
                 lines.push_back(l);
             }
             display().kept_count = 0;
-            if (std::string now = layers_shown(); now != layers) layers = now, moved = true;
+            if (std::string now = layers_shown(0, g_w, g_h); now != layers) layers = now, moved = true;
             if (desk && desk->plans && !g_lift.number)
                 if (std::string now = plan(); now != places) places = now, placed = true;
             g_to = {reinterpret_cast<u32*>(g_frame + kFrameHeader), g_w, g_h, 0};

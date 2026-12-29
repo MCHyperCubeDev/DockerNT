@@ -18,6 +18,7 @@ import base64
 import contextlib
 import hashlib
 import json
+import os
 import struct
 import time
 import zlib
@@ -65,6 +66,8 @@ class Tab:
         self.web, self.task = web, asyncio.current_task()
         self.window = 0         # which it shows
         self.hidden = self.listens = False
+        self.draws = None       # whether the programs can draw with its GPU; None until it has said so
+        self.said = asyncio.Event()  # it has
         self.used = 0.0         # when the user last did something there
 
 
@@ -72,12 +75,15 @@ class Apps:
     def __init__(self, gateway, session, gpus):
         self.gateway, self.connect, self.drawers = gateway, session, gpus  # the classes of gateway.py, which imports this
         self.starting = asyncio.Lock()
+        self.changing = asyncio.Lock()  # what the programs draw with
         self.clear()
 
     def clear(self):
         self.session = None     # the desktop's, which nobody looks at
         self.tasks = []
         self.gpus = None
+        self.gpu_there = False  # a tab has one
+        self.hosts = {}         # by the number of what draws: the tab that does it, for all the tabs that show something of it
         self.programs = {}      # by id: path, name, target, icon
         self.known = asyncio.Event()  # the programs are
         self.wallpaper = None   # its address, once it is known
@@ -106,14 +112,40 @@ class Apps:
             except OSError:
                 self.session = None
                 return False
-            self.gpus = self.drawers(self.nothing, lambda: self.session.send('G'))
-            await self.gpus.start(self.gateway.name, False)  # programs that the browser has drawn for are told that it no longer does
-            await self.session.send('G')
+            await self.draw_with(False)  # programs that the browser has drawn for are told that it no longer does
             self.tasks = [asyncio.ensure_future(self.listen()), asyncio.ensure_future(self.icons())]
             return True
 
-    async def nothing(self, line):
-        pass
+    # ---- the GPU ----
+    # What a program draws with it has to stay in one page. That tab gives the others their pictures (gpu.js, app.js).
+
+    async def draw_with(self, able):
+        if self.gpus:
+            self.gpus.stop()
+        self.gpu_there, session = able, self.session
+        self.gpus = self.gateway.gpus = gpus = self.drawers(self.host, lambda: session.send('G'))
+        await gpus.start(self.gateway.name, able)
+        await session.send('G')
+
+    async def can_draw(self, tab, able):
+        tab.draws = able and os.environ.get('WEBNT_GPU') != '0'
+        await self.look_for_gpu()
+        tab.said.set()
+
+    async def look_for_gpu(self):
+        async with self.changing:
+            able = any(t.draws for t in self.tabs)
+            if self.session and able != self.gpu_there:
+                with contextlib.suppress(OSError):
+                    await self.draw_with(able)
+
+    async def host(self, line):
+        """A program begins to draw: the tab does it that the user is in."""
+        able = [t for t in self.tabs if t.draws]
+        if able:
+            tab = max(able, key=lambda t: (not t.hidden, t.used))
+            self.hosts[line.split()[1]] = tab
+            await self.say(tab, line)
 
     async def leave(self):
         """Ends all of it: for the desktop."""
@@ -139,6 +171,9 @@ class Apps:
                 elif kind == '-':
                     self.windows.pop(int(rest), None)
                     await self.tell()
+                elif kind == 'k':  # a picture of a program that draws with the GPU
+                    if tab := self.hosts.get(rest.partition(' ')[0]):
+                        await self.say(tab, line)
                 elif kind == 'n' and not self.complete:  # after the first list of windows
                     self.complete = True
                 elif kind == 'o':
@@ -276,6 +311,8 @@ class Apps:
         finally:
             self.tabs.discard(tab)
             self.lists.discard(tab)
+            self.hosts = {n: t for n, t in self.hosts.items() if t is not tab}
+            await self.look_for_gpu()
             await self.tell()
 
     async def list(self, one):
@@ -305,8 +342,10 @@ class Apps:
             await self.say(tab, 'I ' + program['icon'])
         claim = program['target'], asyncio.get_running_loop().create_future()
         self.waiting.append(claim)
-        gone = asyncio.ensure_future(self.gone(tab.web))
+        gone = asyncio.ensure_future(self.gone(tab))
         try:
+            with contextlib.suppress(asyncio.TimeoutError):  # a program looks only when it starts whether there is a GPU
+                await asyncio.wait_for(tab.said.wait(), 5)
             await self.session.send(f'r\tpntshell.exe\tlaunch\t{program["path"]}')
             done, _ = await asyncio.wait([claim[1], gone], timeout=SLOW, return_when=asyncio.FIRST_COMPLETED)
             if not done:
@@ -321,12 +360,12 @@ class Apps:
             if claim in self.waiting:
                 self.waiting.remove(claim)
 
-    @staticmethod
-    async def gone(web):
-        """Returns when the browser has closed the connection. What it says before there is a window is of no use."""
+    async def gone(self, tab):
+        """Returns when the browser has closed the connection. What else it says before there is a window is of no use."""
         with contextlib.suppress(OSError, asyncio.IncompleteReadError):
-            while await web.receive() is not None:
-                pass
+            while (text := await tab.web.receive()) is not None:
+                if text in ('g', 'g 0'):
+                    await self.can_draw(tab, text == 'g')
 
     async def show(self, tab, number):
         began = time.monotonic()

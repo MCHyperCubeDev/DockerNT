@@ -81,6 +81,9 @@ jobs:
         run: ./scripts/get_x64_chrome.sh pnt
       - name: In the browser
         run: timeout 600 ./scripts/test_webgpu_x64.sh --live pnt build/browser-tool
+      - name: Edge and Chrome, each window in a tab
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: timeout 900 ./scripts/test_webgpu_x64.sh --tabs pnt build/browser-tool
       - name: How much is sent
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:

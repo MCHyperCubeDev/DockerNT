@@ -1,0 +1,118 @@
+// Edge and Chrome with each window in a tab of the browser (web/desktop/apps.py), drawn by its GPU: one tab draws for all of a
+// program's. The GPU is SwiftShader here: software.
+//   DIR=(the installed Windows) node tabs.mjs ADDRESS COOKIE       started in the folder that has node_modules/playwright
+import {execFileSync, spawn} from 'node:child_process';
+import {createRequire} from 'node:module';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const dir = process.env.DIR, pages = path.join(dir, 'out/tab-pages'), [address, cookie] = process.argv.slice(2);
+const {chromium} = createRequire(path.join(process.cwd(), 'x.js'))('playwright');
+let failed = 0;
+const result = (good, what) => { console.log(`${good ? 'PASS' : 'FAIL'}  ${what}`); if (!good) failed = 1; return good; };
+const wait = ms => new Promise(r => setTimeout(r, ms));
+fs.mkdirSync(pages, {recursive: true});
+const article = (title, color) => `<!doctype html><title>${title}</title><body style="font:20px/1.6 Georgia,serif;margin:0 2em;background:${color}"><h1>${title}</h1>` +
+  Array.from({length: 80}, (_, i) => `<h2>Part ${i + 1}</h2><p>${'Each window of a program is in a tab of its own, and one of them draws for all. '.repeat(6)}</p>`).join('');
+fs.writeFileSync(path.join(pages, 'one.html'), article('First article', '#c0ffc0'));
+fs.writeFileSync(path.join(pages, 'two.html'), article('Second article', '#c0c0ff'));
+const server = spawn('python3', ['-m', 'http.server', '8098', '--bind', '127.0.0.1', '--directory', pages], {stdio: 'ignore'});
+// As the gateway's --run does it: a line to the session.
+const run = line => execFileSync('python3', ['-c', 'import socket, sys; s = socket.socket(socket.AF_UNIX); s.connect("\\0test"); s.sendall(sys.argv[1].encode() + b"\\n"); s.close()', `r\t${line}`]);
+const browser = await chromium.launch({channel: 'chromium', args: [
+  '--use-gl=angle', '--use-angle=swiftshader', '--use-vulkan=swiftshader', '--use-webgpu-adapter=swiftshader', '--enable-features=Vulkan',
+  '--enable-unsafe-webgpu', '--enable-unsafe-swiftshader', '--disable-dev-shm-usage']});
+const picture = async (page, name) => {
+  const jpeg = await page.screenshot({type: 'jpeg', quality: 60});
+  console.log(`[picture ${name}]\n${jpeg.toString('base64').replace(/.{4000}/g, '$&\n')}\n[end of ${name}]`);
+};
+// How much of the page has the article's colour.
+const share = async (page, [r, g, b]) => {
+  const d = execFileSync('ffmpeg', ['-loglevel', 'error', '-i', '-', '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-'], {input: await page.screenshot(), maxBuffer: 1 << 26});
+  let n = 0;
+  for (let i = 0; i < d.length; i += 3) n += Math.abs(d[i] - r) + Math.abs(d[i + 1] - g) + Math.abs(d[i + 2] - b) < 24;
+  return n * 3 / d.length;
+};
+const kGreen = [0xc0, 0xff, 0xc0], kBlue = [0xc0, 0xc0, 0xff];
+const canvases = page => page.evaluate(() => document.querySelectorAll('#behind canvas').length);
+const draws = page => page.workers().filter(w => w.url().includes('gpu.js')).length;
+const until = async (what, page, test, seconds = 60) => {
+  const began = Date.now();
+  while (Date.now() - began < seconds * 1000) {
+    if (await test()) return result(true, `${what}, after ${((Date.now() - began) / 1000).toFixed(1)} s`);
+    await wait(500);
+  }
+  await picture(page, `tabs-failed-${Date.now() % 1000}`);
+  return result(false, what);
+};
+// It is scrolled for some seconds: the pictures that the GPU has drawn in each, as the page counts them.
+const scroll = async page => {
+  await page.bringToFront();
+  await page.mouse.move(500, 400);
+  await page.evaluate(() => { window.pictures = []; addEventListener('webnt-fps', ({detail}) => window.pictures.push(detail)); });
+  for (let i = 0; i < 40; ++i) await page.mouse.wheel(0, 100), await wait(120);
+  return (await page.evaluate(() => window.pictures)).join(' ');
+};
+try {
+  const context = await browser.newContext({viewport: {width: 1280, height: 800}});
+  await context.addCookies([{name: 'webnt', value: cookie, url: address}]);
+  context.on('page', p => {
+    p.on('pageerror', e => console.log(`[page] ${e}`));
+    p.on('crash', () => result(false, `a tab crashed: ${p.url()}`));
+  });
+  const list = await context.newPage();
+  await list.goto(`${address}apps?gpu=any`);
+  await list.waitForSelector('.grid a:has-text("Command Prompt")', {timeout: 90000});
+  // Some tab has to be there before the program looks for a GPU.
+  const [prompt] = await Promise.all([context.waitForEvent('page'), list.locator('.grid a', {hasText: 'Command Prompt'}).first().click()]);
+  await until('a console has a tab', prompt, () => prompt.evaluate(() => Number(document.documentElement.dataset.pictures) > 0), 90);
+  for (const [name, program] of Object.entries({
+    Edge: 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+    Chrome: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+  })) {
+    const open = async file => {
+      const page = context.waitForEvent('page', {timeout: 120000});
+      run([program, '--no-first-run', '--no-default-browser-check', `--user-data-dir=C:\\Users\\Public\\${name}tabs`, '--new-window', `http://127.0.0.1:8098/${file}`].join('\t'));
+      return page;
+    };
+    await prompt.bringToFront();
+    let one, two;
+    try {
+      one = await open('one.html');
+      if (!await until(`${name} is drawn by the GPU in its tab`, one, async () => await canvases(one) > 0 && await share(one, kGreen) > 0.4, 120)) continue;
+      await wait(2000);
+      await picture(one, `${name}-tab`);
+      console.log(`${name}, scrolled: ${await scroll(one)} pictures a second`);
+      two = await open('two.html');
+    } catch (e) {
+      result(false, `${name}: ${e.message}`);
+      continue;
+    }
+    await two.bringToFront();
+    if (!await until(`another window of ${name} is in another tab`, two, async () => await canvases(two) > 0 && await share(two, kBlue) > 0.4, 90)) continue;
+    const tabs = [prompt, one, two];
+    result(tabs.reduce((n, t) => n + draws(t), 0) === 1, `one tab draws for ${name}: ${tabs.map(draws).join(' ')}`);
+    const host = tabs.find(draws), before = await two.screenshot();
+    console.log(`${name}, scrolled in the ${draws(two) ? 'tab that draws' : 'other tab'}: ${await scroll(two)} pictures a second`);
+    result(!before.equals(await two.screenshot()) && await share(two, kBlue) > 0.4, `${name} scrolls there`);
+    await picture(two, `${name}-second-tab`);
+    await one.bringToFront();
+    await until(`the first window of ${name} is still there`, one, async () => await share(one, kGreen) > 0.4, 15);
+    if (host && host !== prompt) {
+      const other = host === one ? two : one, color = host === one ? kBlue : kGreen;
+      await host.close();
+      await other.bringToFront();
+      await until(`${name} goes on when the tab that draws is closed`, other, async () => draws(other) > 0 && await canvases(other) > 0 && await share(other, color) > 0.4, 60);
+      await picture(other, `${name}-after`);
+    }
+    run(`taskkill.exe\t/f\t/im\t${path.win32.basename(program)}`);
+    await wait(3000);
+    for (const t of [one, two]) if (!t.isClosed()) await t.close();
+  }
+} catch (e) {
+  result(false, e.stack);
+} finally {
+  await browser.close();
+  server.kill();
+}
+process.exit(failed);

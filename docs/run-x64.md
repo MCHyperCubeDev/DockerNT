@@ -37,7 +37,8 @@ the windows are on it as they were. Behind the list is the desktop's wallpaper, 
 - Closing a tab leaves its program running: `/apps` lists it and can close it. Closing the program closes its tab.
 - When a program opens another window by itself, the browser may not allow another tab for it. The tab then says so and has a button.
   Allow pop-ups for this address to have them open at once.
-- In tabs programs are drawn by the server's processor, not by your graphics card. Edge and Chrome are faster on the desktop.
+- Programs draw with your graphics card there, too (see below). One tab draws for all the windows of a program, and the others get their
+  pictures from it. When that tab is closed another one takes over, which takes a moment.
 
 A touch screen is a touch screen to Windows too: programs get up to ten fingers. Older programs that ask for WM_TOUCH or WM_GESTURE
 get clicks and the wheel.
