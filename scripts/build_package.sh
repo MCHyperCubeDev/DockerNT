@@ -21,6 +21,7 @@ strip -o "$app/pntsound" build/linux-x64/pntsound
 strip -o "$app/pntsetup" build/linux-x64/pntsetup
 strip -o "$app/pntgpu" build/linux-x64/pntgpu
 strip -o "$app/pntpicture" build/linux-x64/pntpicture
+strip -o "$app/pntopus" build/linux-x64/pntopus
 cp build/guest/x64/pntshell.exe launch/entry.sh launch/fetch.py LICENSE scripts/win11_x64_image*.json "$app/"
 cp build/guest/pntaudio64.dll "$app/pntaudio.dll"
 cp build/guest/pntd3d64.dll "$app/pntd3d.dll"
@@ -28,11 +29,12 @@ cp scripts/run_desktop_x64.sh "$app/scripts/"
 cp -r web/desktop "$app/web/"
 rm -rf "$app/web/desktop/__pycache__"
 cat /usr/share/doc/libjpeg-turbo8-dev/copyright /usr/share/doc/libdeflate-dev/copyright > "$app/LICENSES-pntpicture.txt"
+cp /usr/share/doc/libopus-dev/copyright "$app/LICENSES-pntopus.txt"
 revision=$(git rev-parse HEAD) version=$(cat VERSION)
 cat > "$app/SOURCE.txt" <<END
 dockerNT $version is under the GNU General Public License, version 3: see LICENSE.
 The source of these programs: https://github.com/MCHyperCubeDev/DockerNT/tree/$revision
-Of others, in the pages: web/desktop/ui/LICENSES.txt; in pntpicture: LICENSES-pntpicture.txt. It is based in part on the work of
+Of others, in the pages: web/desktop/ui/LICENSES.txt; in pntpicture: LICENSES-pntpicture.txt; in pntopus: LICENSES-pntopus.txt. It is based in part on the work of
 the Independent JPEG Group.
 END
 # shellcheck disable=SC2086  # options for docker, such as a proxy

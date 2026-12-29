@@ -35,7 +35,9 @@ void post_dispatch(u64 window);
 
 // ---- shared memory ------------------------------------------------------------------------
 
-constexpr u64 kSessionBase = 0x3000000000ull;
+// In the gap between the kernel (--image-base) and the shared images (kSharedLow in image.cpp). Not further up: with 39 bits
+// of addresses, browsers need the whole of it for blocks of 64 GB.
+constexpr u64 kSessionBase = 0xC0000000ull;
 constexpr u64 kSessionSize = 768ull << 20;
 inline bool in_session(u64 p) { return p >= kSessionBase && p < kSessionBase + kSessionSize; }
 
@@ -122,7 +124,7 @@ struct ShmEvent {
 enum Slot {
     SLOT_SHARED, SLOT_USER_ATOMS, SLOT_GLOBAL_ATOMS, SLOT_CLASSES, SLOT_WINDOWS, SLOT_QUEUES, SLOT_MENUS,
     SLOT_CURSORS, SLOT_INPUT, SLOT_CARET, SLOT_ACCELS, SLOT_SCROLL, SLOT_CLIPBOARD, SLOT_DISPLAY, SLOT_HOOKS, SLOT_MSGMAPS,
-    SLOT_KE, SLOT_ALPC, SLOT_REGISTRY, SLOT_LOGONS, SLOT_SESSION_DIBS, SLOT_API_HOOK, SLOT_PROC_HANDLES,
+    SLOT_SOCKETS, SLOT_KE, SLOT_ALPC, SLOT_REGISTRY, SLOT_LOGONS, SLOT_SESSION_DIBS, SLOT_API_HOOK, SLOT_PROC_HANDLES,
     SLOT_WNF, SLOT_WINDOW_HOOKS, SLOT_TOUCH,
     SLOT_COUNT = 32,
 };
@@ -146,6 +148,7 @@ u64 session_id();   // random, the same in all its processes
 // starts), which the host starts when a program first wants one. False: this process is one of them.
 bool want_services();
 void want_event_log();  // after want_services
+void want_workstation();
 // Waits until the desktop's visual style is loaded, which the host has UXInit.dll do when a program
 // first looks for it. Without a theme in the image it does nothing.
 void want_theme();

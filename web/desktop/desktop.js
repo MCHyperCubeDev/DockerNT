@@ -6,9 +6,42 @@ const canvas = document.getElementById('screen');
 const keys = document.getElementById('keys');
 const say = document.getElementById('say');
 const paint = canvas.getContext('2d');
-const socket = new WebSocket(location.origin.replace(/^http/, 'ws') + (app ? app.address : '/session'));
+const socket = new WebSocket(location.origin.replace(/^http/, 'ws') + (app ? app.address : '/session')), base = location.origin.replace(/^http/, 'ws');
 socket.binaryType = 'arraybuffer';
-const send = line => { if (socket.readyState === WebSocket.OPEN) socket.send(line); };
+
+// Where a packet is lost, a connection stops until that was sent again. So to a server far away there is a second one, and what is
+// small goes over both, with its number: whatever comes first counts (gateway.py, Twin).
+let twin = null, name = '', sent = 0, came = 0, expected = 0;
+const early = new Map();  // what came before others that are still on the way
+const kSmall = 4096, kFarAway = 30;
+function send(line) {
+  if (socket.readyState !== WebSocket.OPEN) return;
+  socket.send(line);
+  if (twin?.readyState === WebSocket.OPEN && line.length < kSmall) twin.send(`${sent} ${line}`);
+  ++sent;
+}
+let last_heard = performance.now();
+function arrived_as(number, data) {
+  last_heard = performance.now();
+  if (number < expected || early.has(number)) return;
+  early.set(number, data);
+  for (; early.has(expected); ++expected) {
+    const next = early.get(expected);
+    early.delete(expected);
+    received(next);
+  }
+}
+function open_twin() {
+  if (twin || !name || !(window.webntLine?.away > kFarAway)) return;
+  const mine = twin = new WebSocket(`${base}/twin/${name}`);
+  mine.binaryType = 'arraybuffer';
+  mine.onmessage = ({data}) => {  // its number, and whether it is text
+    here += data.byteLength;
+    const head = new DataView(data), body = data.slice(5);
+    arrived_as(head.getUint32(0, true), head.getUint8(4) ? new TextDecoder().decode(body) : body);
+  };
+  mine.onclose = () => { if (twin === mine) setTimeout(() => { twin = null; }, 2000); };  // opened again with the next answer
+}
 
 // ---- the picture ----
 
@@ -69,6 +102,7 @@ async function changes(data) {
       sheet.width = kKeptAcross * kTile;
       sheet.height = kKeptDown * kTile;
       store = sheet.getContext('2d');
+      sheet.addEventListener('contextrestored', () => send('n'));
     }
     for (let i = kept; i < shown; i += 3) {
       const to = stored(places[i + 2]);
@@ -264,7 +298,7 @@ function follow() {
 
 let ways;  // to get pictures of videos (gpu.js): the first worker has found out for all
 function program(number) {
-  const address = `${socket.url.replace(/session$/, 'gpu/')}${number}`, worker = new Worker(`gpu.js${version}`, {name: `gpu ${number}`});
+  const address = `${base}/gpu/${number}`, worker = new Worker(`gpu.js${version}`, {name: `gpu ${number}`});
   worker.postMessage({address, ways});
   gpus.set(Number(number), worker);
   drawing.add(worker);
@@ -300,8 +334,10 @@ const kPointers = {0: 'none', 32513: 'text', 32514: 'wait', 32515: 'crosshair', 
                    32645: 'ns-resize', 32646: 'move', 32648: 'not-allowed', 32649: 'pointer', 32650: 'progress', 32651: 'help'};
 // How far away the server is, and how busy: for the ball, too. The quickest answer lately, as others wait behind pictures.
 const answers = [];
+// Phones take the pictures of pages away that are not seen. It is all to come anew then.
+canvas.addEventListener('contextrestored', () => send('n'));
 setInterval(() => { if (!document.hidden) send(`e ${Math.round(performance.now())}`); }, 2000);
-// What has come is counted here; only what goes to the GPU (/gpu, packed on the way) is counted by the server.
+// What has come is counted here, over all the connections; only what goes to the GPU (/gpu, packed on the way) is counted by the server.
 let here = 0;
 let arrived = null, rate = 0;  // how many bytes there had been at the last answer, and when it came; bytes a second since
 function answered(then, busy, gpu) {
@@ -313,6 +349,7 @@ function answered(then, busy, gpu) {
   if (answers.length > 5) answers.shift();
   window.webntLine = {away: Math.min(...answers), busy, rate};
   dispatchEvent(new Event('webnt-line'));
+  open_twin();
 }
 
 let ended = '';
@@ -362,6 +399,10 @@ function adopt() {
 function told(line) {
   const rest = line.slice(2);
   switch (line[0]) {
+  case 'j':
+    name = rest;
+    listen();
+    break;
   case '{':
     shell.told(JSON.parse(line));
     break;
@@ -458,15 +499,20 @@ const shell = window.webntShell = {
 
 // ---- the sound ----
 
-// Browsers play nothing before the user has pressed something. Until then no sound is asked for.
-let player = null;
+// It has connections and a worker (voice.js) of its own, and is played by sound.js. Browsers play nothing before the user has
+// pressed something. Until then no sound is asked for.
+let voice = null, heard = null;  // what the worker said last: {late: ms, rate: kilobits a second, lines}
 const audio = new AudioContext({sampleRate: 48000});
-audio.audioWorklet.addModule(`/sound.js${version}`).then(() => {
-  player = new AudioWorkletNode(audio, 'player', {numberOfInputs: 0, outputChannelCount: [2]});
+audio.audioWorklet?.addModule(`/sound.js${version}`).then(() => {
+  const player = new AudioWorkletNode(audio, 'player', {numberOfInputs: 0, outputChannelCount: [2]}), {port1, port2} = new MessageChannel();
   player.connect(audio.destination);
+  player.port.postMessage({port: port1}, [port1]);
+  voice = new Worker(`/voice.js${version}`);
+  voice.onmessage = ({data}) => data.bytes ? here += data.bytes : heard = data;
+  voice.postMessage({player: port2}, [port2]);
   listen();
 }).catch(error => console.error(error));
-const listen = () => send(`s ${player && audio.state === 'running' ? 1 : 0}`);
+const listen = () => voice?.postMessage({wanted: !!name && audio.state === 'running' && socket.readyState === WebSocket.OPEN, address: `${base}/sound/${name}`});
 audio.onstatechange = listen;
 for (const type of ['pointerdown', 'pointerup', 'keydown']) addEventListener(type, () => {
   if (audio.state !== 'running') audio.resume().catch(() => {});
@@ -476,13 +522,52 @@ for (const type of ['pointerdown', 'pointerup', 'keydown']) addEventListener(typ
 let last = Promise.resolve();
 socket.onmessage = ({data}) => {
   here += data.byteLength ?? data.length;
-  if (typeof data !== 'string' && !new Uint16Array(data, 0, 4)[2]) {  // sound does not wait for the pictures
-    player?.port.postMessage(data, [data]);
-    return;
-  }
-  last = last.then(() => typeof data === 'string' ? told(data) : draw(data)).catch(error => console.error(error));
+  arrived_as(came++, data);
 };
-socket.onclose = () => last.then(() => { if (!app?.over) say.textContent = ended || text('The connection was lost. Reload the page to connect again.', '连接已断开，刷新页面可重新连接。'); });
+function received(data) {
+  last = last.then(() => typeof data === 'string' ? told(data) : draw(data)).catch(error => console.error(error));
+}
+let lost = false;
+function closed() {
+  if (lost) return;
+  lost = true;
+  const own = twin;
+  name = '';
+  listen();
+  own?.close();
+  last.then(async () => {
+    if (app?.over) return;
+    say.textContent = ended || text('The connection was lost. Connecting again …', '连接已断开，正在重新连接…');
+    // Windows goes on meanwhile. The page begins anew: what it had been told may no longer be so.
+    for (let wait = 500; !ended; wait = Math.min(wait * 1.5, 5000)) {
+      await new Promise(r => setTimeout(r, wait));
+      const answer = await fetch('/state', {cache: 'no-store', signal: AbortSignal.timeout(10000)}).catch(() => null);
+      if (answer?.ok || answer?.status === 401) return location.reload();
+    }
+  });
+}
+socket.onclose = closed;
+// A connection that is dead often does not say so. The server answers every two seconds, unless the page is hidden.
+const kDead = 15000;
+let looked = performance.now();
+// A phone has often lost the connection while the page was not seen, or when it changed to another network. Then it is asked at once.
+const kAnswers = 4000;
+function there() {
+  if (document.hidden || !name || socket.readyState !== WebSocket.OPEN) return;
+  const asked = performance.now();
+  send(`e ${Math.round(asked)}`);
+  setTimeout(() => {
+    if (!document.hidden && last_heard < asked && performance.now() - asked < 2 * kDead) socket.close(), closed();
+  }, Math.max(kAnswers, 3 * (window.webntLine?.away ?? 0)));
+}
+document.addEventListener('visibilitychange', there);
+addEventListener('online', there);
+setInterval(() => {
+  const now = performance.now();
+  if (document.hidden || now - looked > 4000) last_heard = now;  // it was asleep, and has asked for nothing
+  looked = now;
+  if (name && socket.readyState === WebSocket.OPEN && now - last_heard > kDead) socket.close(), closed();
+}, 1000);
 
 socket.onopen = () => {
   listen();
@@ -497,6 +582,33 @@ socket.addEventListener('open', async () => {
   send(able ? 'g' : 'g 0');
   say_who_draws(able ? 'ready' : app ? 'tab' : wanted === '0' ? 'off' : !isSecureContext ? 'insecure' : !navigator.gpu ? 'unsupported' : 'none');
 });
+
+// How many pictures a second this screen shows, which programs then draw: at most 120, and 60 where data costs money, or while the
+// server is too busy already. Told again when the window was moved to another screen.
+const kFast = 120, kUsual = 60;
+let hertz = 0, told_hertz = 0, busy_for = 0;
+function count_pictures() {
+  if (document.hidden) return;
+  const times = [];
+  requestAnimationFrame(function next(t) {
+    times.push(t);
+    if (times.length < 40) return requestAnimationFrame(next);
+    const steps = times.slice(1).map((t, i) => t - times[i]).sort((a, b) => a - b);
+    hertz = 1000 / steps[steps.length >> 2];  // some come late: this page is drawing
+    say_hertz();
+  });
+}
+function say_hertz() {
+  const busy = window.webntLine?.busy ?? 0;
+  busy_for = busy > 90 ? Math.min(busy_for + 1, 15) : Math.max(busy_for - (busy < 60 ? 0.5 : 0), 0);  // up to 2 seconds each, half a minute
+  const costs = saving || navigator.connection?.type === 'cellular' || navigator.connection?.saveData;
+  const slow = costs || (told_hertz > kUsual ? busy_for >= 3 : busy_for > 0);
+  const now = slow || hertz < 66 ? kUsual : Math.min(kFast, Math.round(hertz / 5) * 5);
+  if (hertz && now !== told_hertz) send(`H ${told_hertz = now}`);
+}
+socket.addEventListener('open', () => setTimeout(count_pictures, 1500));
+setInterval(count_pictures, 30000);
+addEventListener('webnt-line', say_hertz);
 
 let resizing = 0, again = 0;
 function size() {
@@ -513,6 +625,8 @@ const later = () => {
 addEventListener('resize', later);
 function wishes() {
   if (saving) send('l 1');
+  told_hertz = 0;
+  say_hertz();
   size();
 }
 socket.addEventListener('open', wishes);

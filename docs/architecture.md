@@ -53,8 +53,13 @@ exports, and later those of `win32u`, and binds them to handlers registered by n
 `NTSYS(NtSomething)`. A call with no handler is logged with its first arguments.
 
 The same handler deals with what Linux keeps from user mode but Windows allows, such as
-reading some system registers with `MRS`. On processors of ARMv8.0 it also does the work of the
-atomic instructions of ARMv8.1, which Windows 11 uses everywhere (`oldcpu.cpp`).
+reading some system registers with `MRS`.
+
+Windows 11 uses the atomic instructions of ARMv8.1 everywhere, and processors of ARMv8.0 do not have them. There
+`oldcpu.cpp` changes the shared images as they are made: a jump stands in the place of each such instruction, to a piece of code
+behind the image that does the same with load-exclusive and store-exclusive. Only what is reached from the start of a function counts
+as code, since constants can look like instructions. A signal that finds a thread in such a piece takes it back to where the program believes
+to be. What was not replaced traps, and the handler does its work.
 
 ## The NT side
 
@@ -131,11 +136,18 @@ into the process of an x64 program. System DLLs run in their x64 view, whose cod
 - where a thread is to go on at an x64 address, after an exception, for instance, it goes to `KiUserEmulationDispatcher`;
 - a thread in translated code is not stopped where it is: the kernel rings the translator's doorbell, and the thread stops at the
   next x64 instruction where its registers are known;
+- the translator marks pages whose code it has translated as clean (`NtSetInformationVirtualMemory`). A write to one, by the program or by
+  the kernel for it, raises an exception that the translator handles: it forgets that code, and the write is done again. Without this
+  it would translate code beside data anew each time it runs;
 - x64 programs may read and write at any address in an order that ARM64 only guarantees at aligned ones: such an access
   faults, and the kernel does it;
 - the drivers for graphics and sound are also built for x64 (`pntd3d64.dll`, `pntaudio64.dll`).
 
-32-bit programs would need Windows' 32-bit DLLs, which are not installed, and another layer in the kernel.
+**32-bit programs.** They run with Microsoft's `wow64.dll`, `wow64win.dll` and `xtajit.dll`, over the 32-bit DLLs in `SysWOW64`. A process
+has both: the 32-bit side below 4 GB, the 64-bit one above. `wow64.dll` turns most system calls into those of 64 bits; what it passes on as it is, the
+kernel reads and writes in the 32-bit layout (`g_wow`): the parameters of window messages and hooks, requests to devices
+such as sockets, attributes and headers of messages between ports. The drivers for graphics and sound are also built
+for x86 (`pntd3d32.dll`, `pntaudio32.dll`).
 
 **Job objects.** Processes can be put into jobs, with their limits and notifications. The limit on the
 number of processes and ending with the job are enforced; memory and time limits are only kept (`nt/job.cpp`).
@@ -143,6 +155,15 @@ number of processes and ending with the job are enforced; memory and time limits
 **Services.** Microsoft's `services.exe`, `lsass.exe` and `svchost.exe` run as they are. The
 kernel starts the service control manager when a program first looks for one of its ports, and
 the programs of `--system` run with the system's token.
+
+**Windows sessions.** System launches and service accounts start in session 0,
+interactive programs in session 1. A child takes its primary token's session.
+CSR uses `\Windows` in session 0 and `\Sessions\1\Windows` in session 1.
+The default directories for events, mutants, semaphores and sections are
+`\BaseNamedObjects` and `\Sessions\1\BaseNamedObjects`, respectively.
+`Local\` selects the default directory and `Global\` selects the first.
+Both sessions still share desktop state.
+See the [session tests and limits](user-boot.md).
 
 **The user.** Programs run as a user that Windows itself knows. On a new root the host starts
 `lsass.exe` once as Windows Setup would, since only then does it create its policy and accounts.
@@ -199,7 +220,8 @@ GDI. It lives in `kernel/src/win32k`.
   characters the chosen font lacks.
 - **Input** (`input.cpp`). Pointer, key and character events come from the app, or as lines from
   `POCKETNT_INPUT`. `TranslateMessage` maps a US layout; text from the phone's keyboard
-  arrives as characters.
+  arrives as characters. The host also tells the app where the pointer is and its shape; with the
+  mouse of the app on, the app draws that pointer itself and sends it through the same lines.
 
 - **DPI** (`sysparams.cpp`, `dp()` in `view.cpp`). The session has one DPI, which every program is told. Metrics, frames, menus
   and system fonts follow it. The app chooses it so that a pixel of Windows is one of the screen.
@@ -243,7 +265,7 @@ beside the shell and not as the shell, because its taskbar is an app package.
 
 The audio library that Windows programs load, `pntaudio.dll`, is our own (`driver/audio`). It has WASAPI and
 the wave functions; DirectSound, XAudio2, Media Foundation, DirectShow and MCI are Microsoft's and work
-on top of them. A stream is a ring in the session's memory. `pntsound` (`driver/sound`), an Android
+on top of them. A stream is a ring in the session's memory. `pntsound` (`driver/sound/<name>`), an Android
 program that the session's host starts when there is something to hear, mixes the rings into an AAudio
 stream and fills the rings of those that record. A program's event for a stream is set as its buffers run
 down, so nothing goes through system calls while it plays. The services Windows Audio and Windows Audio Endpoint Builder are the
@@ -252,8 +274,10 @@ devices, because it asks a device for an interface that is not documented.
 
 On a Linux computer there is no AAudio. There `pntsound` leaves the mix in the session's memory, at the speed of
 the sound, and who shows the session asks the host for it (`S` in `win32k/host.cpp`): `web/desktop/gateway.py` sends
-it to the browser as plain samples, 1.5 Mbit/s while something plays and nothing during silence. Programs that
-record get silence there.
+it to the browser over connections of their own (`/sound/<name>`), so that it does not wait behind pictures. `pntopus`
+(`web/native/sounds.cpp`) packs it to 32 to 96 kbit/s; without that program, or for a browser without WebCodecs, it goes as plain
+samples, 1.5 Mbit/s. `sound.js` keeps as much as the line's unevenness asks for. Where that is much, a second connection carries the
+same sound, and what comes first is played. Programs that record get silence there.
 
 ## Graphics
 
@@ -277,6 +301,10 @@ program → d3d11.dll → pntd3d.dll ──ring and arenas──► pntgpu → V
   5) and are translated to SPIR-V once (`dxbc.cpp`). This translates a graphics language for
   the GPU, not processor instructions.
 
+  The driver speaks the interface of WDDM 2.0, which gives programs fences: one device signals what it
+  has drawn, and another, or the program, waits for it. New programs, browsers above all, pass textures
+  from device to device that way (`dxgk_share.cpp`). It works inside one program, not between two.
+
 On x64 the GPU is that of the computer whose browser shows the desktop, and `pntgpu` is another program (`driver/webgpu`):
 
 ```text
@@ -292,6 +320,15 @@ A present stays in the browser as it was until the page has heard of it from the
 viewer. It remembers what the browser shows. What has only moved up or down is moved by the browser; of the rest the tiles of 64 x 64
 pixels that differ are sent, with a palette where they have few colors. When answers take longer than 30 ms, photographs come as JPEG
 first, and better when nothing else has changed for a while. Without that program the gateway sends what has changed as it is.
+
+**Lines that are slow or lose packets.** Everything goes over TCP, because hosters pass nothing else on, and TCP stops for each lost
+packet. The gateway measures what the line carries (`Line`) and keeps only so much on the way that an answer to the mouse does not wait
+behind old pictures: first there are fewer pictures, then coarser ones. Messages of up to 4 KB, the keyboard's and the mouse's too, go
+over a second connection as well when the server is far away (`Twin`). When the connection is lost, the page comes back by itself.
+
+**Pictures a second.** Programs are told the refresh rate of the user's screen, 60 to 120 (`H` in `win32k/host.cpp`), and `pntgpu`
+lets as many pictures be on the way as the distance needs, and fewer when the browser falls behind. It stays at 60 when data costs
+money or the server's processor is busy.
 
 **Direct3D 12** runs on WARP with display driver model 2: programs submit command lists to queues, wait
 for fences in shared memory, and use the GPU's addresses, which for WARP are those of the process
@@ -392,3 +429,8 @@ complete, and then the user's folders move over (`Kernel.replaceRoot`).
 **Files.** With Android's permission the phone's storage is drive D:. Files that other apps open or share go to
 `Downloads` in Windows, unless they are on D: already. *Open in Android* and *Share with Android* in Explorer's menu
 hand a file to Android.
+
+**Discs.** Opening an `.iso` starts `pntshell.exe mount`, which has the kernel mount it (`nt/disc.cpp`). The readers for UDF and ISO 9660 with
+Joliet run only then: they make the tree of the disc beside the root, in `rootfs.disc`, with files of the right size that take no space, and note at each
+file where on the disc its contents are. So names, sizes and lists are those of ordinary files. Reading reads from the image; a file that is mapped, as
+programs are, is copied first, once. Drive E: is there for every process while a disc is in it, and refuses to be written to.

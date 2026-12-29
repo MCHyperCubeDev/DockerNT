@@ -19,7 +19,7 @@ namespace {
 
 constexpr u32 kServerMsgs[] = {
     0x0002, 0x0006, 0x000b, 0x000c, 0x000f, 0x0010, 0x0011, 0x0013, 0x0014, 0x0018, 0x0020, 0x0021,
-    0x0024, 0x007f, 0x0080, 0x0081, 0x0082, 0x0083, 0x0084, 0x0085, 0x0086, 0x0088, 0x00a1, 0x00a2,
+    0x0024, 0x0046, 0x007f, 0x0080, 0x0081, 0x0082, 0x0083, 0x0084, 0x0085, 0x0086, 0x0088, 0x00a1, 0x00a2,
     0x00a3, 0x00a5, 0x0100, 0x0104, 0x0105, 0x0106, 0x0112, 0x001f, 0x007b, 0x0205, 0x020a, 0x020e, 0x0313,
     0x0317,
     // Fingers: WM_POINTER*
@@ -45,7 +45,7 @@ Rect button_rect(Window* w, u32 hit) {
     i32 f = frame_size(w), x = w->rect().right - f, y = w->rect().top + f;
     i32 n = hit == 20 ? 0 : hit == 9 ? 1 : 2;
     if (n && !(s & (WS_MAXIMIZEBOX | WS_MINIMIZEBOX))) return Rect{};
-    return Rect{x - bw * (n + 1), y, x - bw * n, y + dp(23)};
+    return in_frame(w, Rect{x - bw * (n + 1), y, x - bw * n, y + dp(23)});
 }
 
 // WM_NCHITTEST for a point in screen coordinates.
@@ -73,7 +73,8 @@ u64 hit_test(Window* w, i32 x, i32 y) {
                 Rect b = button_rect(w, hit);
                 if (x >= b.left && x < b.right && y >= r.top) return hit;
             }
-            if ((s & WS_SYSMENU) && !(w->exstyle() & (WS_EX_TOOLWINDOW | WS_EX_DLGMODALFRAME)) && x < r.left + frame_size(w) + dp(26))
+            if ((s & WS_SYSMENU) && !(w->exstyle() & (WS_EX_TOOLWINDOW | WS_EX_DLGMODALFRAME)) &&
+                (mirrored(w) ? x >= r.right - frame_size(w) - dp(26) : x < r.left + frame_size(w) + dp(26)))
                 return 3;  // HTSYSMENU
             return 2;  // HTCAPTION
         }
@@ -83,7 +84,7 @@ u64 hit_test(Window* w, i32 x, i32 y) {
         i32 mt = r.top + frame_size(w) + ((s & WS_CAPTION) == WS_CAPTION ? dp(23) : 0);
         if (y >= mt && y < mt + menu_bar_height(w)) return 5;  // HTMENU
     }
-    if ((s & WS_VSCROLL) && x >= cl.right && x < cl.right + dp(17) && y >= cl.top && y < cl.bottom) return 7;
+    if (const Rect v = scroll_bar_rect(w, 1); (s & WS_VSCROLL) && x >= v.left && x < v.right && y >= v.top && y < v.bottom) return 7;
     if ((s & WS_HSCROLL) && y >= cl.bottom && y < cl.bottom + dp(17) && x >= cl.left && x < cl.right) return 6;
     return 18;  // HTBORDER
 }
@@ -166,7 +167,7 @@ u64 def_window_proc(Call& c, Window* w, u32 msg, u64 wp, u64 lp, bool ansi) {
                 auto d = dc_get(wp);
                 if (!k || !d || !window(h)) continue;
                 i32* org = gp<i32>(d->user + dca::ptlViewportOrg);
-                i32 dx = k->client().left - w->client().left, dy = k->client().top - w->client().top;
+                i32 dx = d->mirrored() ? k->client().right - w->client().right : k->client().left - w->client().left, dy = k->client().top - w->client().top;
                 org[0] += dx;
                 org[1] += dy;
                 update_matrix(*d);
@@ -178,6 +179,17 @@ u64 def_window_proc(Call& c, Window* w, u32 msg, u64 wp, u64 lp, bool ansi) {
                 update_matrix(*d);
             }
         }
+        return 0;
+    }
+    case 0x46: {  // WM_WINDOWPOSCHANGING: no smaller than the window may be, as when it is made
+        if (!lp || (*gp<u32>(lp + 0x20) & 0x1 /*SWP_NOSIZE*/)) return 0;
+        const u32 style = w->style();
+        if (w->child() || (style & (WS_MINIMIZE | WS_MAXIMIZE)) || (!(style & WS_THICKFRAME) && (style & WS_POPUP))) return 0;
+        const MinMaxInfo mm = min_max_info(c, w);
+        if (w->dead) return 0;
+        i32* size = gp<i32>(lp + 0x18);
+        size[0] = std::max(size[0], mm.min_track[0]);
+        size[1] = std::max(size[1], mm.min_track[1]);
         return 0;
     }
     case 0x83: {  // WM_NCCALCSIZE
@@ -193,6 +205,7 @@ u64 def_window_proc(Call& c, Window* w, u32 msg, u64 wp, u64 lp, bool ansi) {
         draw_frame(w);
         return 0;
     case 0x86:  // WM_NCACTIVATE
+        if (w->top_level() && w->nc_active != (wp != 0)) damage(w);
         w->nc_active = wp != 0;
         // user32's GetWindowInfo reads it there; ribbons colour their title by it.
         if (wp) w->f<u8>(wnd::state) |= 0x40;
@@ -232,8 +245,7 @@ u64 def_window_proc(Call& c, Window* w, u32 msg, u64 wp, u64 lp, bool ansi) {
         }
         return 0;
     case 0x205: {  // WM_RBUTTONUP
-        Rect cl = w->client();
-        send_message(c, w, 0x7b, w->hwnd, screen_point(cl.left + lo16(lp), cl.top + hi16(lp)));
+        send_message(c, w, 0x7b, w->hwnd, screen_point(screen_x(w, lo16(lp)), w->client().top + hi16(lp)));
         return 0;
     }
     case 0xa5:  // WM_NCRBUTTONUP
@@ -347,7 +359,7 @@ u64 def_window_proc(Call& c, Window* w, u32 msg, u64 wp, u64 lp, bool ansi) {
     case 0x104:  // WM_SYSKEYDOWN
         if (wp == 0x73 && (key_modifiers(queue_of(w->tid).keys) & 4)) {  // Alt+F4
             Window* t = w->top();
-            if (t->style() & WS_SYSMENU) post_message(t, 0x112, 0xF060, 0);
+            if (!(t->cls->style & 0x200 /*CS_NOCLOSE*/)) post_message(t, 0x112, 0xF060, 0);
         }
         return 0;
     case 0x105:  // WM_SYSKEYUP: Alt alone, or F10, goes to the menu

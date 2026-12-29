@@ -84,7 +84,7 @@ def papered(blue):
 def start(program):
     if program == 'wallpaper':
         return papered(False)
-    if program == 'programs':
+    if program == 'list':
         icon = '48 ' + 'c04020ff' * (48 * 48)
         with tempfile.NamedTemporaryFile('w', encoding='utf-8', suffix='.txt', delete=False) as f:
             for path, (name, target, _) in PROGRAMS.items():

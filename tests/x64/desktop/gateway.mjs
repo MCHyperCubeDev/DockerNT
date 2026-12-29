@@ -23,13 +23,14 @@ const until = async (what, test) => {
 
 const host = spawn('python3', [path.join(here, 'stand_in.py'), name], {stdio: ['ignore', 'pipe', 'inherit']});
 host.stdout.on('data', d => told += d);
-const gateway = spawn('python3', [path.join(here, '../../../web/desktop/gateway.py'), name, '--port', port],
-                      {stdio: ['ignore', 'inherit', 'inherit'], env: {...process.env, WEBNT_PASSWORD: 'right & proper'}});
+const serve = () => spawn('python3', [path.join(here, '../../../web/desktop/gateway.py'), name, '--port', port],
+                          {stdio: ['ignore', 'inherit', 'inherit'], env: {...process.env, WEBNT_PASSWORD: 'right & proper', WEBNT_COOKIE: 'for this test'}});
+let gateway = serve();
 const browser = await chromium.launch();
 try {
   await until('the gateway answers', () => fetch(url).then(r => r.ok, () => false));
   const old = Math.floor(Date.now() / 1000) - 60;
-  for (const what of ['desktop.js', 'sound.js', 'gpu.js', 'session', 'gpu/1', 'state', 'no-such-page'])
+  for (const what of ['desktop.js', 'sound.js', 'voice.js', 'gpu.js', 'session', 'sound', 'gpu/1', 'state', 'no-such-page'])
     for (const cookie of ['', 'webnt=', `webnt=${old}.0`, 'webnt=99999999999.0'])
       assert.equal((await fetch(url + what, {headers: {cookie}})).status, 401, what);
   console.log('ok      nothing without the password');
@@ -39,7 +40,7 @@ try {
   await context.addInitScript(() => addEventListener('DOMContentLoaded', () => document.head.append(Object.assign(document.createElement('style'), {textContent: '#bar { display: none }'}))));  // the desktop alone: the taskbar has taskbar.mjs
   const page = await context.newPage(), sockets = [], scripts = [];
   context.on('request', r => { if (/\.(js|css)(\?|$)/.test(r.url())) scripts.push(r.url()); });
-  page.on('websocket', s => sockets.push(s));
+  page.on('websocket', s => { if (s.url().endsWith('/session')) sockets.push(s); });
   page.on('pageerror', e => { throw e; });
   await page.goto(url);
   await page.fill('input[type=password]', 'wrong');
@@ -138,6 +139,23 @@ try {
   }
   if (packed) assert.ok(sizes[1] > 50000 && sizes[2] < 3000 && sizes[3] < 3000, `what was there before costs nothing: ${sizes}`);
   console.log(`ok      what was there before, in bytes: ${sizes}`);
+
+  // The desktop begins anew while a picture is on the way: nothing that was there before comes back empty.
+  for (let late = 0; late < 12; ++late) {
+    const by = 7000 + late * 1000;
+    await page.keyboard.insertText(`page ${by}`);
+    await until(`the page while it begins anew (${late} ms)`, async () => await wrong(by) === 0);
+    await page.waitForTimeout(800);
+    await page.keyboard.insertText(`during ${late} ${by + 500}`);
+    await page.waitForTimeout(300);
+    await until(`the page while it begins anew (${late} ms)`, async () => await wrong(by + 500) === 0);
+    await page.keyboard.insertText(`page ${by}`);
+    await page.waitForTimeout(300);
+    assert.equal(await wrong(by), 0, `pixels that are wrong after the desktop began anew ${late} ms after a picture`);
+  }
+  console.log('ok      what was there before, after the desktop began anew');
+  await page.evaluate(() => { const c = document.getElementById('screen'); c.getContext('2d').clearRect(0, 0, 640, 480); c.dispatchEvent(new Event('contextrestored')); });
+  await until('all of it again when the page has lost it', async () => await wrong(18000) === 0);
 
   // A window that is dragged is where the pointer is at once, though the session never says where it goes; and at no moment
   // is it missing or there twice.
@@ -364,6 +382,29 @@ try {
   await pocket.close();
   await second.reload();
   await until("the computer's again", () => told.trimEnd().split('\n').findLast(l => l.startsWith('z ')) === 'z 640 480 96');
+
+  // A second connection for what is small: when the first one stops, the desktop goes on.
+  await until('an answer', () => second.evaluate(() => !!window.webntLine));
+  await second.evaluate(() => { webntLine.away = 50; open_twin(); });
+  await until('a second connection', () => second.evaluate(() => twin?.readyState === WebSocket.OPEN));
+  await second.evaluate(() => { socket.send = () => {}, socket.onmessage = () => {}; });
+  const colour = () => second.evaluate(() => String(document.getElementById('screen').getContext('2d').getImageData(620, 460, 1, 1).data));
+  for (const [what, is] of [['down', '255,255,0,255'], ['up', '0,255,255,255']]) {
+    await second.keyboard[what]('F8');
+    await until(`a key is ${what}, and answered, while the first connection stands still`, async () => await colour() === is);
+  }
+  // Seen again after the connection has died without a word: the page asks at once, and begins anew.
+  const first = await second.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); twin.onmessage = () => {}; return performance.timeOrigin; });
+  await second.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  const asked = Date.now();
+  await until('a page that is seen again finds that its connection is dead', () => second.evaluate(first => performance.timeOrigin !== first && document.documentElement.dataset.pictures > 0, first).catch(() => false));
+  assert(Date.now() - asked < 9000, `after ${Date.now() - asked} ms`);
+  // The gateway goes away for a while.
+  const began = await second.evaluate(() => performance.timeOrigin);
+  gateway.kill();
+  await second.waitForSelector('text=Connecting again');
+  gateway = serve();
+  await until('the page is there again by itself', () => second.evaluate(began => performance.timeOrigin !== began && document.documentElement.dataset.pictures > 0, began).catch(() => false));
   await second.click('#ball');
 
   assert.equal(await second.locator('#apps').count(), 1);  // to a tab for each program
