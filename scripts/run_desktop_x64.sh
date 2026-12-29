@@ -21,7 +21,7 @@ while :; do
         sleep 0.1
     done
     zone=$(python3 "$here/web/desktop/settings.py" "$WEBNT_SETTINGS") || zone=''
-    env -u WEBNT_PASSWORD -u WEBNT_COOKIE ${zone:+-u POCKETNT_ZONE "TZ=$zone"} ./pocketnt --root rootfs --log out/desktop.log "${WEBNT_LOG:--v}" --no-console --session "$name" > out/desktop.txt 2>&1 < /dev/null &
+    env -u WEBNT_PASSWORD -u WEBNT_COOKIE -u WEBNT_TURN_KEY -u WEBNT_TURN -u DOCKERNT_PASSWORD -u DOCKERNT_TURN_KEY -u DOCKERNT_TURN ${zone:+-u POCKETNT_ZONE "TZ=$zone"} ./pocketnt --root rootfs --log out/desktop.log "${WEBNT_LOG:--v}" --no-console --session "$name" > out/desktop.txt 2>&1 < /dev/null &
     kernel=$!
     for _ in $(seq 100); do
         grep -q "@$name\$" /proc/net/unix && break

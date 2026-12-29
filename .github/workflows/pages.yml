@@ -12,7 +12,7 @@ permissions:
 concurrency: pages
 jobs:
   site:
-    if: ${{ !github.event.repository.private }}
+    if: ${{ github.repository == 'everettjf/PocketNT' }}  # it is PocketNT's website, not ours
     runs-on: ubuntu-24.04
     environment:
       name: github-pages

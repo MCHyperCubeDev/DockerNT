@@ -100,9 +100,18 @@ public final class MainActivity extends PanelActivity {
 
     private void seen() {
         seen = true;
+        Star.countStart(this);
+        matchStar();
         session.kernel.hasDesktop();
         main.postDelayed(this::onSeen, 200);  // it draws itself first
     }
+
+    @Override
+    protected boolean starting() {
+        return SystemClock.uptimeMillis() < handleFrom;
+    }
+
+    private long handleFrom;  // when the handle may show that the taskbar did not come
 
     @Override
     protected int taskbarButton() {
@@ -154,6 +163,7 @@ public final class MainActivity extends PanelActivity {
     protected void onResume() {
         super.onResume();
         if (seen) Updates.look(this);
+        Star.back(this, this::matchStar);
         if (!askedForStorage) return;
         askedForStorage = false;
         if (Older.mayUseFiles(this) && panel != null && session.running() && !session.kernel.hasDriveD())
@@ -200,7 +210,8 @@ public final class MainActivity extends PanelActivity {
 
     private void showDesktop() {
         showPanel();
-        fillBar();
+        makeBar();
+        ProgramActivity.offerApps(this);
         // Once the view has its size, so the display can match it.
         String first = program(getIntent());
         panel.post(() -> launch(first, () -> receive(getIntent())));
@@ -208,31 +219,172 @@ public final class MainActivity extends PanelActivity {
 
     @Override
     protected void fillBar() {
-        barButton(R.string.bar_keyboard, () -> panel.toggleKeyboard());
-        barButton(R.string.bar_programs, () -> Programs.show(this, session.kernel.root()));
+        barTile(R.string.bar_programs, R.drawable.ic_menu_programs, 0xFF0F7B4F, () -> Programs.show(this, session.kernel.root()));
+        barTile(R.string.bar_keyboard, R.drawable.ic_menu_keyboard, 0xFF0067C0, () -> panel.toggleKeyboard());
+        barTile(R.string.bar_mouse, R.drawable.ic_menu_mouse, 0xFF7A4FD0, this::toggleMouseMode);
+        barTile(R.string.bar_display, R.drawable.ic_menu_display, 0xFFC2410C, this::showDisplaySettings);
         addAwakeButton();
-        barButton(R.string.bar_display, this::showDisplaySettings);
-        barButton(R.string.bar_mouse, this::toggleMouseMode);
+        barTile(R.string.help, R.drawable.ic_menu_help, 0xFF0E7490, () -> Help.show(this));
+
+        addKeyboardSwitches();
+        addScreenKeysButton();
         addDockButton();
-        addCaptureButton();
-        barButton(R.string.bar_own_window, this::popOut);
-        barButton(R.string.bar_shortcut, () -> {
+        barButton(R.string.bar_own_window, R.drawable.ic_menu_window, this::popOut);
+        barButton(R.string.bar_shortcut, R.drawable.ic_menu_home, () -> {
             Session.Window w = session.frontWindow();
             if (w == null) Toast.makeText(this, R.string.no_window, Toast.LENGTH_SHORT).show();
             else ProgramActivity.makeShortcut(this, w);
         });
-        View storage = barButton(R.string.bar_storage, this::askForStorage);
+        barButton(R.string.bar_start_home, R.drawable.ic_menu_programs, () -> ProgramActivity.pinApps(this));
+        addStartSwitch();
+        View storage = barButton(R.string.bar_storage, R.drawable.ic_menu_storage, this::askForStorage);
         storage.setVisibility(Older.mayUseFiles(this) ? View.GONE : View.VISIBLE);
-        barButton(R.string.bar_features, () -> Services.show(this));
-        if (Programs32.missing(session.kernel)) barButton(R.string.bar_32, () -> Programs32.show(this));
-        barButton(R.string.bar_again, () -> showSetup(false, true));
-        barButton(R.string.bar_log, this::showLog);
-        if (Language.canChoose()) {
-            TextView t = (TextView) barButton(R.string.language_app, () -> Language.choose(this));
-            t.setText(getString(R.string.language_sign, t.getText()));
-        }
-        barButton(R.string.help, () -> Help.show(this));
+        barButton(R.string.bar_features, R.drawable.ic_menu_features, () -> Services.show(this));
+        if (Programs32.missing(session.kernel)) barButton(R.string.bar_32, R.drawable.ic_menu_chip, () -> Programs32.show(this));
+        addCaptureButton();
+        if (Language.canChoose()) barButton(R.string.language_app, R.drawable.ic_menu_language, () -> Language.choose(this));
+        barButton(R.string.bar_clean, R.drawable.ic_menu_clean, () -> Cleanup.show(this));
+        barButton(R.string.bar_log, R.drawable.ic_menu_log, this::showLog);
+        barButton(R.string.bar_again, R.drawable.ic_menu_again, () -> showSetup(false, true));
+        updateLine = barButton(R.string.about_updates, R.drawable.ic_menu_update, () -> Updates.lookNow(this));
+        barButton(R.string.about, R.drawable.ic_menu_about, () -> About.show(this))
+                .setText(twoLines(getString(R.string.about), About.version(this)));
+        starLine = barButton(R.string.star_give, R.drawable.ic_menu_star, () -> Star.give(this));
+        matchStar();
+        matchUpdate();
     }
+
+    @Override
+    protected void showBar(boolean on) {
+        if (on) matchUpdate();
+        super.showBar(on);
+    }
+
+    private TextView updateCard, updateLine;
+
+    /** A newer version that is known of stays in the menu until it is installed, whatever was said to the question. */
+    private void matchUpdate() {
+        String latest = Updates.known(this), news = latest == null ? null : getString(R.string.update_title, latest);
+        if (updateLine != null) {
+            String text = getString(R.string.about_updates);
+            updateLine.setText(news == null ? text : twoLines(text, news));
+        }
+        if (updateCard == null) return;
+        updateCard.setText(news);
+        updateCard.setVisibility(news == null ? View.GONE : View.VISIBLE);
+        matchStar();  // one wish at a time
+    }
+
+    private View starCard, starLine;  // at most one of them is seen
+
+    private void matchStar() {
+        if (starCard != null) starCard.setVisibility(Star.asCard(this) && Updates.known(this) == null ? View.VISIBLE : View.GONE);
+        if (starLine != null) starLine.setVisibility(Star.asLine(this) ? View.VISIBLE : View.GONE);
+    }
+
+    /** A newer version, and the wish for a star. */
+    @Override
+    protected View card() {
+        updateCard = line(R.string.about_updates, R.drawable.ic_menu_update, () -> {
+            showBar(false);
+            Updates.lookNow(this);
+        });
+        updateCard.setTextColor(getColor(R.color.on_accent));
+        updateCard.setTypeface(updateCard.getTypeface(), android.graphics.Typeface.BOLD);
+        updateCard.getCompoundDrawablesRelative()[0].setTint(getColor(R.color.on_accent));
+        GradientDrawable blue = new GradientDrawable();
+        blue.setColor(getColor(R.color.accent));
+        blue.setCornerRadius(dp(12));
+        updateCard.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(getColor(R.color.bar_rule)), blue, null));
+        ((LinearLayout.LayoutParams) updateCard.getLayoutParams()).setMargins(dp(4), dp(6), dp(4), dp(2));
+        LinearLayout both = new LinearLayout(this);
+        both.setOrientation(LinearLayout.VERTICAL);
+        both.addView(updateCard);
+        both.addView(starCard());
+        matchUpdate();
+        return both;
+    }
+
+    /** Asks for a star. It can be closed, and then is a line at the end of the other page. */
+    private View starCard() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable back = new GradientDrawable();
+        back.setColor(getColor(R.color.star_card));
+        back.setCornerRadius(dp(12));
+        card.setBackground(back);
+        card.setPadding(dp(14), dp(2), dp(4), dp(4));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.setMargins(dp(4), dp(2), dp(4), dp(4));
+        card.setLayoutParams(lp);
+
+        LinearLayout head = new LinearLayout(this);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = text(getString(R.string.star_title), 15, getColor(R.color.ink));
+        title.setTypeface(title.getTypeface(), android.graphics.Typeface.BOLD);
+        android.graphics.drawable.Drawable star = getDrawable(R.drawable.ic_star);
+        star.setBounds(0, 0, dp(22), dp(22));
+        title.setCompoundDrawablesRelative(star, null, null, null);
+        title.setCompoundDrawablePadding(dp(8));
+        title.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView close = pressed(text("\u2715", 15, getColor(R.color.faint)), () -> {
+            Star.closeCard(this);
+            matchStar();
+        });
+        close.setGravity(Gravity.CENTER);
+        close.setContentDescription(getString(R.string.close));
+        head.addView(close, new LinearLayout.LayoutParams(dp(44), dp(38)));
+        card.addView(head);
+
+        TextView why = text(getString(R.string.star_why), 13, getColor(R.color.faint));
+        why.setPadding(0, 0, dp(10), dp(6));
+        card.addView(why);
+
+        TextView give = pressed(text(getString(R.string.star_give), 14, getColor(R.color.star_ink)), () -> {
+            showBar(false);
+            Star.give(this);
+            matchStar();
+        });
+        GradientDrawable gold = new GradientDrawable();
+        gold.setColor(getColor(R.color.star));
+        gold.setCornerRadius(dp(20));
+        give.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(getColor(R.color.bar_rule)), gold, null));
+        give.setTypeface(give.getTypeface(), android.graphics.Typeface.BOLD);
+        TextView given = pressed(text(getString(R.string.star_given), 14, getColor(R.color.ink)), () -> {
+            Star.thank(this);
+            matchStar();
+        });
+        for (TextView t : new TextView[] {give, given}) {
+            t.setGravity(Gravity.CENTER);
+            t.setMinHeight(dp(40));
+            t.setPadding(dp(12), dp(4), dp(12), dp(4));
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
+            p.setMarginEnd(dp(10));
+            card.addView(t, p);
+        }
+        starCard = card;
+        matchStar();
+        return card;
+    }
+
+    /** Whether Start has an icon among Android's apps. */
+    private void addStartSwitch() {
+        startSwitch = barButton(R.string.bar_start_listed, R.drawable.ic_menu_programs, () -> {
+            ProgramActivity.listApps(this, !ProgramActivity.appsListed(this));
+            matchStartSwitch();
+        });
+        matchStartSwitch();
+    }
+
+    private void matchStartSwitch() {
+        String text = getString(R.string.bar_start_listed);
+        startSwitch.setText(ProgramActivity.appsListed(this) ? "\u2713 " + text : text);
+    }
+
+    private TextView startSwitch;
 
     @Override
     protected void onLook() {
@@ -294,6 +446,9 @@ public final class MainActivity extends PanelActivity {
                 firstFrame = 0;
                 main.removeCallbacks(tooLong);
                 main.postDelayed(tooLong, PATIENCE);
+                handleFrom = SystemClock.uptimeMillis() + 15000;
+                matchHandle();
+                main.postDelayed(this::matchHandle, 15100);
             } else if (!seen && session.kernel.desktopSeen()) {
                 seen();  // by another one of us
             }
@@ -333,11 +488,12 @@ public final class MainActivity extends PanelActivity {
         showLost(R.string.lost_title, why, () -> launch(null));
     }
 
-    /** Back hides the bar; without it, it leaves the app with Windows still running. */
+    /** Back hides the bar; without it, and unless it is for the keyboard, it leaves the app with Windows still running. */
     @Override
     public void onBackPressed() {
         if (bar != null && bar.getVisibility() == View.VISIBLE) bar.setVisibility(View.GONE);
         else if (setup != null && setup.goBack()) return;
+        else if (backForKeyboard()) return;
         else if (setup != null && setup.working() || session.running()) moveTaskToBack(true);
         else finish();
     }
@@ -367,7 +523,6 @@ public final class MainActivity extends PanelActivity {
         Gpu.pretend = intent.getStringExtra("gpu");
         Updates.pretendCurrent = intent.getStringExtra("version");
         Updates.pretendLatest = intent.getStringExtra("latest");
-        Updates.pretendApk = intent.getStringExtra("apk");
     }
 
     private void receive(Intent intent) {
@@ -468,12 +623,16 @@ public final class MainActivity extends PanelActivity {
     }
 
     /** Whether the desktop turns with the phone. Otherwise it lies on its side, as wide as a PC's. */
-    private boolean turns() {
-        return getSharedPreferences("app", MODE_PRIVATE).getBoolean("turns", false);
+    /** How the desktop lies: 0 on its side, 1 upright, 2 as the phone is held. */
+    private int lies() {
+        SharedPreferences p = getSharedPreferences("app", MODE_PRIVATE);
+        return p.getInt("lies", p.getBoolean("turns", false) ? 2 : 0);  // "turns": until 0.2.8
     }
 
     private void turn() {
-        setRequestedOrientation(turns() ? ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR : ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+        int how = lies();
+        setRequestedOrientation(how == 2 ? ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR : how == 1 ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                : ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
     }
 
     private TextView caption(Context ctx, int label) {
@@ -590,6 +749,18 @@ public final class MainActivity extends PanelActivity {
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         blp.topMargin = dp(16);
+        root.addView(caption(dlgCtx, R.string.display_lies), blp);
+        RadioGroup ways = new RadioGroup(dlgCtx);
+        int[] wayNames = {R.string.display_landscape, R.string.display_upright, R.string.display_turn};
+        for (int i = 0; i < wayNames.length; i++) {
+            RadioButton b = new RadioButton(dlgCtx);
+            b.setId(i + 1);
+            b.setText(wayNames[i]);
+            ways.addView(b);
+        }
+        ways.check(lies() + 1);
+        root.addView(ways);
+
         root.addView(caption(dlgCtx, R.string.display_shape), blp);
         RadioGroup shapes = new RadioGroup(dlgCtx);
         for (int i = 0; i < SHAPES.length; i++) {
@@ -737,13 +908,14 @@ public final class MainActivity extends PanelActivity {
         nlp.topMargin = dp(4);
         root.addView(smoothNote, nlp);
 
-        CheckBox turnBox = new CheckBox(dlgCtx);
-        turnBox.setText(R.string.display_turn);
-        turnBox.setChecked(turns());
+        CheckBox zoomBox = new CheckBox(dlgCtx);
+        zoomBox.setText(R.string.display_zoom);
+        zoomBox.setChecked(savedZoom());
+
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         tlp.topMargin = dp(12);
-        root.addView(turnBox, tlp);
+        root.addView(zoomBox, tlp);
 
         CheckBox clearBox = new CheckBox(dlgCtx);
         clearBox.setText(R.string.display_clear);
@@ -774,11 +946,13 @@ public final class MainActivity extends PanelActivity {
                             .putBoolean(PREF_SMOOTH_ZOOM, smooth)
                             .putInt(PREF_THEME, mode)
                             .putInt(PREF_SHAPE, shapes.getCheckedRadioButtonId() - 1)
-                            .putBoolean("turns", turnBox.isChecked())
+                            .putBoolean(PREF_ZOOM, zoomBox.isChecked())
+                            .putInt("lies", ways.getCheckedRadioButtonId() - 1)
                             .putBoolean("stay clear", clearBox.isChecked())
                             .apply();
                     Older.theme(MainActivity.this, mode);
                     if (panel != null) panel.setSmoothWhenZoomed(smooth);
+                    if (panel != null) panel.setZoomable(savedZoom());
                     turn();
                     if (panel != null) keepClear(panel.getRootWindowInsets());
                     onSize();  // the shape

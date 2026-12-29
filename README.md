@@ -66,7 +66,7 @@ Open the address of the app, log in and choose the download. If the start fails,
 
 - `stop`, `reinstall` and `uninstall` are the other commands, for example `dockernt.cmd stop`.
 - **Update:** close the starting window, unpack the new version over the old folder and start it again. On a platform, change the image's tag. Your Windows stays.
-- **Is the GPU used?** Click the ball at the side of the page: what it opens says it. Or open `edge://gpu` in the desktop's Edge: `PocketNT Graphics` is your card, `Microsoft Basic Render Driver` or "Software only" the processor. Restart Edge after a change; `?gpu=0` at the end of the address turns it off.
+- **Is the GPU used?** Click the ball at the side of the page: what it opens says it. Or open `edge://gpu` in the desktop's Edge: `dockerNT Graphics` is your card, `Microsoft Basic Render Driver` or "Software only" the processor. Restart Edge after a change; `?gpu=0` at the end of the address turns it off.
 
 [All the details](docs/run-x64.md)
 
@@ -80,4 +80,4 @@ Open the address of the app, log in and choose the download. If the start fails,
 
 [Build and details](docs/run-x64.md) · [Architecture](docs/architecture.md) · [Roadmap](docs/webnt-roadmap.md) · [Report a problem](https://github.com/MCHyperCubeDev/DockerNT/issues)
 
-dockerNT, called WebNT before 1.0, is derived from [PocketNT](docs/pocketnt.md), which runs Windows programs on Android. License: [GPL-3.0](LICENSE). It is not affiliated with Docker, Inc. or Microsoft.
+dockerNT, called WebNT before 1.0, is a changed version of [PocketNT](docs/pocketnt.md), which runs Windows programs on Android. License: [GPL-3.0](LICENSE), with PocketNT's [additional terms](ADDITIONAL-TERMS.md) for its name and icon. It is an independent project, not affiliated with PocketNT, Docker, Inc. or Microsoft.

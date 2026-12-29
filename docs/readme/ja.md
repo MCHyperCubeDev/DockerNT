@@ -66,7 +66,7 @@ docker run -d --name dockernt -p 127.0.0.1:8080:8080 -v dockernt:/data \
 
 - ほかのコマンドは `stop`（停止）、`reinstall`（再インストール）、`uninstall`（削除）です。例：`dockernt.cmd stop`
 - **更新：** 起動したウィンドウを閉じ、新しい版を元のフォルダーに上書きして、もう一度起動します。クラウドではイメージのタグを変えます。インストール済みの Windows は残ります。
-- **GPU が使われているか：** ページの端にあるボールをクリックすると、開いたパネルに表示されます。または、デスクトップの Edge で `edge://gpu` を開きます。`PocketNT Graphics` なら手元の GPU、`Microsoft Basic Render Driver` や “Software only” なら CPU です。変更後は Edge を開き直してください。アドレスの末尾に `?gpu=0` を付けると GPU を使いません。
+- **GPU が使われているか：** ページの端にあるボールをクリックすると、開いたパネルに表示されます。または、デスクトップの Edge で `edge://gpu` を開きます。`dockerNT Graphics` なら手元の GPU、`Microsoft Basic Render Driver` や “Software only” なら CPU です。変更後は Edge を開き直してください。アドレスの末尾に `?gpu=0` を付けると GPU を使いません。
 
 [詳しい説明（英語）](../run-x64.md)
 

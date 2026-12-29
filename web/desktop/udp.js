@@ -6,7 +6,7 @@ const udp = (() => {
   const kSilence = 1200;     // ms without anything: it has ended, or stopped
   const kPatience = 20000;   // ms until a way that does not come, or does not come back, is given up
   const kAgain = 30000, kSeldom = 300000;  // ms until it is tried again, longer each time
-  let servers = null, sides = [], again = kAgain, tried = 0, timer = 0, say = null, take = null, hear = null, turned = null, known = false;
+  let servers = null, sides = [], again = kAgain, tried = 0, timer = 0, say = null, take = null, hear = null, turned = null, known = false, relayed = false;
 
   class Side {
     constructor(number) {
@@ -69,7 +69,7 @@ const udp = (() => {
   }
   function look() {
     const now = performance.now(), up = !!sides[0]?.up;
-    if (up !== known) turned(known = up);
+    if (up !== known) turned(known = up, relayed);
     if (up && now - tried > 60000) again = kAgain;
     if (!sides.length || timer || sides.every(s => s.up) || now - Math.max(tried, ...sides.map(s => s.last)) < kPatience) return;
     sides.forEach(s => s.close());
@@ -80,13 +80,17 @@ const udp = (() => {
   setInterval(look, 250);
 
   return {
-    // say(line) sends a line; take(number, data, bytes) gets messages; hear(data) sound; turned(up) is told when it comes or goes.
+    // say(line) sends a line; take(number, data, bytes) gets messages; hear(data) sound; turned(up, relayed) is told when it comes or goes.
     ready(all) { ({say, take, hear, turned} = all); },
     told(line) {
       if (line.startsWith('s ')) {
         if (!globalThis.RTCPeerConnection || new URLSearchParams(location.search).get('udp') === '0') return;
         servers = line.slice(2).split(',').filter(Boolean);
         return begin();
+      }
+      if (line.startsWith('r ')) {
+        relayed = line[2] === '1';
+        return known && turned(known, relayed);
       }
       sides[Number(line[0])]?.told(line[2], JSON.parse(line.slice(4))).catch(error => console.warn(error));
     },

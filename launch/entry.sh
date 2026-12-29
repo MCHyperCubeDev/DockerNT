@@ -6,6 +6,7 @@
 #                      WEBNT_PASSWORD, or else one is made up and written to the log; PORT, 8080; WEBNT_DATA, /data
 #                      WEBNT_PUBLIC=1: when everybody has been gone for WEBNT_PUBLIC_MINUTES, 5, Windows goes back to what it was when
 #                      this was turned on (public.py). WEBNT_NO_PASSWORD=1: and the desktop, not the setup, needs no password
+#                      WEBNT_TURN_KEY_ID, WEBNT_TURN_KEY, WEBNT_TURN, WEBNT_TURN_GB: a relay for UDP (web/desktop/relay.py)
 #   run                shows the desktop at port WEBNT_PORT, 8080 in the container
 #   local LANGUAGE     makes the root from the Windows below WEBNT_HOST (setup/live.hpp)
 #   download LANGUAGE  makes it from the image Microsoft offers for download
@@ -20,7 +21,7 @@
 # With WEBNT_RAW, for setup.py, the progress is written as it comes: "step NAME", "total N", "done N", "error TEXT".
 # A root that is there is replaced when the new one is complete.
 set -euo pipefail
-for its in PASSWORD DATA GPU ADDRESS PUBLIC PUBLIC_MINUTES NO_PASSWORD UDP; do  # the settings had another name before 1.0, which stays good
+for its in PASSWORD DATA GPU ADDRESS PUBLIC PUBLIC_MINUTES NO_PASSWORD TURN_KEY_ID TURN_KEY TURN TURN_GB UDP; do  # the settings had another name before 1.0, which stays good
     its_name=DOCKERNT_$its
     [[ ! ${!its_name:-} ]] || export "WEBNT_$its=${!its_name}"
 done
@@ -267,15 +268,16 @@ run)
         end_public || { note "What was done while this was public could not be undone. It stays."; rm -rf "$root.pristine"; }
     fi
     system=$root/Windows/System32
-    cp --preserve=timestamps "$here/pntshell.exe" "$here/pntaudio.dll" "$here/pntd3d.dll" "$system/"  # those of this version
+    cp --preserve=timestamps "$here/pntshell.exe" "$here/pntaudio.dll" "$here/pntd3d.dll" "$here/pntsxs.dll" "$system/"  # those of this version
     narrow=$root/Windows/SysWOW64
     cp --preserve=timestamps "$here/pntshell.exe" "$narrow/"
     cp --preserve=timestamps "$here/pntaudio32.dll" "$narrow/pntaudio.dll"
     cp --preserve=timestamps "$here/pntd3d32.dll" "$narrow/pntd3d.dll"
+    cp --preserve=timestamps "$here/pntsxs32.dll" "$narrow/pntsxs.dll"
     ln -sfn "$here/pocketnt" "$data/pocketnt"
     ln -sfn "$here/pntgpu" "$data/pntgpu"
     secrets_of_page
-    export WEBNT_SESSION=webnt
+    export WEBNT_SESSION=webnt WEBNT_RELAYED=$data/relayed.json
     show=("$here/scripts/run_desktop_x64.sh" "$data" "${port[@]}")
     if on WEBNT_PUBLIC; then
         # shellcheck disable=SC2015  # it is one or the other

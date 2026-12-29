@@ -278,6 +278,10 @@ void show_glass(Window* w, const Rect& r0) {
 // children have drawn nothing: the desktop's icons are such a layer.
 bool see_through(Window* w) { return (w->exstyle() & 0x200000) && !w->overlays; }
 
+// The same where a tree of visuals is all there is to see: docks, tips and the like have round corners and glass. One with a
+// caption would have a backdrop by DWM (Mica) under its visuals, and has its surface instead.
+bool visuals_alone(Window* w) { return (w->exstyle() & 0x200000) && w->overlays && (w->style() & WS_CAPTION) != WS_CAPTION; }
+
 void blend_window(Window* w, const Rect& r0) {
     const Rect wr = w->rect();
     Rect r = intersect(r0, Rect{wr.left, wr.top, wr.left + w->surf_w, wr.top + w->surf_h});
@@ -356,6 +360,22 @@ void opaque_window(Window* w, const Rect& r) {
     if (w->overlays) lay_over(w, r);
 }
 
+// Beside a maximized window: each row goes on in the colour that the window ends with.
+void extend(Window* w, const Rect& r, int side) {
+    const Rect work = work_area(), c = w->client();
+    const i32 from = side ? std::min(work.right, c.right) - 1 : std::max(work.left, c.left);
+    if (from < 0 || from >= g_to.w || c.empty()) return;
+    // Another window may cover the column: what is there comes back.
+    std::vector<u32> kept(size_t(r.height()));
+    for (i32 y = r.top; y < r.bottom; ++y) kept[size_t(y - r.top)] = row(y)[from];
+    opaque_window(w, Rect{from, r.top, from + 1, r.bottom});
+    for (i32 y = r.top; y < r.bottom; ++y) {
+        u32* to = row(y);
+        std::fill(to + r.left, to + r.right, to[from]);
+        to[from] = kept[size_t(y - r.top)];
+    }
+}
+
 // The shadow of a window, on what is behind it in those places. It is a little lower than the window.
 void draw_shadow(Window* w, const Rects& where) {
     const i32 low = dp(4), soft = dp(kShadow) - low;
@@ -408,7 +428,7 @@ Rect lift_rect(Window* w) {
 
 // Whether a window can be shown by itself. One that is mixed with what is behind it cannot.
 bool can_lift(Window* w) {
-    return w->top_level() && w->visible() && w->surf && !w->destroying && !w->layered && !see_through(w) && !view_of(w) &&
+    return w->top_level() && w->visible() && w->surf && !w->destroying && !w->layered && !see_through(w) && !visuals_alone(w) && !view_of(w) &&
            w->surf_w == w->rect().width() && w->surf_h == w->rect().height();
 }
 // The window that is being dragged, if it can.
@@ -563,6 +583,13 @@ void compose(const Rect& dirty) {
             if (!w->visible() || !w->surf || w->destroying || view_of(w) != g_to.view) continue;
             if (w->layered && !(w->layered & 8)) continue;  // not told how to look yet
             if (w->hwnd == g_lift.hwnd && !g_to.view) continue;
+            if (!w->layered && !see_through(w) && !g_to.view)
+                for (int side : {0, 1})
+                    if (const Rect beside = beside_maximized(w, side); !beside.empty())
+                        for (const Rect& r : intersect_with(left, beside)) {
+                            extend(w, r, side);
+                            subtract(left, r);
+                        }
             const Rect seen = seen_rect(w);
             Rects mine = intersect_with(left, seen);
             // Its shadow falls on what is left without it.
@@ -578,7 +605,7 @@ void compose(const Rect& dirty) {
                 continue;
             }
             if (w->has_shape) mine = intersect_all(mine, shifted(Rects(w->shape.begin(), w->shape.end()), w->rect().left, w->rect().top));
-            if ((w->layered & ~0x88 && !((w->layered & 7) == 2 && w->alpha == 255)) || see_through(w)) {
+            if ((w->layered & ~0x88 && !((w->layered & 7) == 2 && w->alpha == 255)) || see_through(w) || visuals_alone(w)) {
                 later.push_back({w, mine});
                 shadow();
                 continue;
@@ -603,7 +630,7 @@ void compose(const Rect& dirty) {
             continue;
         }
         for (const Rect& r : later[i].r) {
-            blend_window(later[i].w, r);
+            if (!visuals_alone(later[i].w)) blend_window(later[i].w, r);
             if (later[i].w->overlays) lay_over(later[i].w, r);
         }
     }
@@ -1058,7 +1085,7 @@ i64 now_us() {
             UserGuard g;
             if (std::none_of(all.begin(), all.end(), [&](auto& c) { return c.get() == desk; })) desk = nullptr;  // it has gone; views may be left
             arrange(all);
-            std::swap(dirty, display().dirty);
+            if (now_ms() >= display().not_before) std::swap(dirty, display().dirty);
             dirty = intersect(dirty, Rect{0, 0, g_w, g_h});
             // Views first, then the screen: it is not composed while nobody looks.
             for (auto& c : all) {
@@ -1148,6 +1175,11 @@ i64 now_us() {
                 if (std::string place = lift_place(w); place != g_lift.place) lifting.push_back(g_lift.place = place);
             }
             if (!dirty.empty()) {
+                if (ready()) {  // what is beside a maximized window goes with its last column
+                    const Rect work = work_area();
+                    if (dirty.left <= work.left + 1) dirty.left = 0;
+                    if (dirty.right >= work.right - 1) dirty.right = g_w;
+                }
                 Drawing now;
                 h->width = static_cast<u32>(g_w);
                 h->height = static_cast<u32>(g_h);

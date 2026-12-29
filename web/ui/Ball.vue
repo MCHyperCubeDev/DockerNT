@@ -124,8 +124,8 @@ const drawn = computed(() => {
   return '';
 });
 const line = ref(window.webntLine);
-const udp = ref(!!window.webntUdp);
-addEventListener('webnt-line', () => { line.value = window.webntLine, udp.value = !!window.webntUdp; });
+const udp = ref(window.webntUdp);
+addEventListener('webnt-line', () => { line.value = window.webntLine, udp.value = window.webntUdp; });
 const amount = n => n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB/s` : `${Math.round(n / 1e3)} KB/s`;
 const size = ref('');
 const measure = () => { size.value = window.webntScreen ?? ''; };
@@ -138,7 +138,7 @@ const leave = ref();
 const facts = computed(() => [
   ['fps', text('Pictures a second', '帧率'), `${fps.value} FPS`],
   ['line', 'Ping', line.value && `${line.value.away} ms`],
-  ['way', text('Connection', '连接方式'), udp.value ? 'UDP' : 'TCP'],
+  ['way', text('Connection', '连接方式'), udp.value === 'relay' ? text('UDP, relayed', 'UDP（中转）') : udp.value ? 'UDP' : 'TCP'],
   ['rate', text('Download', '下载流量'), line.value && amount(line.value.rate)],
   ['card', text('GPU', 'GPU 状态'), drawn.value],
   ['busy', text("Server's processor", '服务器处理器'), line.value?.busy >= 0 && `${line.value.busy}%`],

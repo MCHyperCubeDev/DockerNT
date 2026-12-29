@@ -66,7 +66,7 @@ docker run -d --name dockernt -p 127.0.0.1:8080:8080 -v dockernt:/data \
 
 - 다른 명령은 `stop`(중지), `reinstall`(재설치), `uninstall`(삭제)입니다. 예: `dockernt.cmd stop`
 - **업데이트:** 시작 창을 닫고 새 버전을 기존 폴더에 덮어쓴 뒤 다시 시작합니다. 클라우드에서는 이미지 태그를 바꿉니다. 설치된 Windows는 유지됩니다.
-- **GPU 사용 확인:** 페이지 가장자리의 볼을 클릭하면 열리는 창에 표시됩니다. 또는 데스크톱의 Edge에서 `edge://gpu`를 엽니다. `PocketNT Graphics`는 내 그래픽 카드, `Microsoft Basic Render Driver`나 “Software only”는 프로세서입니다. 변경한 뒤에는 Edge를 다시 여세요. 주소 끝에 `?gpu=0`을 붙이면 꺼집니다.
+- **GPU 사용 확인:** 페이지 가장자리의 볼을 클릭하면 열리는 창에 표시됩니다. 또는 데스크톱의 Edge에서 `edge://gpu`를 엽니다. `dockerNT Graphics`는 내 그래픽 카드, `Microsoft Basic Render Driver`나 “Software only”는 프로세서입니다. 변경한 뒤에는 Edge를 다시 여세요. 주소 끝에 `?gpu=0`을 붙이면 꺼집니다.
 
 [자세한 설명(영어)](../run-x64.md)
 

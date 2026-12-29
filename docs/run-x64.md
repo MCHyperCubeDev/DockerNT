@@ -11,7 +11,8 @@ first time, and is kept in a Docker volume, `webnt-data`, or directly in `~/.loc
 
 All of them need a license for Windows 11.
 
-The kernel and the shell have what PocketNT 0.2.6 changed (CHANGELOG.md).
+The kernel and the shell have what PocketNT changed up to 0.2.10, and what it had for 0.2.11 on 29 December 2026 (CHANGELOG.md).
+What Windows shows of them has the name dockerNT: PocketNT keeps its name and icon for itself (ADDITIONAL-TERMS.md).
 
 ## Start
 
@@ -71,6 +72,8 @@ Restart in the Start menu starts Windows again; after Shut down the page offers 
 
 The ball at the side of the page says whether the desktop goes over UDP or TCP.
 
+Inside Windows the names that were PocketNT's, such as the card's, are dockerNT's since 1.0.1.
+
 ## Settings
 
 *Settings* in the ball, and the gear over the list of programs, open `/settings`: whether to try UDP, whether programs draw with the graphics card,
@@ -129,10 +132,18 @@ then on. Of the sources a platform has `download` and an uploaded file.
 | `DOCKERNT_PUBLIC` | `1`: Windows goes back to what it was when everybody has gone, see below |
 | `DOCKERNT_PUBLIC_MINUTES` | after how many minutes, 5 if nothing is said |
 | `DOCKERNT_NO_PASSWORD` | `1`, only with `DOCKERNT_PUBLIC`: the desktop needs no password |
+| `DOCKERNT_TURN_KEY_ID`, `DOCKERNT_TURN_KEY` | a TURN key of Cloudflare Realtime: a relay for UDP, see below |
+| `DOCKERNT_TURN` | or any other TURN server: `HOST:PORT USER PASSWORD` |
+| `DOCKERNT_TURN_GB` | after how many GB in a month the relay is not used any more, 950 if nothing is said |
 | `DOCKERNT_ADDRESS` | the page's address, only if the log says that a proxy hides it |
 
-`dockernt.sh` and `dockernt.cmd` hand on `DOCKERNT_GPU`, `DOCKERNT_UDP`, `DOCKERNT_PUBLIC`, `DOCKERNT_PUBLIC_MINUTES` and `DOCKERNT_NO_PASSWORD` from where they are
-started: `DOCKERNT_PUBLIC=1 ./dockernt.sh`, or `set DOCKERNT_PUBLIC=1` and then `dockernt.cmd` in the same window.
+`dockernt.sh` and `dockernt.cmd` hand on `DOCKERNT_GPU`, `DOCKERNT_UDP`, `DOCKERNT_PUBLIC`, `DOCKERNT_PUBLIC_MINUTES`,
+`DOCKERNT_NO_PASSWORD` and those of the relay from where they are started: `DOCKERNT_PUBLIC=1 ./dockernt.sh`, or `set DOCKERNT_PUBLIC=1` and then `dockernt.cmd` in the same window.
+
+From many mobile networks UDP only gets through with a relay. Without one the desktop goes over TCP there. Cloudflare's is free up to 1000 GB a month and
+costs $0.05 for each GB more: in its dashboard, Realtime, TURN Server, make a key, and give its ID and its secret as above. It is only used where there is no direct way. dockerNT counts what
+goes through it in both directions, in `/data/relayed.json`, and takes TCP for the rest of the month (UTC) at the limit. It cannot count what else uses the
+account, and begins at 0 when that file is gone.
 
 The project was WebNT before 1.0: the settings are also taken as `WEBNT_PASSWORD` and so on, and the container, the volume and the
 folder keep that name, so that an installed Windows stays.

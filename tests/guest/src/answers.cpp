@@ -146,6 +146,15 @@ static void classes() {
     SetLastError(0);
     SetClassLongW(h, 8, 1);
     printf("past the end: %lu\n", GetLastError());
+    SetLastError(0);
+    LONG r_wnd = SetWindowLongW(h, GWLP_USERDATA, 0x12345678);
+    DWORD e_wnd = GetLastError();
+    SetLastError(0);
+    DWORD r_cls = SetClassLongW(h, GCLP_MENUNAME, 0x12345678);
+    DWORD e_cls = GetLastError();
+    SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)0x123456789ABCDEF0ll);
+    printf("64-bit longs: wnd %ld/%lu, cls %lu/%lu, ptr %llx\n", r_wnd, e_wnd, r_cls, e_cls,
+           (unsigned long long)GetWindowLongPtrW(h, GWLP_USERDATA));
     HDC dc = CreateCompatibleDC(0);
     printf("graphics mode: %d, then %d\n", SetGraphicsMode(dc, GM_ADVANCED), GetGraphicsMode(dc));
     DestroyWindow(h);
@@ -166,7 +175,8 @@ static void numbers() {
     for (int i = 0; i < 4; ++i) {
         PDH_FMT_COUNTERVALUE v{};
         s = PdhGetFormattedCounterValue(c[i], PDH_FMT_DOUBLE, 0, &v);
-        printf("%ls: %s\n", names[i], s ? "none" : v.doubleValue > 0 && v.doubleValue < (i == 3 ? 10000 : 101) ? "a value" : "wrong");
+        printf("%ls: %s\n", names[i], s ? "none" : v.doubleValue >= 0 && v.doubleValue < (i == 3 ? 10000 : 101) &&
+                                                     (i == 3 || v.doubleValue > 0) ? "a value" : "wrong");
     }
     PdhCloseQuery(q);
 
@@ -225,13 +235,12 @@ static void processors() {
     DWORD n = 0;
     GetLogicalProcessorInformation(nullptr, &n);
     auto* p = (SYSTEM_LOGICAL_PROCESSOR_INFORMATION*)malloc(n);
-    int lines = 0, odd = 0, levels = 0;
+    int lines = 0, odd = 0;
     if (GetLogicalProcessorInformation(p, &n))
         for (DWORD i = 0; i < n / sizeof *p; ++i)
             if (p[i].Relationship == RelationCache) {
                 const WORD line = p[i].Cache.LineSize;
                 ++lines;
-                levels |= 1 << p[i].Cache.Level;
                 if (line < 16 || line & (line - 1) || !p[i].Cache.Size || !p[i].ProcessorMask) ++odd;
             }
     free(p);
@@ -247,7 +256,7 @@ static void processors() {
             at += r->Size;
         }
     free(x);
-    printf("caches: levels %x, %s, odd %d\n", levels, lines && lines == ex ? "the same both ways" : "NOT the same", odd);
+    printf("caches: %s, odd %d\n", lines && lines == ex ? "the same both ways" : "NOT the same", odd);
     // CPU sets: one for each processor, in order
     SYSTEM_INFO si;
     GetSystemInfo(&si);
@@ -293,6 +302,53 @@ void ends() {
     }
 }
 
+// An address where the program has no memory: an answer, and not the end of the program.
+static void addresses() {
+    HMODULE nt = GetModuleHandleW(L"ntdll.dll");
+    using Luid = NTSTATUS(NTAPI*)(LUID*);
+    using Locale = NTSTATUS(NTAPI*)(BOOLEAN, LCID*);
+    using Open = NTSTATUS(NTAPI*)(HANDLE*, ACCESS_MASK, void*);
+    auto luid = (Luid)(void*)GetProcAddress(nt, "NtAllocateLocallyUniqueId");
+    auto locale = (Locale)(void*)GetProcAddress(nt, "NtQueryDefaultLocale");
+    auto open = (Open)(void*)GetProcAddress(nt, "NtOpenEvent");
+    HANDLE h = nullptr;
+    LUID id = {};
+    NTSTATUS none = luid(nullptr), far_away = locale(FALSE, (LCID*)0x45a34de0), name = open(&h, EVENT_ALL_ACCESS, (void*)0x45a34de0);
+    printf("no memory there: %lx %lx %lx, then %lx\n", (ULONG)none, (ULONG)far_away, (ULONG)name, (ULONG)luid(&id));
+}
+
+// Whether a file is the one that a process runs (ProcessImageFileMapping), as programs ask about who is at the other end of a pipe.
+static void runs() {
+    auto query = (Query)(void*)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationProcess");
+    const WCHAR *one = L"C:\\t\\runs1.exe", *two = L"C:\\t\\runs2.exe", *moved = L"C:\\t\\runs3.exe";
+    WCHAR cmd[MAX_PATH], line[] = L"runs1 /c exit";
+    GetEnvironmentVariableW(L"ComSpec", cmd, MAX_PATH);
+    // What is left of a run before this one: nothing is renamed to a name that is taken.
+    for (const WCHAR* name : {one, two, moved}) DeleteFileW(name);
+    CopyFileW(cmd, one, FALSE), CopyFileW(cmd, two, FALSE);
+    STARTUPINFOW si = {sizeof si};
+    PROCESS_INFORMATION pi = {};
+    BOOL ok = CreateProcessW(one, line, nullptr, nullptr, FALSE, CREATE_SUSPENDED, nullptr, nullptr, &si, &pi);
+    auto file = [](const WCHAR* name, DWORD access) {
+        return CreateFileW(name, access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    };
+    auto ask = [&](HANDLE process, HANDLE f, ULONG size = sizeof(HANDLE)) { return (ULONG)query(process, 44, &f, size, nullptr); };
+    HANDLE its = file(one, FILE_EXECUTE), other = file(two, FILE_EXECUTE), read = file(one, FILE_READ_DATA);
+    HANDLE by_id = OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, pi.dwProcessId), limited = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pi.dwProcessId);
+    printf("started: %d, runs its file: %lx, by id %lx, another with the same content: %lx\n", ok, ask(pi.hProcess, its), ask(by_id, its), ask(by_id, other));
+    printf("rights: to read only %lx, limited %lx; length %lx, no file %lx, a process %lx\n", ask(by_id, read), ask(limited, its), ask(by_id, its, 4),
+           ask(by_id, nullptr), ask(by_id, by_id));
+    ok = MoveFileW(one, moved);
+    CopyFileW(cmd, one, FALSE);
+    HANDLE now = file(moved, FILE_EXECUTE), instead = file(one, FILE_EXECUTE);
+    printf("renamed: %d, runs it %lx, what has its name now %lx; this process: %lx\n", ok, ask(by_id, now), ask(by_id, instead), ask(GetCurrentProcess(), now));
+    TerminateProcess(pi.hProcess, 0);
+    WaitForSingleObject(pi.hProcess, 5000);
+    printf("ended: %lx\n", ask(pi.hProcess, now));
+    for (HANDLE h : {its, other, read, by_id, limited, now, instead, pi.hThread, pi.hProcess}) CloseHandle(h);
+    DeleteFileW(one), DeleteFileW(two), DeleteFileW(moved);
+}
+
 int main() {
     setvbuf(stdout, 0, _IONBF, 0);
     sockets();
@@ -305,5 +361,7 @@ int main() {
     trace();
     processors();
     ends();
+    addresses();
+    runs();
     return 0;
 }

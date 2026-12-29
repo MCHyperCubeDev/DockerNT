@@ -36,8 +36,10 @@ are. For everything in `C:\Windows` and `C:\Program Files`, `image.cpp` keeps a 
 (`rootfs.images`) that can be: laid out as in memory, and relocated to an address of its own, the same in every
 process. The pages of a DLL are then in memory once, and the phone can drop them and read them again. On the
 Pixel the desktop's 13 processes take about 255 MB this way and 620 MB without. A copy is made when an image is first
-used, and again when its file has changed. Android does not let an app run pages of a file that were written to,
-so code that a program patches becomes memory of its own (`vm.cpp`).
+used, and again when its file has changed. This also covers installed programs under the user's `AppData`; daily cleanup removes stale entries and trims
+the cache to 1 GiB. Verbose logs report the time spent mapping each image. Android does not
+let an app run pages of a file that were written to, so code that a program patches becomes memory of its own
+(`vm.cpp`).
 
 ## System calls
 
@@ -125,7 +127,10 @@ x64 programs. What differs is listed in the file, and `image.cpp` applies it whe
 
 **Several versions of one DLL.** Windows makes an activation context from a program's manifest and the
 assemblies in WinSxS. Here (`sxs.cpp`) it says two things: common controls are always version 6, and
-where the DLLs of private assemblies are, which are directories next to the program.
+where the DLLs of assemblies are. Private assemblies are directories next to the program. Shared ones, such as the libraries
+of Visual C++ 2005 and 2008, are put into WinSxS by installers, through `sxs.dll`. Windows' own leaves that to its servicing service,
+which PocketNT does not have, so programs get `pntsxs.dll` (`driver/sxs`): it keeps shared assemblies as files, and passes the rest on to
+Windows' `sxs.dll`. Of several versions of a shared DLL, programs get the newest.
 
 **x64 programs.** PocketNT has no translator. Windows 11 for Arm brings one, Prism (`xtajit64.dll`), an ordinary DLL that `ntdll` loads
 into the process of an x64 program. System DLLs run in their x64 view, whose code is still ARM64 (Microsoft calls it
@@ -141,13 +146,13 @@ into the process of an x64 program. System DLLs run in their x64 view, whose cod
   it would translate code beside data anew each time it runs;
 - x64 programs may read and write at any address in an order that ARM64 only guarantees at aligned ones: such an access
   faults, and the kernel does it;
-- the drivers for graphics and sound are also built for x64 (`pntd3d64.dll`, `pntaudio64.dll`).
+- the drivers for graphics and sound are also built for x64 (`pntd3d64.dll`, `pntaudio64.dll`), and so is `pntsxs64.dll`.
 
 **32-bit programs.** They run with Microsoft's `wow64.dll`, `wow64win.dll` and `xtajit.dll`, over the 32-bit DLLs in `SysWOW64`. A process
 has both: the 32-bit side below 4 GB, the 64-bit one above. `wow64.dll` turns most system calls into those of 64 bits; what it passes on as it is, the
 kernel reads and writes in the 32-bit layout (`g_wow`): the parameters of window messages and hooks, requests to devices
 such as sockets, attributes and headers of messages between ports. The drivers for graphics and sound are also built
-for x86 (`pntd3d32.dll`, `pntaudio32.dll`).
+for x86 (`pntd3d32.dll`, `pntaudio32.dll`), as is `pntsxs32.dll`.
 
 On x64 the processor runs their code itself, and Microsoft's `wow64cpu.dll` takes the place of `xtajit.dll`: it jumps from the 64-bit code segment to
 the 32-bit one and back. Linux has both with the same selectors as Windows. What the kernel does for it (`arch/x64/cpu.cpp`):
@@ -290,7 +295,7 @@ same sound, and what comes first is played. Programs that record get silence the
 
 On TCP one lost packet holds up what comes after it. So the page and the gateway also try to reach each other with UDP, by
 WebRTC data channels: `pntudp` (`web/udp`, with [pion](https://github.com/pion/webrtc)) is the server's end, which `udp.py` starts for each page,
-and `udp.js` the browser's. Both only send outwards and ask a public STUN server for their own address, so that no port has to be open; there is no relay. TCP
+and `udp.js` the browser's. Both only send outwards and ask a public STUN server for their own address, so that no port has to be open. TCP
 stays, and carries everything until there is a way over UDP, and again when it ends:
 
 - Keys, the mouse, touches and small messages go both ways at once. They are numbered, and what comes first counts.
@@ -298,6 +303,10 @@ stays, and carries everything until there is a way over UDP, and again when it e
   over TCP stopped, and asks for it again as soon as nothing comes over UDP.
 - Pictures go over a connection of their own, unless TCP is faster. One that does not arrive in 1.5 seconds more than usual goes again
   over TCP, as do the next 30 seconds. The page draws all of them in their order.
+
+Many mobile networks give each connection another port, so that the two do not find each other. For them `pntudp` can use a relay (TURN), if there is
+one: `relay.py`. Only the server knows how to get into it; the browser sends to its address as it would to the server's. What goes through it is
+counted in both directions, and at the month's limit it is given up for TCP.
 
 What programs draw with the browser's graphics card (`/gpu`), videos among it, still goes over TCP only. The page `/direct` (`direct.py`) shows whether
 there can be a way over UDP, and how fast and even it is.
@@ -442,7 +451,7 @@ Known limits:
 as `lib/arm64-v8a/libpocketnt.so`, since an app may only execute files from its native
 library directory; `libpntgpu.so` next to it is `pntgpu`. The app imports a root into its
 private files, or makes one on the phone (below). `libpntsound.so` is `pntsound`. The APK also carries
-`pntshell.exe`, `pntd3d.dll` and `pntaudio.dll` and replaces those in the root when they differ.
+`pntshell.exe`, `pntd3d.dll`, `pntaudio.dll` and `pntsxs.dll` and replaces those in the root when they differ.
 
 `Session` starts the kernel (`--session`) and lives as long as the app, kept alive by a foreground service.
 `MainActivity` shows the desktop, `ProgramActivity` one program's window. Each connects to the host's socket on its
