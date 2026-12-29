@@ -61,8 +61,10 @@ guest() {  # the kernel's own tests (tests/guest), as 32-bit programs
     X86=1 NO_BUILD=1 NO_DRIVERS=1 PNT_DIR=$dir ./scripts/test_local.sh "${tests[@]}" || failed=1
     LOUD=-vv run fibers 'used up: c00000fd' 30 'C:\t\fibers.exe'
     run fibers-without 'and again' 30 'C:\t\fibers.exe' 1
-    ./scripts/names_x64.py "$dir/out/x86-fibers.log" "$dir/rootfs"
-    tail -80 "$dir/out/x86-fibers.log"
+    echo "--- memory"
+    grep -v '^<' "$dir/out/x86-fibers.log" | grep -A1 'NtAllocateVirtualMemory\|NtFreeVirtualMemory\|NtMapViewOfSection\|NtProtectVirtualMemory' | tail -150 | cut -c1-200
+    echo "--- from the end of the stack on"
+    grep -v '^<' "$dir/out/x86-fibers.log" | sed -n '/access violation (write 2/,$p' | head -260 | cut -c1-400
 }
 
 desktop() {
