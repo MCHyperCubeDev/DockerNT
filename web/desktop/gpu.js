@@ -1453,7 +1453,10 @@ self.onmessage = async ({data: {address, ways, tabs}}) => {
     gpu.number = number;
     self.postMessage({ways: gpu.ways});
     self.gpu = gpu;  // to look at from outside: tests/x64/webgpu/video.mjs
-    gpu.device.lost.then(() => socket.close());
+    gpu.device.lost.then(({reason, message}) => {
+      gpu.tell(`the GPU is lost: ${reason}, ${message}`);
+      socket.close();
+    });
     for (const m of waiting) gpu.take(m);
     for (const m of early) gpu.page(m);
   } catch (e) {
