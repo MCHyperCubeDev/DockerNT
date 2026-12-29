@@ -83,7 +83,7 @@ const ahead = (() => {
     buttons = Array.from({length: count}, (_, i) => ({id: numbers[i * 5], rect: numbers.slice(i * 5 + 1, i * 5 + 5)}));
     for (let i = count * 5; i + 9 <= numbers.length;) {
       const [id, l, t, r, b, shadow, kind, layers, grabs] = numbers.slice(i, i += 9);
-      const window = {id, rect: [l, t, r, b], shadow, mixed: (kind & 1) !== 0, dead: (kind & 2) !== 0, top: (kind & 4) !== 0, layers, grabs: []};
+      const window = {id, rect: [l, t, r, b], shadow, mixed: (kind & 1) !== 0, dead: (kind & 2) !== 0, top: (kind & 4) !== 0, own: (kind & 8) !== 0, layers, grabs: []};
       for (let n = 0; n < grabs; ++n, i += 4) {
         const [x, y, right, bottom] = numbers.slice(i, i + 4);
         window.grabs.push([l + x, t + y, l + right, t + bottom]);
@@ -241,22 +241,25 @@ const ahead = (() => {
   let pane = null;          // the one that moves, its window and what shows it
   const away = () => globalThis.webntLine?.away ?? 500;
 
-  function turn(by, x, y) {
-    if (guess || shown) return;
+  // Whether it could be shown.
+  function turn(by, x, y, how) {
+    if (guess || shown) return false;
     const window = windows.find(w => has(w.rect, x, y));
-    if (!window || window.mixed || window.dead) return;
+    if (!window || window.mixed || window.dead) return false;
+    if (how?.finger) how.own = window.own;
     if (window.layers) {  // the program's GPU pictures are the worker's to move
       const [name, layer] = [...layers].filter(([, l]) => l.place === behind && has(l.clip, x, y)).sort(([, a], [, b]) => b.canvas.style.zIndex - a.canvas.style.zIndex)[0] ?? [];
-      if (layer) gpus.get(layer.gpu)?.postMessage({turn: by, show: name, x: (x - layer.left) / layer.kx, y: (y - layer.top) / layer.ky, away: away()});
-      return;
+      if (layer) gpus.get(layer.gpu)?.postMessage({turn: how?.finger ? by / layer.ky : by, show: name, x: (x - layer.left) / layer.kx, y: (y - layer.top) / layer.ky, away: away(), how});
+      return true;
     }
     const [l, t, r, b] = window.rect, size = `${r - l} ${b - t}`;
     let mine = panes.get(window.id);
     if (mine?.size !== size) panes.set(window.id, mine = Object.assign(new Panes(), {size}));
     const now = performance.now(), last = pane, next = mine.at(x - l, y - t);
     if (last?.pane !== next) stop(), pane = {pane: next, window: window.id, picture: sheet(1, 1)};
-    next.turn(by, now, away());
+    next.turn(by, now, away(), how);
     pane.timer ??= requestAnimationFrame(roll);
+    return true;
   }
   function stop() {
     if (pane?.timer) cancelAnimationFrame(pane.timer);
@@ -303,6 +306,68 @@ const ahead = (() => {
     if (much > (area[2] - area[0]) * (area[3] - area[1]) / 2) pane.pane.redrawn(performance.now());
   }
 
+  // ---- a finger that scrolls ----
+  // It does here what the kernel makes of it there (touch.cpp: finger_moved, touch_roll), from the same numbers.
+  const kAsks = 300;                   // ms between questions to the server how far it is
+  let asked = 0;
+  function ask(now) {
+    if (now - asked > kAsks) asked = now, send(`e ${Math.round(now)}`);
+  }
+  function answered(sent) {
+    pane?.pane.answered(sent, performance.now());
+    for (const gpu of gpus.values()) gpu.postMessage({answered: performance.timeOrigin + sent});
+  }
+  const kHold = 500, kRest = 60;       // ms until it does something else; and that it has not moved for, when it does not throw
+  const kSlows = 325;                  // ms in which what was thrown gets slower by a factor of e
+  const kFastest = 0.2, kSlowest = 0.04;  // pixels a ms, for it to be thrown and to come to rest
+  let swipe = null, thrown = null;
+  // state: 1 it has come, 2 moved, 3 gone, 4 it does not count; alone: it is the only one
+  function finger(state, x, y, at, alone) {
+    if (state === 1) {
+      rest();
+      const window = windows.find(w => has(w.rect, x, y));
+      if (alone && window && !press && !pressed) swipe = {x0: x, y0: y, y, at, began: at, speed: 0, own: window.own, scrolls: false};
+      return;
+    }
+    if (!swipe) return;
+    if (state === 2) {
+      const dpi = Math.max(96, Math.min(480, Math.round(scale * 4) * 24)), slop = (swipe.own ? 15 : 10) * dpi / 96, {x0, y0} = swipe;
+      if (!swipe.scrolls) {
+        if (Math.hypot(x - x0, y - y0) <= slop) return;
+        if (at - swipe.began >= kHold || Math.abs(x - x0) > Math.abs(y - y0)) return void (swipe = null);
+        swipe.scrolls = true;
+        if (swipe.own) swipe.y += Math.sign(y - y0) * Math.min(slop, Math.abs(y - y0));  // browsers begin from there
+      }
+      const by = y - swipe.y, ms = Math.max(at - swipe.at, 1);
+      if (by && !turn(by, x0, y0, {finger: true})) return void (swipe = null);
+      ask(performance.now());
+      swipe.speed += (by / ms - swipe.speed) * Math.min(1, ms / 30);
+      swipe.y = y, swipe.at = at;
+      return;
+    }
+    const {scrolls, speed, x0, y0} = swipe;
+    if (scrolls) setTimeout(() => { asked = 0, ask(performance.now()); }, 20);  // everything of it was sent before
+    if (state === 3 && scrolls && at - swipe.at < kRest && Math.abs(speed) > kFastest) {
+      thrown = {speed, x: x0, y: y0, at: performance.now()};
+      thrown.timer = requestAnimationFrame(roll_on);
+    }
+    swipe = null;
+  }
+  function roll_on() {
+    const now = performance.now(), ms = Math.min(now - thrown.at, 100), {speed, x, y} = thrown;
+    if (!turn(speed * ms, x, y, {finger: true, thrown: true})) return void (thrown = null);
+    thrown.at = now;
+    ask(now);
+    thrown.speed *= Math.exp(-ms / kSlows);
+    if (Math.abs(thrown.speed) > kSlowest) thrown.timer = requestAnimationFrame(roll_on);
+    else thrown = null, setTimeout(() => { asked = 0, ask(performance.now()); }, 20);
+  }
+  // Nothing goes on by itself.
+  function rest() {
+    if (thrown) cancelAnimationFrame(thrown.timer);
+    swipe = thrown = null;
+  }
+
   // Where the picture with this number in "b" goes, if it is in the window that is shown: the windows' are there from the back to the front.
   function holder(number) {
     if (!guess) return null;
@@ -314,9 +379,9 @@ const ahead = (() => {
     return null;
   }
 
-  return {get windows() { return windows; }, get buttons() { return buttons; }, plan, remember, picture, bring, pointer, holder, end, turn, moved, redrawn,
+  return {get windows() { return windows; }, get buttons() { return buttons; }, plan, remember, picture, bring, pointer, holder, end, turn, finger, rest, answered, moved, redrawn,
           drawn: () => { if (pane) show_moved(); },
           confirmed: () => { if (guess) guess.sure = true; },
           arrived: () => { stop(), end(); },
-          forget: () => { stop(), end(), pictures.clear(), panes.clear(); }};  // the desktop has another scale
+          forget: () => { rest(), stop(), end(), pictures.clear(), panes.clear(); }};  // the desktop has another scale
 })();
