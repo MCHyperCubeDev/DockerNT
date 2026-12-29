@@ -5,6 +5,7 @@ goes both ways at once, and what comes first counts (gateway.py, Twin); sound to
 take the better way, and go again over TCP when they do not arrive.
 """
 import asyncio
+import collections
 import contextlib
 import json
 import os
@@ -29,6 +30,7 @@ class Udp:
         self.tell, self.take, self.changed = tell, take, changed
         self.up = [False, False]
         self.wait = [0.0, 0.0]    # seconds there and back
+        self.lately = [collections.deque(maxlen=40), collections.deque(maxlen=40)]  # the same, for 10 seconds
         self.since = [0.0, 0.0]
         self.process = self.reading = None
         self.starting = asyncio.Lock()
@@ -68,6 +70,7 @@ class Udp:
                     self.take(body.decode('utf-8', 'replace'))
                 elif kind == 'u':
                     self.wait[side] = float(body) / 1000
+                    self.lately[side].append(self.wait[side])
                     if not self.up[side]:
                         self.up[side], self.since[side] = True, time.monotonic()
                         self.changed()
@@ -83,6 +86,9 @@ class Udp:
             if any(self.up):
                 self.up = [False, False]
                 self.changed()
+
+    def least(self, side):
+        return min(self.lately[side], default=float('inf'))
 
     def small(self, message):
         if self.up[SMALL]:

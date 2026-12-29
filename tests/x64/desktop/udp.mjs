@@ -10,10 +10,11 @@ import {ears, hear} from './listen.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const {chromium} = createRequire(path.resolve(process.argv[2] ?? '.', 'x.js'))('playwright');
+let wrong = '';
 const wait = ms => new Promise(done => setTimeout(done, ms));
-const until = async (what, test, seconds = 15) => {
+const until = async (what, test, seconds = 15, more) => {
   for (const end = Date.now() + seconds * 1000; Date.now() < end; await wait(50)) if (await test()) return console.log(`ok      ${what}`);
-  throw new Error(what);
+  throw new Error(typeof more === 'function' ? `${what}: ${more()}` : what);
 };
 
 const browser = await chromium.launch({args: ['--autoplay-policy=no-user-gesture-required']});
@@ -41,12 +42,12 @@ async function desktop(label, {query = '', env = {}, udp = true}, more) {
     if (query) await page.goto(url + query);
     const pixels = (x, y, w, h) => page.evaluate(a => [...document.getElementById('screen').getContext('2d').getImageData(...a).data], [x, y, w, h]);
     const corner = async down => { await page.keyboard[down ? 'down' : 'up']('F8'); await until(`${label}: ${down ? 'a key' : 'let go'}, and what it draws`, async () => String(await pixels(620, 460, 1, 1)) === (down ? '255,255,0,255' : '0,255,255,255')); };
-    // What the stand-in's page(by) draws, where it is not to be seen through or a photograph.
+    // What the stand-in's page(by) draws, left of the tiles with photographs, which lose a little.
     const right = async by => {
-      const got = await pixels(0, 40, 200, 400);
-      for (let y = 0; y < 400; ++y) for (let x = 0; x < 200; x += 7) {
-        const n = y + 40 + by, dark = ((x >> 3) + n) % 5 === 0, v = dark ? Number(BigInt(n) * 2654435761n >> 8n & 0xFFFFFFn) : 0xF0F0F0, at = (y * 200 + x) * 4;
-        if (got[at] !== v >> 16 || got[at + 1] !== (v >> 8 & 255) || got[at + 2] !== (v & 255)) return false;
+      const got = await pixels(0, 40, 192, 400);
+      for (let y = 0; y < 400; ++y) for (let x = 0; x < 192; x += 7) {
+        const n = y + 40 + by, dark = ((x >> 3) + n) % 5 === 0, v = dark ? Number(BigInt(n) * 2654435761n >> 8n & 0xFFFFFFn) : 0xF0F0F0, at = (y * 192 + x) * 4;
+        if (got[at] !== v >> 16 || got[at + 1] !== (v >> 8 & 255) || got[at + 2] !== (v & 255)) { wrong = `at ${x},${y + 40}: ${got.slice(at, at + 3)}, not ${v.toString(16)}`; return false; }
       }
       return true;
     };
@@ -75,7 +76,7 @@ const cut = signal => async ({page, count, helper, up, corner, right, sounds}) =
   await wait(1500);
   const before = {...count};
   await film(page);
-  await until('pictures go over UDP', () => count.udp > before.udp + 40);
+  await until('pictures go over UDP', () => count.udp > before.udp + 40, 15, () => JSON.stringify([before, count, helper()]));
   assert.ok(count.tcp - before.tcp < 20, `most pictures go over UDP: ${JSON.stringify([before, count])}`);
   const [pid] = helper();
   assert.ok(pid);
@@ -98,7 +99,9 @@ const scrolled = async ({page, count, helper, right}) => {
     await turn(3000 + i * 37);
     await wait(60);
   }
-  await until('the last page is right, after some that were lost', () => right(3000 + 23 * 37));
+  await until('the last page is right, after some that were lost', () => right(3000 + 23 * 37)).catch(async e => {
+    throw new Error(`${e.message}: ${wrong}; ${JSON.stringify([before, count])}; ${await page.evaluate(() => JSON.stringify([came, expected, [...early.keys()], {...document.documentElement.dataset}]))}`);
+  });
   assert.ok(count.udp > before.udp + 3, 'pages went over UDP');
   assert.ok(count.again, 'and some came again');
 };

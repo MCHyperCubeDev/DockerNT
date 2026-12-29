@@ -536,7 +536,7 @@ class Twin:
             self.watching = asyncio.ensure_future(self.watch())
 
     def over_udp(self):
-        return bool(self.udp) and self.udp.up[1] and time.monotonic() > max(self.bad, self.udp.since[1] + 1) and self.udp.wait[1] <= min(self.web.away) * 1.1 + 0.01
+        return bool(self.udp) and self.udp.up[1] and time.monotonic() > max(self.bad, self.udp.since[1] + 1) and self.udp.least(1) <= min(self.web.away) * 1.1 + 0.01
 
     @property
     def line(self):
@@ -1209,8 +1209,9 @@ class Gateway:
                     data = None
                     if pixels and size == (session.width, session.height):
                         if packer:
-                            data = await packer.picture(pixels, l, t, r - l, b - t, *size, web.line.quality())
-                            better, quiet = better or web.line.far(), time.monotonic() + QUIET
+                            quality = web.line.quality()  # the line may be another one when this is packed
+                            data = await packer.picture(pixels, l, t, r - l, b - t, *size, quality)
+                            better, quiet = better or quality > 0, time.monotonic() + QUIET
                             if mine or where or number != lift_shown:
                                 data = data or NOTHING
                         else:
