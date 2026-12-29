@@ -13,3 +13,7 @@ system="$to/rootfs/Windows/System32"
 cp build/guest/x64/pntshell.exe "$system/"
 cp build/guest/pntaudio64.dll "$system/pntaudio.dll"
 cp build/guest/pntd3d64.dll "$system/pntd3d.dll"
+narrow="$to/rootfs/Windows/SysWOW64"  # what 32-bit programs find where the others find System32
+cp build/guest/x64/pntshell.exe "$narrow/"
+cp build/guest/pntaudio32.dll "$narrow/pntaudio.dll"
+cp build/guest/pntd3d32.dll "$narrow/pntd3d.dll"

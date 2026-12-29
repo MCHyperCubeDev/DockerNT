@@ -42,7 +42,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update -q && sudo apt-get install -y -q ninja-build gcc-mingw-w64-x86-64
+      - run: sudo apt-get update -q && sudo apt-get install -y -q ninja-build gcc-mingw-w64-x86-64 gcc-mingw-w64-i686
       - run: scripts/test_x64_kernel.sh
 
   # What both processors share must go on building for the phone.

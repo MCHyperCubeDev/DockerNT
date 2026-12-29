@@ -191,6 +191,12 @@ run)
     [[ -d $root ]] || { echo "There is no Windows yet." >&2; exit 1; }
     system=$root/Windows/System32
     cp "$here/pntshell.exe" "$here/pntaudio.dll" "$here/pntd3d.dll" "$system/"  # those of this version
+    narrow=$root/Windows/SysWOW64
+    if [[ -f $narrow/ntdll.dll ]]; then  # a root made before 1.1 has no part for 32-bit programs
+        cp "$here/pntshell.exe" "$narrow/"
+        cp "$here/pntaudio32.dll" "$narrow/pntaudio.dll"
+        cp "$here/pntd3d32.dll" "$narrow/pntd3d.dll"
+    fi
     ln -sfn "$here/pocketnt" "$data/pocketnt"
     ln -sfn "$here/pntgpu" "$data/pntgpu"
     secrets_of_page

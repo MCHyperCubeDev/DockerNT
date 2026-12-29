@@ -23,6 +23,7 @@
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <span>
 #include <thread>
 
 #include "image.hpp"
@@ -175,7 +176,7 @@ void files_by_type(Entry& to, const Node& from) {
     }
 }
 
-void parts(Entry& root, const Node& image, const std::string& lang, std::initializer_list<const char*> which) {
+void parts(Entry& root, const Node& image, const std::string& lang, std::span<const char* const> which) {
     for (std::string part : which) {
         if (const size_t i = part.find("{lang}"); i != std::string::npos) part.replace(i, 6, lang);
         if (const Node* n = at(image, part)) root.path(part).put(*n);
@@ -183,13 +184,14 @@ void parts(Entry& root, const Node& image, const std::string& lang, std::initial
 }
 
 // What 32-bit programs need beside the rest. It is added to a root made without it.
+constexpr const char* kX86Parts[] = {"Windows/SysWOW64/en-US", "Windows/SysWOW64/{lang}", "Windows/SysWOW64/WindowsPowerShell", "Windows/SysWOW64/wbem",
+                                     "Windows/Microsoft.NET/Framework", "Windows/Microsoft.NET/assembly/GAC_32", "Windows/assembly/GAC_32",
+                                     "Program Files (x86)/Common Files", "Windows/UUS/x86"};
 void choose_x86(Entry& root, const Node& image, const std::string& lang) {
     const Node* system = at(image, "Windows/SysWOW64");
     if (!system) fail("This edition has no 32-bit part.");
     files_by_type(root.path("Windows/SysWOW64"), *system);
-    parts(root, image, lang, {"Windows/SysWOW64/en-US", "Windows/SysWOW64/{lang}", "Windows/SysWOW64/WindowsPowerShell", "Windows/SysWOW64/wbem",
-                              "Windows/Microsoft.NET/Framework", "Windows/Microsoft.NET/assembly/GAC_32", "Windows/assembly/GAC_32",
-                              "Program Files (x86)/Common Files", "Windows/UUS/x86"});
+    parts(root, image, lang, kX86Parts);
     common_controls(root, image, lang, "x86", "Windows/SysWOW64");
 }
 
@@ -209,7 +211,7 @@ Entry choose(const Node& image, const std::string& lang, bool edge, int architec
             if (const Node* n = at(image, std::string("Users/Default/") + what)) root.path(std::string(user) + what).put(*n);
 
     common_controls(root, image, lang, arm ? "arm64" : "amd64", "Windows/System32");
-    if (arm) choose_x86(root, image, lang);  // on x64 PocketNT does not run 32-bit programs yet
+    if (at(image, "Windows/SysWOW64")) choose_x86(root, image, lang);
     // WPF looks for the lists of fonts that make up its own here on every 64-bit Windows.
     if (const Node* wpf = at(image, "Windows/Microsoft.NET/" + net + "/v4.0.30319/WPF"))
         for (auto& f : wpf->children)
@@ -423,6 +425,11 @@ void install_live(const std::string& host, std::string lang, const std::string& 
     std::erase_if(parts, [](auto& p) { return p.find("/config/") != std::string::npos; });
     for (const char* p : {"Users/Default/NTUSER.DAT", "Users/Default/AppData/Roaming/Microsoft"}) parts.push_back(p);
     parts.push_back(std::string(kEdge) + "/Application");
+    for (std::string p : kX86Parts) {
+        if (p.starts_with("Program Files")) continue;  // other programs have files there
+        if (const size_t i = p.find("{lang}"); i != std::string::npos) p.replace(i, 6, lang);
+        parts.push_back(p);
+    }
     Live live;
     read_live(host, parts, live);
     Entry root = choose(live.tree, lang, true, architecture);
