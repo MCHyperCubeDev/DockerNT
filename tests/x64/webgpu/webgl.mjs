@@ -21,6 +21,10 @@ canvas.addEventListener('webglcontextcreationerror', e => say('none: ' + e.statu
 canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); say('lost'); });
 canvas.addEventListener('webglcontextrestored', () => say('restored'));
 const gl = canvas.getContext('webgl');
+const two = document.createElement('canvas');
+two.addEventListener('webglcontextcreationerror', e => say('no WebGL 2: ' + e.statusMessage));
+if (two.getContext('webgl2')) say('has WebGL 2');
+if (window.RTCPeerConnection) say('has WebRTC');
 if (gl) {
   let frames = 0;
   (function draw() {
@@ -41,6 +45,12 @@ try {
   const context = await browser.newContext({viewport: {width: 1280, height: 800}});
   await context.addCookies([{name: 'webnt', value: cookie, url: address}]);
   const page = await context.newPage();
+  // What the GPUs of many phones have. Direct3D asks for more, and must still be there in full.
+  await page.route('**/gpu.js*', async r => {
+    const response = await r.fetch(), whole = await response.text(), less = whole.replace(/const WANTED = \[[^\]]*\]/, "const WANTED = ['depth32float-stencil8', 'indirect-first-instance', 'rg11b10ufloat-renderable']");
+    result(less !== whole, 'the page sees a phone\'s GPU');
+    await r.fulfill({response, body: less});
+  });
   const look = async () => {
     await page.goto(`${address}?gpu=any`);
     await page.waitForFunction(() => Number(document.documentElement.dataset.pictures) > 0, null, {timeout: 60000});
@@ -54,6 +64,7 @@ try {
     await wait(2000);
     open(name, program, `http://127.0.0.1:8097/${name}.html`);
     await until(() => said().includes(`${name} draws`));
+    for (const what of ['WebGL 2', 'WebRTC']) result(said().includes(`${name} has ${what}`), `${name} has ${what}: ${JSON.stringify(said().filter(s => s.startsWith(name)))}`);
     for (let i = 0; i < 3; ++i) {  // twice the page is loaded again, and once the GPU goes by itself
       const lost = said().filter(s => s === `${name} lost`).length;
       if (i !== 1) await look();
