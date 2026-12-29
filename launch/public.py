@@ -288,16 +288,18 @@ def ended(pid):
 def first_start(command):
     """Windows makes accounts, a profile and caches when it runs for the first time. Nobody is to wait for that again each time."""
     say('Windows starts for the first time. The page is there in a minute or two.')
-    pid, began, before = start(command, WEBNT_NOBODY='1'), time.monotonic(), 0
+    pid, began, before, quiet = start(command, WEBNT_NOBODY='1'), time.monotonic(), {}, 0
     ticks = os.sysconf('SC_CLK_TCK')
     while time.monotonic() - began < AT_MOST:
         time.sleep(5)
         times = descendants()
         if pid not in times:
             break
-        used, before = sum(times.values()) - before, sum(times.values())
-        if time.monotonic() - began > AT_LEAST and 0 <= used < SETTLED * 5 * ticks:
+        used, before = sum(max(0, now - before.get(one, 0)) for one, now in times.items()), times
+        quiet = quiet + 1 if used < SETTLED * 5 * ticks else 0  # it may only wait for something for a moment
+        if time.monotonic() - began > AT_LEAST and quiet >= 3:
             break
+    say(f'Its first start took {time.monotonic() - began:.0f} s.')
     end_all()
 
 

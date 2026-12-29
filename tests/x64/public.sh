@@ -8,7 +8,7 @@ out=$1 url=http://127.0.0.1:9000 data=webnt-public
 mkdir -p "$out"
 WEBNT_PASSWORD=$(openssl rand -hex 12)
 export WEBNT_PASSWORD
-trap 'docker logs public 2>&1 | tail -40; docker cp -q public:/data/out/desktop.log "$out/" || true; docker rm -f public >/dev/null; docker volume rm $data >/dev/null' EXIT
+trap 'docker logs public 2>&1 | tail -40; docker exec public tail -25 /data/out/desktop.log | cut -c1-250 || true; docker cp -q public:/data/out/desktop.log "$out/" || true; docker rm -f public >/dev/null; docker volume rm $data >/dev/null' EXIT
 docker volume create $data >/dev/null
 
 begin() {
@@ -20,7 +20,7 @@ status() { curl -s -o /dev/null -w '%{http_code}' $url/state || true; }
 until_it_is() { for _ in $(seq 600); do [[ $(status) != "$1" ]] || return 0; sleep 0.5; done; echo "FAIL: the page does not answer $1"; exit 1; }
 picture() {
     docker cp -q scripts/desktop_picture.py public:/opt/webnt/scripts/
-    docker exec public python3 /opt/webnt/scripts/desktop_picture.py webnt "/tmp/$1.png" --wait 150 --settle 0
+    docker exec --user 1000 public python3 /opt/webnt/scripts/desktop_picture.py webnt "/tmp/$1.png" --wait 150 --settle 0
     docker cp -q "public:/tmp/$1.png" "$out/"
 }
 now() { date +%s.%N; }
@@ -79,7 +79,7 @@ sys.path.insert(0, 'tests/x64')
 from public import page
 
 def sh(*words):
-    return subprocess.run(['docker', 'exec', 'public', *words], capture_output=True, text=True).stdout
+    return subprocess.run(['docker', 'exec', '--user', '1000', 'public', *words], capture_output=True, text=True).stdout
 
 def undone():
     return subprocess.run('docker logs public 2>&1 | grep -c "Windows is as it was"', shell=True, capture_output=True, text=True).stdout.strip()
