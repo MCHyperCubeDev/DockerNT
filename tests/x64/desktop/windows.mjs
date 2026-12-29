@@ -151,10 +151,23 @@ try {
   await page.waitForFunction(() => webntShell.windows.some(w => /taskmgr/i.test(w[2]) && w[0] === webntShell.front && !w[3]), null, {timeout: 60000});
   await page.waitForTimeout(1000);
   console.log('ok      Task Manager, from the menu of the taskbar');
+  // Where there is little of a processor this takes a while. What happens meanwhile is said, to tell slow from wrong.
   for (const wanted of ['1,false', '0,true', '1,false']) {
     await manager.locator('button').click();
-    for (let i = 0; i < 25 && await state() !== wanted; ++i) await page.waitForTimeout(200);
-    if (await state() !== wanted) throw new Error(`the button of Task Manager: ${await state()}, not ${wanted}`);
+    const clicked = Date.now(), seen = [];
+    let now = '';
+    while (now !== wanted && Date.now() - clicked < 30000) {
+      now = await state();
+      const front = await page.evaluate(() => webntShell.windows.find(w => w[0] === webntShell.front)?.[1] ?? `${webntShell.front}`);
+      const line = `${now}, in front: ${front}`;
+      if (!seen.at(-1)?.endsWith(line)) seen.push(`${Date.now() - clicked} ms: ${line}`);
+      if (now !== wanted) await page.waitForTimeout(200);
+    }
+    console.log(`the button of Task Manager, to ${wanted}: ${seen.join('; ')}`);
+    if (now !== wanted) {
+      await picture(page, 'button');
+      throw new Error(`the button of Task Manager: ${now}, not ${wanted}`);
+    }
   }
   await page.mouse.move(900, 20);
   await page.waitForTimeout(1500);
