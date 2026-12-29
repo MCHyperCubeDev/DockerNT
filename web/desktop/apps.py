@@ -27,18 +27,33 @@ SETTLED = 0.6       # seconds that a window has to be there before it gets a tab
 SOON = 15           # seconds in which a program may put another window where its first one was
 
 
-def png(size, pixels):
-    """The address of a picture made of BGRA."""
+def png(size, pixels, height=0):
+    """The address of a picture made of BGRA. It is as high as wide if nothing else is said."""
+    height = height or size
     rows = bytearray()
-    for y in range(size):
+    for y in range(height):
         row = bytearray(pixels[y * size * 4:(y + 1) * size * 4])
         row[0::4], row[2::4] = row[2::4], row[0::4]
         rows += b'\0' + row
 
     def part(kind, data):
         return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
-    data = b'\x89PNG\r\n\x1a\n' + part(b'IHDR', struct.pack('>2I5B', size, size, 8, 6, 0, 0, 0)) + part(b'IDAT', zlib.compress(rows)) + part(b'IEND', b'')
+    data = b'\x89PNG\r\n\x1a\n' + part(b'IHDR', struct.pack('>2I5B', size, height, 8, 6, 0, 0, 0)) + part(b'IDAT', zlib.compress(rows)) + part(b'IEND', b'')
     return 'data:image/png;base64,' + base64.b64encode(data).decode()
+
+
+def icon_of(size, pixels):
+    """As the session sends an icon: a number of eight digits for each pixel."""
+    return png(int(size), b''.join(bytes.fromhex(pixels[i:i + 8])[::-1] for i in range(0, len(pixels), 8)))
+
+
+def programs_in(file):
+    """What pntshell.exe has written (shell/programs.cpp): path, name, the program that it opens, icon."""
+    with open(file, encoding='utf-8', errors='replace') as f:
+        for line in f:
+            path, name, target, icon = line.rstrip('\n').split('\t')
+            size, _, pixels = icon.partition(' ')
+            yield path, name, target, png(int(size), bytes.fromhex(pixels)) if int(size) else ''
 
 
 def file_of(path):
@@ -129,7 +144,7 @@ class Apps:
                 elif kind == 'o':
                     number, size, pixels = rest.split(' ')
                     if window := self.windows.get(int(number)):
-                        window['icon'] = png(int(size), bytes.fromhex(''.join(pixels[i:i + 8][n:n + 2] for i in range(0, len(pixels), 8) for n in (6, 4, 2, 0))))
+                        window['icon'] = icon_of(size, pixels)
                         await self.tell()
                         for tab in self.tabs:
                             if tab.window == int(number):
@@ -194,14 +209,8 @@ class Apps:
 
     async def found(self, file):
         def read():
-            out = {}
-            with open(file, encoding='utf-8', errors='replace') as f:
-                for line in f:
-                    path, name, target, icon = line.rstrip('\n').split('\t')
-                    size, _, pixels = icon.partition(' ')
-                    out[hashlib.sha256(path.lower().encode()).hexdigest()[:12]] = {
-                        'path': path, 'name': name, 'target': file_of(target), 'icon': png(int(size), bytes.fromhex(pixels)) if int(size) else ''}
-            return out
+            return {hashlib.sha256(path.lower().encode()).hexdigest()[:12]: {'path': path, 'name': name, 'target': file_of(target), 'icon': icon}
+                    for path, name, target, icon in programs_in(file)}
         try:
             self.programs = await asyncio.get_running_loop().run_in_executor(None, read)
         except (OSError, ValueError) as e:

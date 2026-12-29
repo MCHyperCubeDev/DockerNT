@@ -22,7 +22,7 @@ NTSTATUS android_ioctl(u32 code, u64 in, u32 in_len) {
         return win32k::tell_display("taskbar " + what) ? st::SUCCESS : 0xC00000A3 /* STATUS_DEVICE_NOT_READY */;
     }
     if (verb == u"eject") return disc_eject();
-    if (verb != u"open" && verb != u"share" && verb != u"mount" && verb != u"programs" && verb != u"wallpaper") return st::INVALID_PARAMETER;
+    if (verb != u"open" && verb != u"share" && verb != u"mount" && verb != u"programs" && verb != u"shell" && verb != u"wallpaper") return st::INVALID_PARAMETER;
     if (what.compare(0, 7, "http://") != 0 && what.compare(0, 8, "https://") != 0 && what.compare(0, 7, "mailto:") != 0) {
         ResolvedPath rp;
         const NTSTATUS s = resolve_nt_path(dos_to_nt(text.substr(tab + 1)), rp);

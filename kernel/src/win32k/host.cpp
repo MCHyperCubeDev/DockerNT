@@ -129,7 +129,9 @@ std::string numbers(char what, std::initializer_list<i32> v) {
 //   r<TAB>program<TAB>argument...   starts a program
 //   f                               the input comes from here now
 //   o <hwnd>                        asks for a window's icon
+//   O <hwnd> <width> <height>       asks for a picture of a window by itself, no larger than that
 //   x <hwnd>                        asks a window to close
+//   U <what> <number>               something for the shell to do (shell/taskbar.cpp: command)
 //   S                               asks for what programs play
 //   L                               can show a window that is dragged by itself
 //   W                               wants to know where the windows are
@@ -147,6 +149,7 @@ std::string numbers(char what, std::initializer_list<i32> v) {
 //   l <hwnd> <1 if minimized><TAB>program<TAB>title   a window, new or changed;  - <hwnd>   it is gone
 //   w <hwnd>                    the window in front, 0 for none;  u <hwnd>   the same, but it has a view
 //   o <hwnd> <size> <hex>       an icon, BGRA
+//   O <hwnd> <w> <h> <hex>      the picture of a window, the fourth byte as in the desktop's; 0 0 when there is none
 //   h 1                         the shell is there, with its taskbar
 //   k <gpu> <surface> <picture> <serial> <w> <h>, and l t r b of each part that is new: a picture the browser's GPU has drawn;  w 0: gone
 //   b <1 if a d follows that belongs to it>, and add_layers' numbers: where these are to be seen, all of them
@@ -159,7 +162,7 @@ std::string numbers(char what, std::initializer_list<i32> v) {
 //                               the taskbar, each for a window; then for each window that is seen, from the front to the back: <id> <l> <t> <r> <b> <its shadow's width> <1 mixed with what is behind it | 2 cannot be clicked | 4 always in front>
 //                               <how many of b's pictures are in it> <n>, and l t r b, from its corner, of n places to drag it by.
 //                               Not told while a window is apart (L)
-//   n <windows>, p <text>, a 1 (a program records), y <0|1> (the screen has to stay on), s <verb> <path> (`programs`, `wallpaper`: what pntshell.exe has written when it was started with `list` or `wallpaper`), x <1 to start again>
+//   n <windows>, p <text>, a 1 (a program records), y <0|1> (the screen has to stay on), s <verb> <path> (`programs`, `wallpaper`: what pntshell.exe has written when it was started with `list` or `wallpaper`; `shell`: what is pinned and in the notification area; `menu`: Start), x <1 to start again>
 
 struct Client {
     int fd = -1;
@@ -171,7 +174,8 @@ struct Client {
     bool listens = false;    // asked for the sound
     bool lifts = false;      // asked for windows that are dragged
     bool plans = false;      // asked for where the windows are
-    std::string pending;     // an icon asked for
+    std::vector<std::string> icons;     // asked for
+    std::vector<std::string> pictures;  // of windows, too
     // Only the composing thread uses these.
     int memory = -1;
     u8* frame = nullptr;
@@ -431,6 +435,49 @@ bool begin_lift(Window* w) {
     return true;
 }
 
+// The window by itself, where it is now, into g_to.
+void compose_alone(Window* w) {
+    Rects mine{seen_rect(w)};
+    if (w->has_shape) mine = intersect_all(mine, shifted(Rects(w->shape.begin(), w->shape.end()), w->rect().left, w->rect().top));
+    for (const Rect& r : mine) opaque_window(w, r);
+}
+
+// "O", as the display asked for it. A window that is minimized has nothing to show.
+std::string small_picture(const std::string& asked) {
+    unsigned long long hwnd = 0;
+    i32 w = 0, h = 0;
+    std::sscanf(asked.c_str(), "%llu %d %d", &hwnd, &w, &h);
+    Window* win = window(hwnd);
+    const Rect seen = win ? seen_rect(win) : Rect{};
+    const i32 cx = seen.width(), cy = seen.height();
+    if (!win || !win->visible() || !win->surf || win->destroying || (win->style() & WS_MINIMIZE) || cx <= 0 || cy <= 0 || w <= 0 || h <= 0)
+        return numbers('O', {static_cast<i32>(hwnd), 0, 0});
+    if (cx <= w && cy <= h) w = cx, h = cy;
+    else if (i64{cx} * h > i64{cy} * w) h = std::max<i32>(1, static_cast<i32>(i64{cy} * w / cx));
+    else w = std::max<i32>(1, static_cast<i32>(i64{cx} * h / cy));
+    std::vector<u32> whole(size_t(cx) * cy, kSeeThrough);
+    const Target before = g_to;
+    g_to = {whole.data(), cx, cy, 0, seen.left, seen.top};
+    compose_alone(win);
+    g_to = before;
+    std::string line = numbers('O', {static_cast<i32>(hwnd), w, h}) + " ";
+    line.reserve(line.size() + size_t(w) * h * 8);
+    for (i32 y = 0; y < h; ++y) {
+        const i32 top = static_cast<i32>(i64{y} * cy / h), bottom = std::max(top + 1, static_cast<i32>(i64{y + 1} * cy / h));
+        for (i32 x = 0; x < w; ++x) {
+            const i32 left = static_cast<i32>(i64{x} * cx / w), right = std::max(left + 1, static_cast<i32>(i64{x + 1} * cx / w));
+            u32 sum[4] = {};
+            for (i32 v = top; v < bottom; ++v)
+                for (i32 u = left; u < right; ++u)
+                    for (int n = 0; n < 4; ++n) sum[n] += whole[size_t(v) * cx + u] >> (n * 8) & 0xFF;
+            const u32 count = static_cast<u32>((right - left) * (bottom - top));
+            for (u32 n : sum)
+                for (int half : {4, 0}) line += "0123456789abcdef"[n / count >> half & 15];
+        }
+    }
+    return line;
+}
+
 // Which part of a picture is not as it was; both have rows of w pixels.
 Rect changed(const u32* a, const u32* b, i32 w, i32 h) {
     Rect r;
@@ -456,9 +503,7 @@ Rect compose_lift(Window* w) {
         subtract(around, seen);
         draw_shadow(w, around);
     }
-    Rects mine{seen};
-    if (w->has_shape) mine = intersect_all(mine, shifted(Rects(w->shape.begin(), w->shape.end()), w->rect().left, w->rect().top));
-    for (const Rect& r : mine) opaque_window(w, r);
+    compose_alone(w);
     g_to = before;
     const Rect r = changed(g_lift.pixels, g_lift.fresh.data(), g_lift.w, g_lift.h);
     for (i32 y = r.top; y < r.bottom; ++y)
@@ -753,24 +798,27 @@ void look_at(Client& c, std::vector<std::string>& out) {
         c.seen_buttons = now.buttons;
         out.push_back(numbers('c', {now.x, now.y, static_cast<i32>(now.buttons)}));
     }
-    std::string asked;
+    std::vector<std::string> icons, pictures;
     {
         std::lock_guard lk(g_clients_mu);
-        std::swap(asked, c.pending);
+        std::swap(icons, c.icons);
+        std::swap(pictures, c.pictures);
     }
-    if (asked.empty()) return;
-    const u64 h = std::strtoull(asked.c_str(), nullptr, 10);
-    std::vector<u32> px;
-    i32 size = 0;
-    if (Window* w = window(h))
-        for (u64 icon : {w->icon, w->cls ? w->cls->icon : 0, w->icon_small, w->cls ? w->cls->icon_small : 0})
-            if (icon && !size) size = icon_pixels(icon, px);
-    if (!size) return;
-    std::string line = numbers('o', {static_cast<i32>(h), size}) + " ";
-    static const char kHex[] = "0123456789abcdef";
-    for (u32 v : px)
-        for (int sh = 28; sh >= 0; sh -= 4) line += kHex[v >> sh & 15];
-    out.push_back(std::move(line));
+    for (const std::string& p : pictures) out.push_back(small_picture(p));
+    for (const std::string& asked : icons) {
+        const u64 h = std::strtoull(asked.c_str(), nullptr, 10);
+        std::vector<u32> px;
+        i32 size = 0;
+        if (Window* w = window(h))
+            for (u64 icon : {w->icon, w->cls ? w->cls->icon : 0, w->icon_small, w->cls ? w->cls->icon_small : 0})
+                if (icon && !size) size = icon_pixels(icon, px);
+        if (!size) continue;
+        std::string line = numbers('o', {static_cast<i32>(h), size}) + " ";
+        static const char kHex[] = "0123456789abcdef";
+        for (u32 v : px)
+            for (int sh = 28; sh >= 0; sh -= 4) line += kHex[v >> sh & 15];
+        out.push_back(std::move(line));
+    }
 }
 
 bool send_frame(Client& c, int memory, i32 w, i32 h);
@@ -1285,7 +1333,13 @@ void take_line(const std::string& line, Client* from = nullptr) {
     }
     if (from && line[0] == 'o') {
         std::lock_guard lk(g_clients_mu);
-        from->pending = line.substr(1);
+        if (from->icons.size() < 256) from->icons.push_back(line.substr(1));
+        display().ev.notify_all();
+        return;
+    }
+    if (from && line[0] == 'O') {
+        std::lock_guard lk(g_clients_mu);
+        if (from->pictures.size() < 32) from->pictures.push_back(line.substr(1));
         display().ev.notify_all();
         return;
     }
@@ -1322,6 +1376,15 @@ void take_line(const std::string& line, Client* from = nullptr) {
     if (line[0] == 'x') {
         UserGuard g;
         if (Window* w = window(std::strtoull(line.c_str() + 1, nullptr, 10))) post_message(w, 0x112 /*WM_SYSCOMMAND*/, 0xF060 /*SC_CLOSE*/, 0);
+        return;
+    }
+    if (line[0] == 'U') {
+        unsigned what = 0;
+        unsigned long long number = 0;
+        if (std::sscanf(line.c_str(), "U %u %llu", &what, &number) != 2) return;
+        UserGuard g;
+        for (Window* w = desktop()->first_child(); w; w = w->next())
+            if (w->cls && str(w->cls->name) == u"Shell_TrayWnd") return post_message(w, 0x8050 /*shell/taskbar.cpp: kCommand*/, what, number);
         return;
     }
     if (from && line[0] == 'G') {  // a program's GPU has gone: it finds out when it draws

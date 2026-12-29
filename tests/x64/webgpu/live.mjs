@@ -148,13 +148,11 @@ try {
     await picture('dragged');
 
     // Put away with its button on the taskbar, and back.
-    const button = (await page.evaluate(() => ahead.buttons)).find(b => b.id === window.id);
-    console.log('button', JSON.stringify(button));
-    if (button) {
+    const button = page.locator('#taskbar .program button[aria-label*="Chrome"]').first();
+    if (await button.count()) {
       const press = async () => {
-        await page.mouse.move((button.rect[0] + button.rect[2]) / 2, (button.rect[1] + button.rect[3]) / 2);
-        await page.mouse.down();
-        await page.mouse.up();
+        await button.click();
+        await page.mouse.move(5, 5);  // no pictures of its windows over what is compared
       };
       const open = await look(), [l, t] = there.rect;
       await press();
@@ -170,7 +168,7 @@ try {
       await page.waitForTimeout(5000);
       result(await its() && await page.evaluate(() => !document.querySelector('#ahead canvas')), 'and for the server too');
     } else {
-      result(false, 'the taskbar says where its buttons are');
+      result(false, 'Chrome has a button on the taskbar');
     }
   } else {
     result(false, 'where Chrome can be dragged is known');

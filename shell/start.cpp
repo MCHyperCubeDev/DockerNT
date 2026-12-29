@@ -202,12 +202,15 @@ static void caret(bool on) {
     }
 }
 
+static bool g_ask;  // the page waits for them
+
 static void look() {
     if (g_looking) return;
     g_looking = true;
     HANDLE t = CreateThread(nullptr, 0, [](void *) -> DWORD {
         CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
         auto *all = programs::find();
+        if (taskbar::kPage) programs::to_page(*all);
         CoUninitialize();
         PostMessageW(g_window, kFound, 0, reinterpret_cast<LPARAM>(all));
         return 0;
@@ -353,6 +356,11 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
                 if (p.icon) DestroyIcon(p.icon);
             delete all;
             g_looking = false;
+            if (taskbar::kPage) {
+                if (g_ask) look();
+                g_ask = false;
+                return 0;
+            }
             layout();
             draw();
             return 0;
@@ -447,6 +455,27 @@ void init() {
     g_window = ui::popup(L"PntStart", proc);
     g_pins = programs::pins();
     look();
+}
+
+void tell_page() {
+    if (g_looking) g_ask = true;  // it may have been told already, before the page was there
+    else look();
+}
+
+static const Program *numbered(unsigned number) {
+    for (const Program &p : g_all)
+        if (programs::number_of(p.path) == number) return &p;
+    return nullptr;
+}
+
+void launch(unsigned program) {
+    if (const Program *p = numbered(program)) programs::start(*p);
+}
+
+void pin(unsigned program, bool on) {
+    std::erase_if(g_pins, [&](const std::wstring &p) { return programs::number_of(p) == program; });
+    if (const Program *p = numbered(program); p && on) g_pins.push_back(p->path);
+    programs::set_pins(g_pins);
 }
 
 void toggle() {

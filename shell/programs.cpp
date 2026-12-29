@@ -174,7 +174,7 @@ int start(const wchar_t *path) {
     return ShellExecuteExW(&info) ? 0 : 1;
 }
 
-static std::string utf8(const std::wstring &s) {
+std::string utf8(const std::wstring &s) {
     std::string out(static_cast<size_t>(WideCharToMultiByte(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0, nullptr, nullptr)), 0);
     WideCharToMultiByte(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), static_cast<int>(out.size()), nullptr, nullptr);
     return out;
@@ -191,6 +191,12 @@ static std::string pixels(const std::wstring &path) {
         list->GetIcon(info.iIcon, ILD_NORMAL, &icon);
         list->Release();
     }
+    std::string out = pixels(icon);
+    if (icon) DestroyIcon(icon);
+    return out;
+}
+
+std::string pixels(HICON icon) {
     ICONINFO parts{};
     std::string out = "0 ";
     if (!icon || !GetIconInfo(icon, &parts)) return out;
@@ -213,17 +219,19 @@ static std::string pixels(const std::wstring &path) {
     }
     DeleteObject(parts.hbmColor);
     DeleteObject(parts.hbmMask);
-    DestroyIcon(icon);
     return out;
 }
 
-bool write(const std::wstring &file) {
+static std::string list(const std::vector<Program> &found) {
     std::string all;
-    std::unique_ptr<std::vector<Program>> found(find());
-    for (const Program &p : *found) {
+    for (const Program &p : found) {
         if (command(p.path, p.place).first.empty()) continue;
         all += utf8(p.path + L"\t" + p.name + L"\t" + p.target) + "\t" + pixels(p.path) + "\n";
     }
+    return all;
+}
+
+static bool save(const std::wstring &file, const std::string &all) {
     HANDLE h = CreateFileW(file.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
     if (h == INVALID_HANDLE_VALUE) return false;
     DWORD done = 0;
@@ -289,6 +297,31 @@ int list_for_android() {
     CloseHandle(f);
     // The app may read the old one meanwhile: it never sees half a list.
     return ok && MoveFileExW(part.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING) ? 0 : 1;
+}
+
+bool write(const std::wstring &file) {
+    std::unique_ptr<std::vector<Program>> found(find());
+    return save(file, list(*found));
+}
+
+// Another file each time, of a few: the page may still be reading the last one.
+bool to_page(const wchar_t *what, const std::string &text) {
+    static LONG count;
+    wchar_t dir[MAX_PATH] = L"";
+    GetTempPathW(MAX_PATH, dir);
+    const std::wstring file = std::wstring(dir) + L"pnt" + what + std::to_wstring(InterlockedIncrement(&count) & 7) + L".txt";
+    return save(file, text) && ui::to_android(what, file.c_str());
+}
+
+bool to_page(const std::vector<Program> &found) { return to_page(L"programs", list(found)); }
+
+unsigned number_of(const std::wstring &path) {  // FNV-1a, of a to z for A to Z
+    unsigned n = 2166136261u;
+    for (wchar_t c : path) {
+        if (c >= L'A' && c <= L'Z') c += L'a' - L'A';
+        for (int byte : {0, 8}) n = (n ^ (c >> byte & 0xFF)) * 16777619u;
+    }
+    return n;
 }
 
 std::vector<std::wstring> pins() {

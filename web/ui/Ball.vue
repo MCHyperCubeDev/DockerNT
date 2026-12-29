@@ -11,14 +11,19 @@ import {Border, Button, Flyout, StackPanel, TextBlock, ToggleSwitch} from 'winui
 const kSize = 52, kEdge = 6, kStill = 6;  // pixels: how large it is, how far from the side, and how far a click may move
 const keys = document.getElementById('keys');
 
+// The desktop, or a tab of the browser to each program (gateway.py: /apps and /app/...).
+const tab = location.pathname.startsWith('/app/');
+
 // ---- where it is ----
+const kBar = tab ? 0 : 48;  // the taskbar (Taskbar.vue), which it does not rest on
+const lowest = () => innerHeight - kBar - kSize;
 const clamp = (v, least, most) => Math.max(least, Math.min(Math.max(least, most), v));
 const place = reactive({right: true, down: 0.4, x: 0, y: 0});
 try { Object.assign(place, JSON.parse(localStorage.getItem('dockernt-ball') ?? '{}')); } catch { /* there is no storage */ }
 const dragged = ref(false), open = ref(false), quiet = ref(false), panel = ref(), ball = ref();
 function settle() {
   place.x = place.right ? innerWidth - kSize - kEdge : kEdge;
-  place.y = clamp((innerHeight - kSize) * place.down, kEdge, innerHeight - kSize - kEdge);
+  place.y = clamp(lowest() * place.down, kEdge, lowest() - kEdge);
 }
 settle();
 addEventListener('resize', settle);
@@ -52,7 +57,7 @@ function up(event) {
   if (!dragged.value) return;
   dragged.value = false;
   place.right = place.x + kSize / 2 > innerWidth / 2;
-  place.down = clamp(place.y / Math.max(1, innerHeight - kSize), 0, 1);
+  place.down = clamp(place.y / Math.max(1, lowest()), 0, 1);
   settle();
   try { localStorage.setItem('dockernt-ball', JSON.stringify({right: place.right, down: place.down})); } catch { /* there is no storage */ }
 }
@@ -76,8 +81,6 @@ function close() {
 }
 
 const full = ref(false), can = document.fullscreenEnabled;
-// The desktop, or a tab of the browser to each program (gateway.py: /apps and /app/...).
-const tab = location.pathname.startsWith('/app/');
 const go = path => location.assign(path);
 document.addEventListener('fullscreenchange', () => { full.value = !!document.fullscreenElement; });
 async function toggle_full() {

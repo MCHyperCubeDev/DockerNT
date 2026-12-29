@@ -24,6 +24,8 @@ announces its picture, which comes like the others but with the highest bit of t
 session's own lines with a 1 or a 0 in front: with a 1 they count from the next picture of the desktop on. So does "W", which says
 where the windows are, for what the page shows before the server has done it (ahead.js).
 
+What the page's taskbar shows is JSON: bar.py.
+
 Each program can have a tab of the browser to itself instead: apps.py. "/app/..." shows one window, over a WebSocket like the desktop's.
 
 Programs that use Direct3D are drawn by the browser's GPU, while it has one. pntgpu (driver/webgpu), a process for each such
@@ -54,6 +56,7 @@ import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import bar
 from apps import Apps
 
 HERE = Path(__file__).resolve().parent
@@ -678,6 +681,7 @@ class Gateway:
         listens = False
         saving = False          # the browser pays for what it gets: fewer pictures
         wake = asyncio.Event()
+        taskbar = None if tab else bar.Bar(self.name, session, web)
 
         if not tab:
             await session.send('L')
@@ -724,6 +728,10 @@ class Gateway:
                         await web.send('m')
                     elif line[:2] in ('k ', 'q ', 'p ', 'w ', 'n ', 'x '):
                         await web.send(line)
+                    elif taskbar:
+                        await taskbar.told(line)
+                if taskbar:
+                    await taskbar.flush()
                 wake.set()
             return False
 
@@ -753,6 +761,8 @@ class Gateway:
                         tab.listens = listens
                     if listens and not session.sound:
                         await session.send('S')
+                elif taskbar and bar.ALLOWED.fullmatch(text):
+                    await session.send(text)
                 elif ALLOWED.fullmatch(text):
                     if tab:
                         if text[0] in 'fktp' or text[0] == 'm' and not text.endswith(' 0'):
@@ -886,6 +896,8 @@ class Gateway:
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             gpus.stop()
+            if taskbar:
+                taskbar.stop()
             session.close()
             if packer:
                 packer.close()

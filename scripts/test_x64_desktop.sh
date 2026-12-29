@@ -17,7 +17,7 @@ picture sound --run 'rundll32.exe shell32.dll,Control_RunDLL mmsys.cpl' --wait 3
 # It would stay in front of what comes next: a dialog has no place on the taskbar.
 ./scripts/desktop_picture.py test "$dir/out/end.png" --wait 4 --settle 0 --run $'taskkill.exe\t/f\t/im\trundll32.exe' > /dev/null 2>&1
 picture volume --run SndVol.exe --title Speakers --wait 30 --settle 4
-picture start --settle 0 --input 'k 91 1' --input 'k 91 0'
+# The taskbar and Start are the page's: tests/x64/desktop/windows.mjs.
 ./scripts/crashes_x64.sh "$dir/out/desktop.log"
 [[ $failed == 0 ]] || tail -120 "$dir/out/desktop.log" | cut -c1-300
 exit $failed
