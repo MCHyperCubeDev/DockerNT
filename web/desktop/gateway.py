@@ -65,6 +65,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import bar
+import direct
 from apps import Apps
 
 HERE = Path(__file__).resolve().parent
@@ -739,7 +740,8 @@ class Gpus:
 class Gateway:
     PAGES = {'/': ('index.html', 'text/html; charset=utf-8'), '/desktop.js': ('desktop.js', SCRIPT), '/gpu.js': ('gpu.js', SCRIPT),
              '/apps': ('apps.html', 'text/html; charset=utf-8'), '/app.js': ('app.js', SCRIPT), '/sound.js': ('sound.js', SCRIPT), '/voice.js': ('voice.js', SCRIPT),
-             '/ahead.js': ('ahead.js', SCRIPT), '/scroll.js': ('scroll.js', SCRIPT)}
+             '/ahead.js': ('ahead.js', SCRIPT), '/scroll.js': ('scroll.js', SCRIPT),
+             '/direct': ('direct.html', 'text/html; charset=utf-8'), '/direct.js': ('direct.js', SCRIPT)}
 
     def __init__(self, name, password, secure, cookie=None):
         self.name, self.password, self.secure = name, password, secure
@@ -828,6 +830,8 @@ class Gateway:
             if not sounds:
                 return await self.answer(writer, 404)
             return await self.upgrade(writer, headers) and await sounds.listen(WebSocket(reader, writer))
+        if path == '/direct/session':  # it is only looked whether there is a better way: direct.py
+            return await self.upgrade(writer, headers) and await direct.look(WebSocket(reader, writer))
         if path.startswith('/gpu/'):
             return await self.gpu(reader, writer, headers, path[5:])
         if self.name and (path == '/apps/session' or path.startswith('/app/') and path.endswith('/session')):
