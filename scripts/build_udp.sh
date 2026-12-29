@@ -5,6 +5,7 @@ cd "$(dirname "$0")/../web/udp"
 out=../../build/linux-x64
 mkdir -p "$out"
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags '-s -w' -o "$out/pntudp" .
+CGO_ENABLED=0 go build -trimpath -o "$out/relay" ./relay  # for tests/x64/desktop/udp.mjs
 {
     printf 'Go\n\n'
     cat "$(go env GOROOT)/LICENSE"

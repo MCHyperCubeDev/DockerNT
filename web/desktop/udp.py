@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 from direct import SERVERS
+from relay import Relay
 
 HERE = Path(__file__).resolve().parent
 PROGRAM = next((str(f) for f in (HERE.parents[1] / 'pntudp', HERE.parents[1] / 'build/linux-x64/pntudp') if os.access(f, os.X_OK)), None)
@@ -21,9 +22,16 @@ SMALL, PICTURES = 0, 1    # the two connections
 
 
 class Udp:
+    relay = None   # one for all of them, since it is counted
+
     @classmethod
     def possible(cls):
         return bool(PROGRAM) and os.environ.get('WEBNT_UDP') != '0'
+
+    @classmethod
+    def the_relay(cls):
+        cls.relay = cls.relay or Relay()
+        return cls.relay
 
     def __init__(self, tell, take, changed):
         """tell: takes a line for the page; take: what is small that came from it; changed: is called when a connection comes or goes."""
@@ -33,13 +41,18 @@ class Udp:
         self.lately = [collections.deque(maxlen=40), collections.deque(maxlen=40)]  # the same, for 10 seconds
         self.since = [0.0, 0.0]
         self.process = self.reading = None
+        self.relayed = [False, False]
         self.starting = asyncio.Lock()
 
     async def start(self):
         async with self.starting:
-            if self.process:
+            if self.process and self.process.returncode is None:
                 return
+            if self.reading:
+                await asyncio.gather(self.reading, return_exceptions=True)
+            relays = await self.the_relay().there()
             self.process = await asyncio.create_subprocess_exec(PROGRAM, ','.join(SERVERS), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
+            self.give(0, 't', json.dumps(relays).encode())
             self.reading = asyncio.ensure_future(self.read())
 
     async def heard(self, text):
@@ -52,7 +65,8 @@ class Udp:
         except ValueError:
             return
         with contextlib.suppress(OSError):  # then there is only TCP
-            await self.start()
+            if kind == 'o':
+                await self.start()
             self.give(int(number), kind, (str(what) if kind == 'o' else json.dumps(what)).encode())
 
     def give(self, side, kind, body):
@@ -74,6 +88,14 @@ class Udp:
                     if not self.up[side]:
                         self.up[side], self.since[side] = True, time.monotonic()
                         self.changed()
+                elif kind == 'r':  # so many bytes through the relay, both ways, since the last time
+                    count, still = struct.unpack('<QB', body)
+                    if self.relayed[side] != bool(still):
+                        self.relayed[side] = bool(still)
+                        if side == SMALL:
+                            await self.tell(f'~ r {still}')
+                    if not self.the_relay().used(count):
+                        self.process.kill()  # the page tries again, and then there is none
                 elif kind == 'd':
                     self.up[side] = False
                     self.changed()
@@ -83,6 +105,7 @@ class Udp:
         except asyncio.IncompleteReadError:
             pass
         finally:
+            self.relayed = [False, False]
             if any(self.up):
                 self.up = [False, False]
                 self.changed()

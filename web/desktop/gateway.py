@@ -967,7 +967,7 @@ class Gateway:
                 return await self.answer(writer, 404)
             return await self.upgrade(writer, headers) and await sounds.listen(WebSocket(reader, writer))
         if path == '/direct/session':  # it is only looked whether there is a better way: direct.py
-            return await self.upgrade(writer, headers) and await direct.look(WebSocket(reader, writer))
+            return await self.upgrade(writer, headers) and await direct.look(WebSocket(reader, writer), udp.Udp.the_relay())
         if path.startswith('/gpu/'):
             return await self.gpu(reader, writer, headers, path[5:])
         if self.name and (path == '/apps/session' or path.startswith('/app/') and path.endswith('/session')):

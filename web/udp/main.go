@@ -4,9 +4,10 @@
 // There are two connections, so that nothing small waits behind pictures: 0 for what is small, with the sound, and 1 for pictures.
 // Descriptor 0 has messages from the gateway, and 1 those for it: u32 bytes that follow, little-endian; u8 connection; u8 kind; the rest.
 //
-//	to us:    'o' the page's offer (SDP); 'c' one of its addresses (JSON); 's' something small; 'a' sound; 'p' a picture: u32 number, bytes
+//	to us:    't' relays that we may use (JSON, as WebRTC has them), before all else; 'o' the page's offer (SDP); 'c' one of its addresses (JSON); 's' something small; 'a' sound; 'p' a picture: u32 number, bytes
 //	from us:  'o' our answer; 'c' one of our addresses; 's' something small from the page; 'u' it is there, and for how many ms a packet
-//	          is under way there and back; 'd' nothing has come for a while
+//	          is under way there and back; 'd' nothing has come for a while; 'r' every second while the connection uses a relay, and once after
+//	          that: u64 bytes that went through it, both ways; u8 whether it still does
 //
 // On the way pictures are in pieces: u32 number, u32 bytes of all of it, u32 where this begins. On the channel "b" is the
 // time, which the page sends back: so both sides know that the other is there.
@@ -71,10 +72,10 @@ func (s *side) close() {
 
 var begin = time.Now()
 
-func connect(api *webrtc.API, servers []string, number byte, offer string, o *out) (*side, error) {
-	config := webrtc.Configuration{}
-	for _, one := range servers {
-		config.ICEServers = append(config.ICEServers, webrtc.ICEServer{URLs: []string{"stun:" + one}})
+func connect(api *webrtc.API, servers []webrtc.ICEServer, number byte, offer string, o *out) (*side, error) {
+	config := webrtc.Configuration{ICEServers: servers}
+	if os.Getenv("WEBNT_UDP_RELAYED") != "" { // for tests
+		config.ICETransportPolicy = webrtc.ICETransportPolicyRelay
 	}
 	peer, err := api.NewPeerConnection(config)
 	if err != nil {
@@ -136,7 +137,9 @@ func connect(api *webrtc.API, servers []string, number byte, offer string, o *ou
 		return nil, err
 	}
 	go func() {
-		for range time.Tick(beat) {
+		counted, relayed := uint64(0), false
+		for n := 1; ; n++ {
+			time.Sleep(beat)
 			if peer.ConnectionState() == webrtc.PeerConnectionStateClosed {
 				return
 			}
@@ -149,6 +152,20 @@ func connect(api *webrtc.API, servers []string, number byte, offer string, o *ou
 			if lost {
 				o.say(number, 'd', nil)
 			}
+			if n%4 == 0 {
+				ice := peer.SCTP().Transport().ICETransport()
+				all := total(peer)
+				pair, _ := ice.GetSelectedCandidatePair()
+				through := pair != nil && pair.Local != nil && pair.Local.Typ == webrtc.ICECandidateTypeRelay
+				if through || relayed { // what went before it was noticed counts as well
+					still := byte(0)
+					if through {
+						still = 1
+					}
+					o.say(number, 'r', append(binary.LittleEndian.AppendUint64(nil, all-counted), still))
+				}
+				counted, relayed = all, through
+			}
 			// Not onto what waits already: they would all come at once later.
 			if channel := s.channels['b']; channel.ReadyState() == webrtc.DataChannelStateOpen && channel.BufferedAmount() < 1<<16 {
 				channel.Send(binary.LittleEndian.AppendUint64(nil, uint64(time.Since(begin))))
@@ -156,6 +173,18 @@ func connect(api *webrtc.API, servers []string, number byte, offer string, o *ou
 		}
 	}()
 	return s, nil
+}
+
+// Bytes that went either way so far, with what each packet needs around it.
+func total(peer *webrtc.PeerConnection) (all uint64) {
+	const around = 28 + 36 // IP and UDP, and what the relay adds
+	for _, one := range peer.GetStats() {
+		if t, ok := one.(webrtc.TransportStats); ok {
+			bytes := t.BytesSent + t.BytesReceived
+			all += bytes + bytes/1000*around
+		}
+	}
+	return all
 }
 
 func (s *side) send(kind byte, body []byte) {
@@ -189,9 +218,11 @@ func main() {
 	settings.SetSCTPMaxReceiveBufferSize(1 << 20)
 	settings.SetIncludeLoopbackCandidate(os.Getenv("WEBNT_UDP_LOOPBACK") != "") // for tests
 	api := webrtc.NewAPI(webrtc.WithSettingEngine(settings))
-	var servers []string
+	var servers, relays []webrtc.ICEServer
 	if len(os.Args) > 1 && os.Args[1] != "" {
-		servers = strings.Split(os.Args[1], ",")
+		for _, one := range strings.Split(os.Args[1], ",") {
+			servers = append(servers, webrtc.ICEServer{URLs: []string{"stun:" + one}})
+		}
 	}
 	o, in := &out{to: bufio.NewWriterSize(os.Stdout, 1<<16)}, bufio.NewReaderSize(os.Stdin, 1<<16)
 	var sides [2]*side
@@ -210,10 +241,14 @@ func main() {
 			return
 		}
 		switch s := sides[number]; kind {
+		case 't':
+			if json.Unmarshal(body, &relays) != nil {
+				relays = nil
+			}
 		case 'o': // also when the page tries again
 			s.close()
 			sides[number] = nil
-			made, err := connect(api, servers, number, string(body), o)
+			made, err := connect(api, append(append([]webrtc.ICEServer{}, servers...), relays...), number, string(body), o)
 			if err != nil {
 				os.Stderr.WriteString("pntudp: " + err.Error() + "\n")
 				early[number] = nil

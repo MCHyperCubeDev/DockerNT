@@ -1,5 +1,5 @@
 """Whether a browser and this computer can reach each other with UDP, past whatever is between them: what WebRTC and VPNs such as
-Tailscale need, to do without TCP. Only a look at it (/direct): nothing of the desktop goes that way.
+Tailscale need, to do without TCP. Only a look at it (/direct): the desktop goes that way by udp.py.
 
 A server on the Internet (STUN, RFC 8489) tells both sides from which address their packets come. Then both send to the other's until
 something gets through, as WebRTC does it (ICE, RFC 8445). The browser does its part by itself; this is the other one, as far as it is
@@ -17,6 +17,7 @@ import time
 import zlib
 
 SERVERS = [s for s in os.environ.get('WEBNT_STUN', 'stun.cloudflare.com:3478,stun.l.google.com:19302').split(',') if s]
+ALSO = [] if 'WEBNT_STUN' in os.environ else ['stun.cloudflare.com:443']  # for the browser: some networks do not let it reach the others
 MAGIC = 0x2112A442
 REQUEST, SUCCESS = 0x0001, 0x0101
 USERNAME, INTEGRITY, MAPPED, PRIORITY, FINGERPRINT, CONTROLLED = 0x0006, 0x0008, 0x0020, 0x0024, 0x8028, 0x8029
@@ -136,8 +137,8 @@ def own(family, there):
             return None
 
 
-async def look(web):
-    """web: the connection to the page (gateway.py, WebSocket)."""
+async def look(web, relay):
+    """web: the connection to the page (gateway.py, WebSocket); relay: relay.py."""
     name, password = secrets.token_hex(4), secrets.token_hex(16)
     sides, tasks = [], set()
     peer, reached = {}, asyncio.get_running_loop().create_future()
@@ -199,13 +200,17 @@ async def look(web):
                 continue
             sides.append((side, family))
             begin(listen(side))
-        await say(name=name, password=password, servers=SERVERS)
+        await say(name=name, password=password, servers=SERVERS + ALSO)
 
         async def ours():
             found = await asyncio.gather(*(gather(side, family) for side, family in sides))
             four = next((f for f, (_, family) in zip(found, sides) if family == socket.AF_INET), {})
             await say(udp=four.get('udp', False), steady=four.get('steady'), open=four.get('inside', False), six=any(f['udp'] for f, (_, family) in zip(found, sides) if family == socket.AF_INET6))
+        async def relays():
+            there = bool(await relay.there())
+            await say(relay=('yes' if there else 'full' if relay.bytes >= relay.most > 0 else 'no') if relay.wanted else 'off', relayed=relay.bytes)
         begin(ours())
+        begin(relays())
         begin(measure())
         count = 0
         while (text := await web.receive()) is not None:

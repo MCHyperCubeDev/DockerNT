@@ -295,7 +295,7 @@ same sound, and what comes first is played. Programs that record get silence the
 
 On TCP one lost packet holds up what comes after it. So the page and the gateway also try to reach each other with UDP, by
 WebRTC data channels: `pntudp` (`web/udp`, with [pion](https://github.com/pion/webrtc)) is the server's end, which `udp.py` starts for each page,
-and `udp.js` the browser's. Both only send outwards and ask a public STUN server for their own address, so that no port has to be open; there is no relay. TCP
+and `udp.js` the browser's. Both only send outwards and ask a public STUN server for their own address, so that no port has to be open. TCP
 stays, and carries everything until there is a way over UDP, and again when it ends:
 
 - Keys, the mouse, touches and small messages go both ways at once. They are numbered, and what comes first counts.
@@ -303,6 +303,10 @@ stays, and carries everything until there is a way over UDP, and again when it e
   over TCP stopped, and asks for it again as soon as nothing comes over UDP.
 - Pictures go over a connection of their own, unless TCP is faster. One that does not arrive in 1.5 seconds more than usual goes again
   over TCP, as do the next 30 seconds. The page draws all of them in their order.
+
+Many mobile networks give each connection another port, so that the two do not find each other. For them `pntudp` can use a relay (TURN), if there is
+one: `relay.py`. Only the server knows how to get into it; the browser sends to its address as it would to the server's. What goes through it is
+counted in both directions, and at the month's limit it is given up for TCP.
 
 What programs draw with the browser's graphics card (`/gpu`), videos among it, still goes over TCP only. The page `/direct` (`direct.py`) shows whether
 there can be a way over UDP, and how fast and even it is.
