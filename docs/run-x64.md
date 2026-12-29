@@ -64,7 +64,7 @@ Sound keeps its pitch where the network is uneven.
 
 Ctrl with the wheel does not enlarge the page: over the desktop it goes to Windows.
 
-Sound and input go over UDP where this device and the server reach each other that way, which waits less for lost packets, and over
+The pictures go over TCP: over UDP they came several times as slowly. Sound and input go over UDP where this device and the server reach each other that way, which waits less for lost packets, and over
 TCP otherwise; the floating ball says which it is. For that both ask Cloudflare's and Google's public STUN servers for their own address. `?udp=0` at the end of
 the page's address, `DOCKERNT_UDP=0` in the server's environment, or the page of the settings, turns it off. In Docker's own network only TCP is let in, so from other devices it is mostly TCP there; `--network host`, or running directly, lets UDP through in a local network. The address `/direct`, after logging in, shows whether UDP gets through.
 
