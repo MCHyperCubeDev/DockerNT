@@ -69,6 +69,12 @@ void context_to_uc(const Context& c, ucontext_t* uc) {
 
 // Only ARM64 processors come without instructions Windows needs, and the tracing in debug.cpp knows only their code.
 bool old_cpu() { return false; }
+bool no_atomics() { return false; }
+std::vector<u32> replace_atomics(u8*, u32, const std::vector<std::pair<u32, u32>>&, const std::vector<u32>&, u32) { return {}; }
+void pieces_mapped(u64, u64) {}
+void pieces_unmapped(u64) {}
+void leave_piece(ucontext_t*) {}
+void leave_detour(ucontext_t*, bool) {}
 unsigned long processor_features() { return 0; }
 void take_atomics_away(void*, size_t) {}
 void debug_image_mapped(const std::string&, u64) {}

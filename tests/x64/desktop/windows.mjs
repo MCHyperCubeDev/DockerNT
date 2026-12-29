@@ -160,7 +160,7 @@ try {
   await page.waitForTimeout(1500);
   console.log('ok      a button puts its window away and brings it');
   let x = window[Math.floor(window.length / 2)][0] + 250;
-  let y = window[0][1] + 10;  // its caption, which is white too
+  let y = window[0][1] - 15;  // its caption, a grey strip above the white of the menu
   await page.mouse.move(x, y);
   await page.mouse.down();
   let worst = 0, places = new Set(), looks = 0, begun = bytes, apart = 0, late = 0;

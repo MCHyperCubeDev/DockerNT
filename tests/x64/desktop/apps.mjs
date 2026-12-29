@@ -117,7 +117,7 @@ try {
 
   await notepad.reload();
   await until('reloading does not start it again', async () => await pixel(notepad, 400, 300) === '32,64,192,255');
-  assert.equal(told.split('start\tC:\\menu\\Notepad.lnk').length, 2);
+  assert.equal(told.split('launch\tC:\\menu\\Notepad.lnk').length, 2);
 
   await Promise.all([explorer.waitForEvent('close'), explorer.keyboard.press('F4')]);
   console.log('ok      a tab closes with its program, and does not show an older window of it');

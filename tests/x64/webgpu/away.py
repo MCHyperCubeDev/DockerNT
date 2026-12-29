@@ -13,7 +13,7 @@ import sys
 import time
 
 LIBC = ctypes.CDLL(None)
-AT = {name: i * 4 for i, name in enumerate(('head', 'tail', 'completed', 'sleeping', 'waiting', 'lost', 'ready'))} | {'left': 232}  # Header, driver/common/protocol.hpp
+AT = {name: i * 4 for i, name in enumerate(('head', 'tail', 'completed', 'sleeping', 'waiting', 'lost', 'ready'))} | {'left': 240}  # Header, driver/common/protocol.hpp
 HEADER, RING = 4096, 16 << 20
 
 
@@ -32,13 +32,22 @@ def listener(name):
     return s
 
 
+def start(program, socket_to_kernel, memory, name):
+    """As the kernel does: kSocketFd and kRingFd of driver/common/protocol.hpp."""
+    def place():
+        a, b = (os.dup2(os.dup(fd), to) for fd, to in ((socket_to_kernel.fileno(), 100), (memory, 101)))
+        os.dup2(a, 3)
+        os.dup2(b, 4)
+    return subprocess.Popen([program], stdin=subprocess.DEVNULL, preexec_fn=place, pass_fds=(3, 4), env={'WEBNT_GPU': name})
+
+
 def run(program, viewer, reads=False, late=False):
     name = f'away{os.getpid()}{viewer}{reads}{late}'
     gateway = listener(name)
     memory = os.memfd_create('ring')
     os.ftruncate(memory, HEADER + RING)
     kernel, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-    gpu = subprocess.Popen([program], stdin=theirs, stdout=memory, env={'WEBNT_GPU': name})
+    gpu = start(program, theirs, memory, name)
     theirs.close()
     shared = mmap.mmap(memory, HEADER + RING)
     address = ctypes.addressof(ctypes.c_char.from_buffer(shared))
@@ -102,7 +111,7 @@ def begin(program):
     memory = os.memfd_create('ring')
     os.ftruncate(memory, HEADER + RING)
     kernel, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-    gpu = subprocess.Popen([program], stdin=theirs, stdout=memory, env={'WEBNT_GPU': name})
+    gpu = start(program, theirs, memory, name)
     theirs.close()
     gateway.accept()[0].close()
     gateway.close()
@@ -126,7 +135,7 @@ def closes(program, code, left):
     memory = os.memfd_create('ring')
     os.ftruncate(memory, HEADER + RING)
     kernel, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-    gpu = subprocess.Popen([program], stdin=theirs, stdout=memory, env={'WEBNT_GPU': name})
+    gpu = start(program, theirs, memory, name)
     theirs.close()
     shared = mmap.mmap(memory, HEADER + RING)
     get = lambda what: struct.unpack_from('<I', shared, AT[what])[0]  # noqa: E731

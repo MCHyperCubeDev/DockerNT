@@ -101,7 +101,7 @@ class Apps:
             try:
                 self.session = self.connect(self.gateway.name)
                 await self.session.send('z 0 0')
-                await self.session.send('r\tpntshell.exe\tprograms')
+                await self.session.send('r\tpntshell.exe\tlist')
                 await self.session.send('r\tpntshell.exe\twallpaper')  # stays, and tells of each new one
             except OSError:
                 self.session = None
@@ -307,7 +307,7 @@ class Apps:
         self.waiting.append(claim)
         gone = asyncio.ensure_future(self.gone(tab.web))
         try:
-            await self.session.send(f'r\tpntshell.exe\tstart\t{program["path"]}')
+            await self.session.send(f'r\tpntshell.exe\tlaunch\t{program["path"]}')
             done, _ = await asyncio.wait([claim[1], gone], timeout=SLOW, return_when=asyncio.FIRST_COMPLETED)
             if not done:
                 await self.say(tab, 'P')

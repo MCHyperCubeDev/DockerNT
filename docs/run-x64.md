@@ -11,6 +11,8 @@ first time, and is kept in a Docker volume, `webnt-data`, or directly in `~/.loc
 
 All of them need a license for Windows 11.
 
+The kernel and the shell have what PocketNT 0.2.6 changed (CHANGELOG.md).
+
 ## Start
 
 |  | With Docker | Directly |
