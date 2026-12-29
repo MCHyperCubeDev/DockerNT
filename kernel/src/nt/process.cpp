@@ -5,6 +5,7 @@
 #include <unistd.h>
 
 #include "../boot.hpp"
+#include "../arch/cpu.hpp"
 #include "../image.hpp"
 #include "../hostinfo.hpp"
 #include "../fs.hpp"
@@ -409,6 +410,9 @@ NTSYS(NtQueryInformationThread) {
             if (!cpu || !AddressSpace::get().readable(cpu, 4 + kSize)) return st::NOT_SUPPORTED;
             const u32 flags = *gp<u32>(buf);
             std::memcpy(gp<void>(buf), gp<void>(cpu + 4), kSize);
+            // On x64 the processor has them while the thread is in that code.
+            if (Context now; arch::kMachine == IMAGE_FILE_MACHINE_AMD64 && th.get() != t_self && nt_success(thread_context(*th, now)))
+                arch::to_x86(now, gp<u8>(buf));
             *gp<u32>(buf) = flags;
             if (ret) *ret = kSize;
             return st::SUCCESS;
@@ -511,6 +515,9 @@ NTSYS(NtSetInformationThread) {
         if (c.arg32(3) != kSize) return st::INFO_LENGTH_MISMATCH;
         const u64 cpu = *gp<u64>(th->teb + 0x1488), from = c.arg(2);
         if (!cpu || !AddressSpace::get().writable(cpu, 4 + kSize)) return st::NOT_SUPPORTED;
+        if (Context now; arch::kMachine == IMAGE_FILE_MACHINE_AMD64 && th.get() != t_self && nt_success(thread_context(*th, now)) &&
+            arch::from_x86(gp<u8>(from), now))
+            return set_thread_context(*th, now);
         static constexpr struct { u32 flag, at, end; } kParts[] = {
             {1, 0xB4, 0xCC}, {2, 0x9C, 0xB4}, {4, 0x8C, 0x9C}, {8, 0x1C, 0x8C}, {0x10, 0x04, 0x1C}, {0x20, 0xCC, kSize}};
         for (auto& part : kParts)

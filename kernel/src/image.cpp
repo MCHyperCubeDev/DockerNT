@@ -83,8 +83,11 @@ bool x86_allowed() {
         return v && *v == '0';
     }();
     if (off) return false;
+    // What runs their code: Microsoft's translator, or the few functions that switch an x64 processor to it and back.
+    constexpr const char16_t* kCpu = arch::kMachine == IMAGE_FILE_MACHINE_ARM64 ? u"\\??\\C:\\Windows\\System32\\xtajit.dll"
+                                                                                : u"\\??\\C:\\Windows\\System32\\wow64cpu.dll";
     // Only a yes is kept: the app can add these files while programs run, ntdll.dll as the last one.
-    for (const char16_t* f : {u"\\??\\C:\\Windows\\SysWOW64\\ntdll.dll", u"\\??\\C:\\Windows\\System32\\xtajit.dll"}) {
+    for (const char16_t* f : {u"\\??\\C:\\Windows\\SysWOW64\\ntdll.dll", kCpu}) {
         ResolvedPath rp;
         if (!nt_success(resolve_nt_path(f, rp)) || !rp.exists) return false;
     }

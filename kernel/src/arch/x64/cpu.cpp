@@ -2,14 +2,20 @@
 #include "../cpu.hpp"
 
 #include <asm/prctl.h>
+#include <asm/ldt.h>
 #include <signal.h>
+#include <sys/auxv.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <mutex>
+#include <vector>
 
 #include "../../debug.hpp"
 #include "../../image.hpp"
@@ -19,7 +25,13 @@
 #include "../../vm.hpp"
 #include "../syscall_stubs.hpp"
 
-extern "C" [[noreturn]] void pn_enter(const pn::arch::Start* s);
+extern "C" {
+[[noreturn]] void pn_enter(const pn::arch::Start* s);
+void pn_signal(int, siginfo_t*, void*);
+// For enter_regs.S.
+void (*pn_handlers[65])(int, siginfo_t*, void*);
+unsigned char pn_fs_mode = 0;  // 0: no 32-bit code here
+}
 
 namespace pn {
 
@@ -31,7 +43,10 @@ constexpr size_t kFxsave = 416;            // of the 512 bytes; Linux keeps note
 constexpr int kGregs[] = {REG_RAX, REG_RCX, REG_RDX, REG_RBX, REG_RSP, REG_RBP, REG_RSI, REG_RDI,
                           REG_R8,  REG_R9,  REG_R10, REG_R11, REG_R12, REG_R13, REG_R14, REG_R15};  // as CONTEXT has them
 constexpr int kRsp = 4;                    // of these: belongs to CONTEXT_CONTROL
+constexpr u16 kCs64 = 0x33, kCs32 = 0x23;  // Linux has the same selectors as Windows
 u64& greg(ucontext_t* uc, int r) { return reinterpret_cast<u64&>(uc->uc_mcontext.gregs[r]); }
+u16 cs_of(const ucontext_t* uc) { return static_cast<u16>(uc->uc_mcontext.gregs[REG_CSGSFS]); }
+void set_cs(ucontext_t* uc, u16 cs) { greg(uc, REG_CSGSFS) = (greg(uc, REG_CSGSFS) & ~0xFFFFull) | cs; }
 }  // namespace
 static_assert(offsetof(arch::Start, sp) == 64 && offsetof(arch::Start, pc) == 72 && offsetof(arch::Start, frame) == 80);
 
@@ -42,7 +57,7 @@ void context_from_uc(const ucontext_t* ucc, Context& c) {
     for (int i = 0; i < 16; ++i) (&c.Rax)[i] = greg(uc, kGregs[i]);
     c.Rip = greg(uc, REG_RIP);
     c.EFlags = static_cast<u32>(greg(uc, REG_EFL));
-    c.SegCs = 0x33, c.SegSs = c.SegDs = c.SegEs = c.SegGs = 0x2B, c.SegFs = 0x53;
+    c.SegCs = cs_of(uc), c.SegSs = c.SegDs = c.SegEs = c.SegGs = 0x2B, c.SegFs = 0x53;
     c.MxCsr = 0x1F80;
     if (auto* f = uc->uc_mcontext.fpregs) {
         std::memcpy(c.FltSave, f, kFxsave);
@@ -59,6 +74,7 @@ void context_to_uc(const Context& c, ucontext_t* uc) {
         greg(uc, REG_RSP) = c.Rsp;
         greg(uc, REG_RIP) = c.Rip;
         greg(uc, REG_EFL) = (greg(uc, REG_EFL) & ~kFlags) | (c.EFlags & kFlags);
+        if (g_wow) set_cs(uc, (c.SegCs | 3) == kCs32 ? kCs32 : kCs64);
     }
     if ((fl & CONTEXT_FLOATING_POINT) == CONTEXT_FLOATING_POINT)
         if (auto* f = uc->uc_mcontext.fpregs) {
@@ -87,7 +103,7 @@ void merge_context(const Context& from, Context& to) {
     if ((fl & CONTEXT_INTEGER) == CONTEXT_INTEGER)
         for (int i = 0; i < 16; ++i)
             if (i != kRsp) (&to.Rax)[i] = (&from.Rax)[i];
-    if ((fl & CONTEXT_CONTROL) == CONTEXT_CONTROL) to.Rsp = from.Rsp, to.Rip = from.Rip, to.EFlags = from.EFlags;
+    if ((fl & CONTEXT_CONTROL) == CONTEXT_CONTROL) to.Rsp = from.Rsp, to.Rip = from.Rip, to.EFlags = from.EFlags, to.SegCs = from.SegCs;
     if ((fl & CONTEXT_FLOATING_POINT) == CONTEXT_FLOATING_POINT) {
         std::memcpy(to.FltSave, from.FltSave, sizeof to.FltSave);
         to.MxCsr = from.MxCsr;
@@ -134,9 +150,133 @@ std::optional<u32> service_of_trap(const ucontext_t* uc) {
     return static_cast<u32>(uc->uc_mcontext.gregs[REG_RAX]) & 0xFFFF;
 }
 
+// ---- 32-bit programs ------------------------------------------------------------------------
+// The processor runs their code itself. wow64cpu.dll jumps there and back between two code segments that Linux has, too, with the
+// same selectors. In that code FS leads to the 32-bit TEB, but Linux' libraries have their own thread's data there, and signals
+// leave FS alone. So in such a process FS is the program's from when a thread enters Windows code, in its 64-bit parts too, which
+// do not use it. The first thing after a signal is to take it back, the last to return it (enter_regs.S). Each thread has a
+// descriptor of its own in the LDT; where Linux allows none, the register's base is set without one, which only fails code that
+// loads FS itself.
+namespace {
+constexpr u8 kFsUsed = 1, kFsBase = 2, kFsNoLdt = 4;  // pn_fs_mode; kFsBase: the processor lets programs set the base
+// What enter_regs.S takes from the thread's memory, behind the 32-bit TEB.
+constexpr u32 kFsTeb = 0x3FE0, kFsSelector = 0x3FE8, kFsHost = 0x3FF0;
+std::mutex g_ldt_mu;
+std::vector<bool> g_ldt;
+
+bool set_descriptor(u32 entry, u64 base) {
+    user_desc d{};
+    d.entry_number = entry;
+    if (base) d.base_addr = static_cast<u32>(base), d.limit = 0xFFFFF, d.seg_32bit = 1, d.limit_in_pages = 1, d.useable = 1;
+    else d.read_exec_only = 1, d.seg_not_present = 1;  // which frees it
+    return syscall(SYS_modify_ldt, 0x11, &d, sizeof d) == 0;
+}
+}  // namespace
+
 // GS is Windows' on x64 and nobody's on Linux, whose libraries use FS. It stays through signals.
 void own_teb(u64 teb) {
     if (syscall(SYS_arch_prctl, ARCH_SET_GS, teb) != 0) fatal("cannot set the TEB");
+    if (!g_wow) return;
+    asm("movq %%fs:0, %0" : "=r"(*gp<u64>(teb + kFsHost)));
+    *gp<u64>(teb + kFsTeb) = teb + kWowTeb;
+    std::lock_guard lk(g_ldt_mu);
+    if (!pn_fs_mode) {
+        const u8 base = getauxval(AT_HWCAP2) & 2 /* HWCAP2_FSGSBASE */ ? kFsBase : 0;
+        const char* v = std::getenv("POCKETNT_FS");  // for tests: "ldt" as with an old Linux, "base" as without LDTs
+        const bool ldt = !(v && !std::strcmp(v, "base")) && set_descriptor(0, teb + kWowTeb);
+        if (!ldt && !base) fatal("this Linux has no way to run 32-bit programs: %s", strerror(errno));
+        pn_fs_mode = kFsUsed | (ldt ? 0 : kFsNoLdt) | (ldt && v && !std::strcmp(v, "ldt") ? 0 : base);
+        PN_INFO("[wow] FS: mode %u", pn_fs_mode);
+    }
+    if (pn_fs_mode & kFsNoLdt) {
+        *gp<u32>(teb + kFsSelector) = 0x2B;
+        return;
+    }
+    const u32 n = static_cast<u32>(std::find(g_ldt.begin(), g_ldt.end(), false) - g_ldt.begin());
+    if (n == g_ldt.size()) g_ldt.push_back(true);
+    g_ldt[n] = true;
+    if (n >= 8192 || !set_descriptor(n, teb + kWowTeb)) fatal("no descriptor for a 32-bit thread: %s", strerror(errno));
+    *gp<u32>(teb + kFsSelector) = n << 3 | 7;
+}
+
+void leave_teb(u64 teb) {
+    if (!g_wow) return;
+    syscall(SYS_arch_prctl, ARCH_SET_FS, *gp<u64>(teb + kFsHost));  // for good: this also drops the selector
+    if (pn_fs_mode & kFsNoLdt) return;
+    const u32 n = *gp<u32>(teb + kFsSelector) >> 3;
+    std::lock_guard lk(g_ldt_mu);
+    set_descriptor(n, 0);
+    g_ldt[n] = false;
+}
+
+void on_signal(int sig, void (*handler)(int, siginfo_t*, void*), int flags) {
+    pn_handlers[sig] = handler;
+    struct sigaction sa{};
+    sa.sa_flags = SA_SIGINFO | flags;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_sigaction = pn_signal;
+    sigaction(sig, &sa, nullptr);
+}
+
+namespace {
+// WOW64_CONTEXT. Of the x87 unit it has two versions, as FSAVE and as FXSAVE write it.
+struct X86Context {
+    u32 ContextFlags, Dr[6];
+    u32 Control, Status, Tag, ErrorOffset, ErrorSelector, DataOffset, DataSelector;
+    u8 Registers[80];
+    u32 Cr0NpxState;
+    u32 SegGs, SegFs, SegEs, SegDs;
+    u32 Edi, Esi, Ebx, Edx, Ecx, Eax;
+    u32 Ebp, Eip, SegCs, EFlags, Esp, SegSs;
+    u8 Fxsave[512];
+};
+static_assert(offsetof(X86Context, Control) == 0x1C && offsetof(X86Context, SegGs) == 0x8C && offsetof(X86Context, Edi) == 0x9C);
+static_assert(offsetof(X86Context, Ebp) == 0xB4 && offsetof(X86Context, Fxsave) == 0xCC && sizeof(X86Context) == 0x2CC);
+
+// Two bits a register: 3 is an empty one, and the others only say what is in them, which the processor finds out itself.
+u32 wide_tag(u8 used) {
+    u32 t = 0;
+    for (int i = 0; i < 8; ++i) t |= (used >> i & 1 ? 0u : 3u) << (2 * i);
+    return t;
+}
+}  // namespace
+
+bool to_x86(const Context& c, u8* at) {
+    if (c.SegCs != kCs32) return false;
+    X86Context x;
+    std::memcpy(&x, at, sizeof x);
+    x.Edi = u32(c.Rdi), x.Esi = u32(c.Rsi), x.Ebx = u32(c.Rbx), x.Edx = u32(c.Rdx), x.Ecx = u32(c.Rcx), x.Eax = u32(c.Rax);
+    x.Ebp = u32(c.Rbp), x.Eip = u32(c.Rip), x.SegCs = kCs32, x.EFlags = c.EFlags, x.Esp = u32(c.Rsp), x.SegSs = 0x2B;
+    x.SegGs = x.SegEs = x.SegDs = 0x2B, x.SegFs = 0x53;
+    std::memcpy(x.Fxsave, c.FltSave, kFxsave);
+    const u8* f = c.FltSave;
+    auto half = [&](int o) { u16 v; std::memcpy(&v, f + o, 2); return v; };
+    x.Control = 0xFFFF0000 | half(0), x.Status = 0xFFFF0000 | half(2), x.Tag = 0xFFFF0000 | wide_tag(f[4]);
+    std::memcpy(&x.ErrorOffset, f + 8, 4), std::memcpy(&x.DataOffset, f + 16, 4);
+    for (int i = 0; i < 8; ++i) std::memcpy(x.Registers + 10 * i, f + 32 + 16 * i, 10);
+    std::memcpy(at, &x, sizeof x);
+    return true;
+}
+
+bool from_x86(const u8* at, Context& c) {
+    if (c.SegCs != kCs32) return false;
+    X86Context x;
+    std::memcpy(&x, at, sizeof x);
+    c.ContextFlags = CONTEXT_FULL;  // `c` has the rest as it is
+    if (x.ContextFlags & 1) c.Rbp = x.Ebp, c.Rip = x.Eip, c.EFlags = x.EFlags, c.Rsp = x.Esp;
+    if (x.ContextFlags & 2) c.Rdi = x.Edi, c.Rsi = x.Esi, c.Rbx = x.Ebx, c.Rdx = x.Edx, c.Rcx = x.Ecx, c.Rax = x.Eax;
+    if (x.ContextFlags & 0x20) {
+        std::memcpy(c.FltSave, x.Fxsave, kFxsave);
+        std::memcpy(&c.MxCsr, x.Fxsave + 24, 4);
+    }
+    if (x.ContextFlags & 8) {
+        std::memcpy(c.FltSave, &x.Control, 2), std::memcpy(c.FltSave + 2, &x.Status, 2);
+        u8 used = 0;
+        for (int i = 0; i < 8; ++i) used |= ((x.Tag >> (2 * i) & 3) != 3) << i;
+        c.FltSave[4] = used;
+        for (int i = 0; i < 8; ++i) std::memcpy(c.FltSave + 32 + 16 * i, x.Registers + 10 * i, 10);
+    }
+    return true;
 }
 
 void enter(const Start& s) { pn_enter(&s); }
@@ -164,7 +304,7 @@ namespace {
 struct MachineFrame {  // as the processor pushes it: how the unwinder gets to where it was
     u64 Rip, Cs, EFlags, Rsp, Ss;
 };
-MachineFrame frame_of(const Context& c) { return {c.Rip, 0x33, c.EFlags, c.Rsp, 0x2B}; }
+MachineFrame frame_of(const Context& c) { return {c.Rip, c.SegCs, c.EFlags, c.Rsp, 0x2B}; }
 
 struct Chunk {
     i32 Offset;
@@ -204,18 +344,27 @@ static_assert(sizeof(CallbackStack) % 16 == 0);
 bool put_exception(ucontext_t* uc, const ExceptionRecord& rec) {
     ExceptionStack s{};
     context_from_uc(uc, s.context);
-    const u64 at = align_down(s.context.Rsp - sizeof s, 16);
+    u64 below = s.context.Rsp;
+    s.record = rec;
+    if (cs_of(uc) == kCs32) {
+        // ntdll and wow64.dll handle it on the 64-bit stack: wow64cpu.dll left its place in the first slot (WOW64_TLS_STACKPTR64).
+        // Two exceptions have numbers of their own until wow64.dll has seen them.
+        if (const u64 left = *gp<u64>(t_self->teb + 0x1480); left > t_self->stack_alloc && left <= t_self->stack_base + 0x1000) below = left;
+        if (rec.ExceptionCode == st::BREAKPOINT) s.record.ExceptionCode = 0x4000001F;    // STATUS_WX86_BREAKPOINT
+        if (rec.ExceptionCode == 0x80000004) s.record.ExceptionCode = 0x4000001E;        // STATUS_WX86_SINGLE_STEP
+    }
+    const u64 at = align_down(below - sizeof s, 16);
     if (!AddressSpace::get().writable(at, sizeof s)) return false;
     const i32 back = -static_cast<i32>(sizeof(Context));
     s.legacy = {back, sizeof(Context)};
     s.all = {back, sizeof(Context) + 4 * sizeof(Chunk)};
     s.xstate = {4 * sizeof(Chunk), 0};
-    s.record = rec;
     s.frame = frame_of(s.context);
     std::memcpy(gp<void>(at), &s, sizeof s);
     greg(uc, REG_RSP) = at;
     greg(uc, REG_RIP) = g_ntdll.KiUserExceptionDispatcher;
     greg(uc, REG_EFL) &= ~0x500ull;  // neither trap nor direction
+    set_cs(uc, kCs64);
     return true;
 }
 
@@ -329,6 +478,11 @@ bool take_over(ucontext_t* uc, Fault& f) {
         }
         greg(uc, REG_RIP) = at + (p[2] == 0xCC ? 3 : 2);
         greg(uc, REG_RAX) = 0;
+        return true;
+    }
+    // wow64cpu.dll loads FS as Windows' descriptor table has it. Here it is right already.
+    if (g_wow && p[0] == 0x8E && (p[1] & 0xF8) == 0xE0) {  // mov fs, r16
+        greg(uc, REG_RIP) = at + 2;
         return true;
     }
     if (p[0] == 0xCD && p[1] == 0x2C) f.sig = SIGTRAP;       // __int2c: an assertion failed

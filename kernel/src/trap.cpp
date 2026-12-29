@@ -652,30 +652,19 @@ static void install_seccomp() {
 
 // Without the handler the question where a thread is would end its process.
 void trap_report_init() {
-    struct sigaction sa{};
-    sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER | SA_RESTART;
-    sigemptyset(&sa.sa_mask);
-    sa.sa_sigaction = [](int, siginfo_t*, void* uc) {
+    arch::on_signal(SIGUSR2, [](int, siginfo_t*, void* uc) {
         int e = errno;
         log_own_stack(static_cast<ucontext_t*>(uc));
         errno = e;
-    };
-    sigaction(SIGUSR2, &sa, nullptr);
+    }, SA_ONSTACK | SA_NODEFER | SA_RESTART);
 }
 
 void trap_init() {
-    struct sigaction sa{};
-    sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER;
-    sigemptyset(&sa.sa_mask);
-    sa.sa_sigaction = on_sigsys;
-    sigaction(SIGSYS, &sa, nullptr);
+    constexpr int kFlags = SA_ONSTACK | SA_NODEFER;
+    arch::on_signal(SIGSYS, on_sigsys, kFlags);
     trap_report_init();
-    sa.sa_sigaction = on_stop;
-    sa.sa_flags |= SA_RESTART;
-    sigaction(SIGUSR1, &sa, nullptr);
-    sa.sa_flags &= ~SA_RESTART;
-    sa.sa_sigaction = on_fault;
-    for (int s : {SIGSEGV, SIGBUS, SIGILL, SIGTRAP, SIGFPE}) sigaction(s, &sa, nullptr);
+    arch::on_signal(SIGUSR1, on_stop, kFlags | SA_RESTART);
+    for (int s : {SIGSEGV, SIGBUS, SIGILL, SIGTRAP, SIGFPE}) arch::on_signal(s, on_fault, kFlags);
     install_seccomp();
 }
 
@@ -749,6 +738,7 @@ u64 next_client_id() {
     arch::go_to_initial(start, ctx);
     if (sigsetjmp(th->exit_jmp, 1) == 0) arch::enter(start);
     // NtTerminateThread jumped back here.
+    arch::leave_teb(th->teb);
     if (th->win32) win32k::thread_gone(static_cast<u32>(th->tid));
     power_thread_gone(*th);
     unregister_thread(th);

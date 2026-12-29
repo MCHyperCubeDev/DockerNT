@@ -109,7 +109,8 @@ bool ec_native(u64 at);
 
 // ---- 32-bit programs ------------------------------------------------------------------------
 // Windows brings what they need: their DLLs in SysWOW64, wow64.dll, which makes 64-bit system calls of theirs, and a translator,
-// xtajit.dll. To the kernel such a process is an ARM64 one with more in the low 4 GB: a second ntdll, PEB, TEB and stack.
+// xtajit.dll. On x64 the processor runs their code itself, and wow64cpu.dll goes there and back (arch/x64/cpu.cpp). To the kernel
+// such a process is a 64-bit one with more in the low 4 GB: a second ntdll, PEB, TEB and stack.
 extern u64 g_ntdll32;  // the second ntdll.dll of a 32-bit program
 extern bool g_wow;    // this is one
 extern bool g_wow_up;  // and is set up: what has no wish for its address goes above 2 GB
