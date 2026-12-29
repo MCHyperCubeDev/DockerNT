@@ -175,6 +175,7 @@ struct Client {
     bool listens = false;    // asked for the sound
     bool lifts = false;      // asked for windows that are dragged
     bool plans = false;      // asked for where the windows are
+    std::string passed;      // where the mouse went last over a view that was not in front: only its reader uses this
     std::vector<std::string> icons;     // asked for
     std::vector<std::string> pictures;  // of windows, too
     // Only the composing thread uses these.
@@ -1437,9 +1438,17 @@ void take_line(const std::string& line, Client* from = nullptr) {
             bring_to_front(from->view);
         } else if (display().front != from->view) {
             unsigned buttons = 0;
-            if (line[0] == 'm' && std::sscanf(line.c_str(), "m %*d %*d %u", &buttons) == 1 && !buttons) return;  // a mouse that only passes
+            if (line[0] == 'm' && std::sscanf(line.c_str(), "m %*d %*d %u", &buttons) == 1 && !buttons) {  // a mouse that only passes
+                from->passed = line;
+                return;
+            }
             bring_to_front(from->view);
         }
+    }
+    // Now it counts where the mouse is: the wheel turns what is there.
+    if (from && !from->passed.empty()) {
+        const std::string passed = std::exchange(from->passed, {});
+        if (line[0] != 'm') input_line(passed);
     }
     // A window becomes the active one on its own thread, some time after it was asked to. Until then keys would go to another
     // program, whose window has just closed or was used before. A key that is let go counts wherever it is.

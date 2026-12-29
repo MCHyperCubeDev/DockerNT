@@ -125,6 +125,12 @@ try {
     console.log(`${name}, scrolled in the ${draws(two) ? 'tab that draws' : 'other tab'}: ${await scroll(two)} pictures a second`);
     result(!before.equals(await two.screenshot({clip: text})) && await share(two, kBlue) > 0.4, `${name} scrolls there`);
     await picture(two, `${name}-second-tab`);
+    // The wheel turns what the mouse is over, also when the user was in another tab until then.
+    const still = await one.screenshot({clip: text});
+    await two.mouse.move(700, 15);
+    await one.mouse.move(500, 400);
+    for (let i = 0; i < 5; ++i) await one.mouse.wheel(0, 100), await wait(120);
+    await until(`the first window of ${name} scrolls while the user was in the other`, one, async () => !still.equals(await one.screenshot({clip: text})), 5);
     // As when the tabs are on two screens: the program must not think that one window covers the other.
     await one.evaluate(() => { window.pictures = []; addEventListener('webnt-fps', ({detail}) => window.pictures.push(detail)); });
     await two.mouse.click(500, 400);
