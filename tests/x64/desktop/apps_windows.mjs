@@ -60,10 +60,16 @@ try {
       if (why.length || !manifest.icons) return false;
       const icon = await context.newPage();
       await icon.setViewportSize({width: 512, height: 512});
-      await icon.goto(new URL(manifest.icons[1].src, page.url()).href);
+      const answer = await icon.goto(new URL(manifest.icons[1].src, page.url()).href);
       await picture(icon, `installed-${what}`);
+      const colours = !answer.ok() ? 0 : await icon.evaluate(async () => {
+        const c = new OffscreenCanvas(512, 512).getContext('2d');
+        c.drawImage(document.images[0], 0, 0);
+        return new Set(new Uint32Array(c.getImageData(0, 0, 512, 512).data.buffer)).size;
+      });
       await icon.close();
-      return true;
+      console.log(`its icon: ${answer.status()}, ${colours} colours`);
+      return colours > 3;
     });
   await notepad.bringToFront();
   await notepad.mouse.click(500, 300);
