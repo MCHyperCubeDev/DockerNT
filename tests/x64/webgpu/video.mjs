@@ -25,6 +25,7 @@ ffmpeg('-f', 'lavfi', '-i', 'mandelbrot=s=640x360:r=60', '-t', '10', '-pix_fmt',
 const said = '<script>const v = document.querySelector("video"); setInterval(() => { const q = v.getVideoPlaybackQuality(); fetch(`/how?${document.title}&at=${v.currentTime.toFixed(1)}&frames=${q.totalVideoFrames}&dropped=${q.droppedVideoFrames}&ready=${v.readyState}&seen=${document.visibilityState}`); }, 2000)</script>';
 for (const file of ['h264.mp4', 'vp9.webm', 'av1.webm', 'small.webm'])
   fs.writeFileSync(path.join(pages, `${file.split('.')[0]}.html`), `<!doctype html><title>Film ${file}</title><body style="margin:0;background:#000"><video src="${file}" autoplay muted loop style="width:100vw;height:100vh"></video>${said}`);
+fs.writeFileSync(path.join(pages, 'moves.html'), '<!doctype html><title>Moves</title><body style="margin:0"><style>@keyframes go { to { transform: translateX(600px) } } div { width:90px; height:90px; background:#26a; animation: go 2s linear infinite alternate }</style><div></div>');
 fs.writeFileSync(path.join(pages, 'still.html'), '<!doctype html><title>Still</title>');
 // A video in a page, captions over it, and something next to it that changes: a program draws only such parts anew.
 for (let i = 0; i < 20; ++i) fs.writeFileSync(path.join(pages, `mixed${i}.html`), `<!doctype html><title>Captions ${i}.</title><body style="margin:0;background:${i % 2 ? '#2266aa' : '#22aa66'};font:28px sans-serif">
@@ -35,14 +36,20 @@ const server = spawn('python3', ['-m', 'http.server', '8098', '--bind', '127.0.0
 
 // The line to the server: each way takes so many milliseconds. An uneven one stands still for a moment again and again, as where
 // a packet is lost or on a radio.
-let way = 0, uneven = false, still = 0;
+let way = 0, uneven = false, still = 0, megabits = 0, free = 0;  // and all that comes shares so many megabits a second
 setInterval(() => { if (uneven) still = Date.now() + 60 + Math.random() * 140; }, 400);
 const line = net.createServer(near => {
   const far = net.connect(Number(new URL(address).port), '127.0.0.1');
   for (const [from, to] of [[near, far], [far, near]]) {
     let last = Promise.resolve();
-    const later = f => { const at = Math.max(Date.now(), still) + way; last = last.then(() => at > Date.now() ? wait(at - Date.now()) : 0).then(f); };
-    from.on('data', d => later(() => to.writable && to.write(d)));
+    const later = (f, after = 0) => { const at = Math.max(Date.now(), still, after) + way; last = last.then(() => at > Date.now() ? wait(at - Date.now()) : 0).then(f); };
+    from.on('data', d => {
+      if (megabits && from === far) {
+        free = Math.max(free, Date.now()) + d.length * 8e-3 / megabits;
+        later(() => to.writable && to.write(d), free);
+        if (free - Date.now() > 100) from.pause(), setTimeout(() => from.resume(), free - Date.now() - 100);  // the buffer of a router
+      } else later(() => to.writable && to.write(d));
+    });
     from.on('close', () => later(() => to.destroy()));
     from.on('error', () => {});
     from.setNoDelay(true);
@@ -93,26 +100,30 @@ const uneven_line = async () => {
   const context = await browser.newContext({viewport: {width: 800, height: 450}});
   await context.addCookies([{name: 'webnt', value: cookie, url: seen}]);
   const page = await context.newPage();
-  let presents = new Map();
-  page.on('websocket', s => s.url().includes('/gpu/') || s.on('framereceived', ({payload}) => {
+  let presents = new Map(), answers = [];  // how long the server's answers take, as those to keys do
+  page.on('websocket', s => s.url().includes('/gpu/') || s.on('framereceived', async ({payload}) => {
+    if (typeof payload === 'string' && payload.startsWith('e ')) answers.push(await page.evaluate(() => performance.now()).catch(() => 0) - Number(payload.split(' ')[1]));
     if (typeof payload === 'string' && payload.startsWith('k ')) presents.set(payload.split(' ')[2], (presents.get(payload.split(' ')[2]) ?? 0) + 1);
   }));
   await page.goto(`${seen}?gpu=any`);
   await page.waitForFunction(() => Number(document.documentElement.dataset.pictures) > 0, null, {timeout: 60000});
   const run = (...what) => spawnSync('python3', [path.join(root, 'scripts/desktop_picture.py'), 'test', path.join(dir, 'out/traffic.png'), '--size', '800x450', '--settle', '0', '--wait', '1', '--run', what.join('\t')], {stdio: 'ignore'});
-  run(programs.Edge, '--no-first-run', '--no-default-browser-check', '--start-maximized', '--user-data-dir=C:\\Users\\Public\\Edgesmall', 'http://127.0.0.1:8098/small.html');
+  for (const file of ['small.html', 'moves.html']) {
+  run(programs.Edge, '--no-first-run', '--no-default-browser-check', '--start-maximized', '--user-data-dir=C:\\Users\\Public\\Edgesmall', `http://127.0.0.1:8098/${file}`);
   await wait(20000);
-  for (const old of [false, true, false, true]) for (const [far, is] of [[0, false], [2, true], [50, true], [200, true]]) {  // for now: old
+  for (const old of [false, true]) for (const [far, is, most] of [[0, false, 0], [2, true, 0], [50, true, 0], [200, true, 0], [200, true, 4], [200, true, 1]]) {  // for now: old
     old ? fs.writeFileSync('/tmp/webnt-old-pace', '') : fs.rmSync('/tmp/webnt-old-pace', {force: true});
-    way = far, uneven = is;
+    way = far, uneven = is, megabits = most;
     await wait(12000);
-    presents = new Map();
+    presents = new Map(), answers = [];
     const began = performance.now();
     await wait(12000);
-    const most = Math.max(0, ...presents.values()) / (performance.now() - began) * 1000;
-    console.log(`[pace] ${old ? 'before' : 'fixed'}: ${far * 2} ms${is ? ', uneven' : ''}: ${most.toFixed(1)} pictures a second`);
+    const rate = Math.max(0, ...presents.values()) / (performance.now() - began) * 1000;
+    answers.sort((a, b) => a - b);
+    console.log(`[pace] ${file} ${old ? 'before' : 'fixed'}: ${far * 2} ms${is ? ', uneven' : ''}${most ? `, ${most} Mbit/s` : ''}: ${rate.toFixed(1)} pictures a second, answers after ${answers[answers.length >> 1]?.toFixed(0)} ms, most ${answers.at(-1)?.toFixed(0)}`);
   }
-  way = 0, uneven = false;
+  way = 0, uneven = false, megabits = 0;
+  }
   console.log(`[picture small]\n${(await page.screenshot({type: 'jpeg', quality: 50})).toString('base64').replace(/.{4000}/g, '$&\n')}\n[end of small]`);
   console.log((fs.readFileSync(path.join(dir, 'out/videos.log'), 'utf8').match(/how\?Film%20small\S+/g) ?? []).slice(-3).join('\n'));
   run('taskkill.exe', '/f', '/im', 'msedge.exe');

@@ -250,18 +250,17 @@ struct Ahead {
             lately.came(took, now, std::chrono::seconds(5));
             nearest.came(took, now, std::chrono::seconds(30));
             // Later than the way there needs: something waits on it, and more of that would only wait too. But lines are uneven, and
-            // a video has pictures that are much bigger than the others. It would be seen with half of its pictures if that counted.
-            const bool video = plays() && !old_pace();
-            if (took > (video ? nearest.least() + .4 : lately.least() + .08)) {
-                if (now - cut > std::chrono::duration<double>(took)) room = std::max(.2, room * .75), cut = now;  // once for all that were on the way
-            } else {
-                room = std::min(1.1, room + (video ? .05 : .01));
-            }
+            // some pictures are much bigger than others: that alone must not cost pictures.
+            const bool late = took > nearest.least() + (plays() ? .4 : .25);
+            if (old_pace() ? took <= lately.least() + .08 : !late) room = std::min(1.1, room + (old_pace() ? .01 : .05));
+            // If all is that late for seconds, though little is on its way, then the way itself has become longer.
+            else if (!old_pace() && room <= .2 && lately.least() > nearest.least() + .25) nearest = lately, room = 1;
+            else if (now - cut > std::chrono::duration<double>(took)) room = std::max(.2, room * .75), cut = now;  // once for all that were on the way
         }
     }
     bool too_far(u32 times) const {
-        // With a video it is a tenth of a second more: nobody waits for an answer, and it goes on when one comes late.
-        const double way = std::min(plays() && !old_pace() ? nearest.least() + .1 : lately.least(), 1.);
+        // It is a little more, so that pictures go on when an answer comes late. With a video nobody waits for one.
+        const double way = std::min(old_pace() ? lately.least() : nearest.least() + (plays() ? .1 : .05), 1.);
         const u32 hertz = std::clamp(u32(g_header->hertz), 60u, 120u), more = lately.now > 1e8 ? 0 : u32(way * hertz * room);
         return drawn > (6 + more * 6) * times || presents > (2 + more) * times || (bytes > (4u << 20) * times && sent.size() > 1);
     }
@@ -271,7 +270,7 @@ struct Ahead {
     Clock::time_point video;
     bool plays() const { return Clock::now() - video < std::chrono::seconds(1); }
     // The program goes on with the display's next picture after that: of 60 a second, 10 makes 30, and 40 makes 20.
-    void tell() const { behind(!too_far(1) ? 0 : !plays() ? 200 : too_far(2) ? 40 : 10); }
+    void tell() const { behind(!too_far(1) ? 0 : !too_far(2) && (plays() || !old_pace()) ? 10 : plays() ? 40 : 200); }
     bool hold() {
         tell();
         if (g_header->beats != beats) beats = g_header->beats, beat = Clock::now();
