@@ -243,7 +243,7 @@ beside the shell and not as the shell, because its taskbar is an app package.
 
 The audio library that Windows programs load, `pntaudio.dll`, is our own (`driver/audio`). It has WASAPI and
 the wave functions; DirectSound, XAudio2, Media Foundation, DirectShow and MCI are Microsoft's and work
-on top of them. A stream is a ring in the session's memory. `pntsound` (`driver/sound`), an Android
+on top of them. A stream is a ring in the session's memory. `pntsound` (`driver/sound/<name>`), an Android
 program that the session's host starts when there is something to hear, mixes the rings into an AAudio
 stream and fills the rings of those that record. A program's event for a stream is set as its buffers run
 down, so nothing goes through system calls while it plays. The services Windows Audio and Windows Audio Endpoint Builder are the
@@ -252,7 +252,7 @@ devices, because it asks a device for an interface that is not documented.
 
 On a Linux computer there is no AAudio. There `pntsound` leaves the mix in the session's memory, at the speed of
 the sound, and who shows the session asks the host for it (`S` in `win32k/host.cpp`): `web/desktop/gateway.py` sends
-it to the browser over connections of their own (`/sound`), so that it does not wait behind pictures. `pntopus`
+it to the browser over connections of their own (`/sound/<name>`), so that it does not wait behind pictures. `pntopus`
 (`web/native/sounds.cpp`) packs it to 32 to 96 kbit/s; without that program, or for a browser without WebCodecs, it goes as plain
 samples, 1.5 Mbit/s. `sound.js` keeps as much as the line's unevenness asks for. Where that is much, a second connection carries the
 same sound, and what comes first is played. Programs that record get silence there.
