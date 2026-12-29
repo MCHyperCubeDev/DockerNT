@@ -99,7 +99,7 @@ then on. Of the sources a platform has `download` and an uploaded file.
 | | |
 | --- | --- |
 | Port | 8080, or what `PORT` says; HTTP and WebSocket |
-| Storage | `/data`, 15 GB: 10.7 GB while it installs, 4.6 GB afterwards |
+| Storage | `/data`, 15 GB: 12 GB while it installs, 7 GB afterwards |
 | Memory | 4 GB |
 | `DOCKERNT_PASSWORD` | the page's password: 12 characters or more, not only digits, 6 different ones; without it one is made up and written to the log |
 | `TZ` | the time zone, such as `Asia/Shanghai`; without it UTC |
