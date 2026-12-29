@@ -108,21 +108,20 @@ const uneven_line = async () => {
   await page.goto(`${seen}?gpu=any`);
   await page.waitForFunction(() => Number(document.documentElement.dataset.pictures) > 0, null, {timeout: 60000});
   const run = (...what) => spawnSync('python3', [path.join(root, 'scripts/desktop_picture.py'), 'test', path.join(dir, 'out/traffic.png'), '--size', '800x450', '--settle', '0', '--wait', '1', '--run', what.join('\t')], {stdio: 'ignore'});
-  for (const file of ['small.html', 'moves.html']) {
-  run(programs.Edge, '--no-first-run', '--no-default-browser-check', '--start-maximized', '--user-data-dir=C:\\Users\\Public\\Edgesmall', `http://127.0.0.1:8098/${file}`);
-  await wait(20000);
-  for (const old of [false, true]) for (const [far, is, most] of [[0, false, 0], [2, true, 0], [50, true, 0], [200, true, 0], [200, true, 4], [200, true, 1]]) {  // for now: old
-    old ? fs.writeFileSync('/tmp/webnt-old-pace', '') : fs.rmSync('/tmp/webnt-old-pace', {force: true});
-    way = far, uneven = is, megabits = most;
-    await wait(12000);
-    presents = new Map(), answers = [];
-    const began = performance.now();
-    await wait(12000);
-    const rate = Math.max(0, ...presents.values()) / (performance.now() - began) * 1000;
-    answers.sort((a, b) => a - b);
-    console.log(`[pace] ${file} ${old ? 'before' : 'fixed'}: ${far * 2} ms${is ? ', uneven' : ''}${most ? `, ${most} Mbit/s` : ''}: ${rate.toFixed(1)} pictures a second, answers after ${answers[answers.length >> 1]?.toFixed(0)} ms, most ${answers.at(-1)?.toFixed(0)}`);
-  }
-  way = 0, uneven = false, megabits = 0;
+  for (const [file, what] of [['small.html', 'a video'], ['moves.html', 'something that moves']]) {
+    run(programs.Edge, '--no-first-run', '--no-default-browser-check', '--start-maximized', '--user-data-dir=C:\\Users\\Public\\Edgesmall', `http://127.0.0.1:8098/${file}`);
+    await wait(20000);
+    for (const [far, most] of [[2, 0], [50, 0], [200, 0], [200, 4]]) {
+      way = far, uneven = true, megabits = most;
+      await wait(15000);
+      presents = new Map(), answers = [];
+      const began = performance.now();
+      await wait(10000);
+      const rate = Math.max(0, ...presents.values()) / (performance.now() - began) * 1000;
+      answers.sort((a, b) => a - b);
+      result(rate > 45, `Edge shows ${what} with ${rate.toFixed(1)} pictures a second over an uneven line, ${far * 2} ms${most ? ` and ${most} Mbit/s` : ''}; answers after ${answers[answers.length >> 1]?.toFixed(0)} ms`);
+    }
+    way = 0, uneven = false, megabits = 0;
   }
   console.log(`[picture small]\n${(await page.screenshot({type: 'jpeg', quality: 50})).toString('base64').replace(/.{4000}/g, '$&\n')}\n[end of small]`);
   console.log((fs.readFileSync(path.join(dir, 'out/videos.log'), 'utf8').match(/how\?Film%20small\S+/g) ?? []).slice(-3).join('\n'));
@@ -131,7 +130,6 @@ const uneven_line = async () => {
 };
 try {
   await uneven_line();
-  if (process.env.ONLY_UNEVEN) process.exit(0);  // for now
   for (const [name, program] of Object.entries(programs)) {
     cores(0), way = 0;
     const context = await browser.newContext({viewport: {width: 1920, height: 1080}});
