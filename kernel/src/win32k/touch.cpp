@@ -270,11 +270,10 @@ void touch_points_told() {
     const u32 now = in.touch_points;
     const bool other = (in.touch_told != 0) != (now != 0);
     in.touch_told = now;
-    // Where user32 looks for SM_DIGITIZER and SM_MAXIMUMTOUCHES, and other programs, too.
+    // Where user32 looks for SM_DIGITIZER, the low half, and SM_MAXIMUMTOUCHES, the high one.
     if (std::shared_ptr<RegNode> key; nt_success(reg_open(u"\\REGISTRY\\MACHINE\\SOFTWARE\\Microsoft\\Windows\\Tablet PC", false, key)) && key) {
-        const u32 values[] = {now ? 1u : 0u, now ? 0xC1u : 0u, now};  // a touch screen, for several fingers, ready
-        const char16_t* const names[] = {u"IsTabletPC", u"DeviceKind", u"MaximumTouchPoints"};
-        for (int i = 0; i < 3; ++i) reg_set_value(*key, names[i], reg::REG_DWORD, reinterpret_cast<const u8*>(&values[i]), 4);
+        const u32 value = now ? now << 16 | 0xC1 : 0;  // a touch screen, for several fingers, ready
+        reg_set_value(*key, u"IsTabletPC", reg::REG_DWORD, reinterpret_cast<const u8*>(&value), 4);
     }
     if (other)
         for (u64 h : touch().listeners)

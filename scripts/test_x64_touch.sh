@@ -10,12 +10,14 @@ zig c++ -target x86_64-windows-gnu -O1 -s -Wall -fno-exceptions -fno-rtti -munic
 zig c++ -target x86_64-windows-gnu -O1 -s -o "$dir/rootfs/t/probe.exe" tests/x64/desktop/probe.cpp -luser32
 (cd "$dir" || exit
  key='HKLM\SOFTWARE\Microsoft\Windows\Tablet PC'
- printf '%s\r\n' '@echo off' "reg query \"$key\"" 'C:\t\probe.exe' \
-     "reg add \"$key\" /v IsTabletPC /t REG_DWORD /d 193 /f" 'C:\t\probe.exe' \
-     "reg add \"$key\" /v DeviceKind /t REG_DWORD /d 193 /f" "reg add \"$key\" /v MaximumTouchPoints /t REG_DWORD /d 10 /f" 'C:\t\probe.exe' \
-     "reg add \"$key\" /v IsTabletPC /t REG_DWORD /d 1 /f" 'C:\t\probe.exe' > rootfs/t/probe.cmd
- timeout 90 ./pocketnt --root rootfs --log out/probe.log -vv --no-console 'C:\Windows\System32\cmd.exe' /c 'C:\t\probe.cmd' < /dev/null
- grep -aE 'Tablet' out/probe.log | cut -c1-200 | head -60)
+ {
+     printf '@echo off\r\n'
+     for value in 0x123456C1 0x000A00C1 0x00000AC1 0x0A0000C1 0x00C1000A 0x0AC1; do
+         printf 'echo %s\r\nreg add "%s" /v IsTabletPC /t REG_DWORD /d %s /f >nul\r\nC:\\t\\probe.exe\r\n' $value "$key" $value
+     done
+     printf 'reg delete "%s" /v IsTabletPC /f >nul\r\n' "$key"
+ } > rootfs/t/probe.cmd
+ timeout 90 ./pocketnt --root rootfs --log out/probe.log -vv --no-console 'C:\Windows\System32\cmd.exe' /c 'C:\t\probe.cmd' < /dev/null)
 begin=$(wc -l < "$dir/out/desktop.log")
 python3 tests/x64/desktop/touch.py test "$dir/rootfs" > "$dir/out/touch.txt"
 cat "$dir/out/touch.txt"
