@@ -4,6 +4,7 @@
 // immediate of each Nt* stub exported by ntdll.dll (and later win32u.dll) to learn the
 // service numbers of the Windows build it runs, so no build-specific number is hardcoded.
 #pragma once
+#include <string_view>
 #include <atomic>
 
 #include "image.hpp"
@@ -23,6 +24,7 @@ void bind_syscalls(u64 image_base, const char* image_name);
 void dispatch_syscall(u32 ssn, Call& c);
 void log_recent_syscalls(u32 count);  // the last ones, kept at -v and above
 const char* syscall_name(u32 ssn);
+u32 syscall_number(std::string_view name);  // of ntdll.dll
 
 #define NTSYS(Name)                                                     \
     static ::pn::u64 sys_##Name(::pn::Call& c);                         \
@@ -72,7 +74,8 @@ NTSTATUS object_path(u64 attrs, std::u16string& out);
 NTSTATUS new_object_path(u64 attrs, std::u16string& out);
 void ensure_namespace();  // the kernel's own directories and objects (nt/system.cpp)
 // Looks at objects as NtWaitForMultipleObjects does, without waiting: st::TIMEOUT when not signaled.
-NTSTATUS poll_objects(Call& c, const u64* handles, u32 n, bool all, bool alertable);
+bool resolve_wait_objects(const u64* handles, u32 n, std::vector<std::shared_ptr<Object>>& out);
+NTSTATUS poll_objects(Call& c, const std::vector<std::shared_ptr<Object>>& objs, bool all, bool alertable);
 // ProcessThreadStackAllocation of NtSetInformationProcess: reserves a stack (nt/vm.cpp).
 NTSTATUS reserve_stack(u64 process, u64 info, u32 size);
 // Creates the CSR shared section and API port in the object namespace.

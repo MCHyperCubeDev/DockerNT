@@ -340,7 +340,7 @@ static void finger(u32 outside, i32 x, i32 y, u32 state, Finger how) {
     m.x = x, m.y = y;
     m.raw = true;
     m.finger = how;
-    input_state().last_input = now_ms();
+    *gp<u32>(server_info() + srv::dwLastInput) = tick_count();
     if (t->mode == Contact::Mouse) as_mouse(m);
     if (t->mode != Contact::Pointer) {
         if (state >= 3) forget(id);

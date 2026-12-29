@@ -136,7 +136,7 @@ natively on a phone, on a kernel made for them, and gave us the idea for PocketN
 
 ## License
 
-[GPL-3.0](../LICENSE). You may use, study, change and share PocketNT; what you distribute that is built on it has to be
+[GPL-3.0](../LICENSE), with [additional terms](../ADDITIONAL-TERMS.md) for the name and the icon. You may use, study, change and share PocketNT; what you distribute that is built on it has to be
 under the same license, with its source. The license covers PocketNT only. Windows and the programs you run have
 their own.
 

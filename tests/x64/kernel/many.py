@@ -37,7 +37,7 @@ async def main():
         running = 0
         while running < many and time.monotonic() < begin + 30:
             await asyncio.sleep(0.5)
-            running = len(re.findall(r'\[boot\] C:\\wait\.exe', Path(log).read_text(errors='replace')))
+            running = len(re.findall(r'\[boot\] C:\\wait\.exe at', Path(log).read_text(errors='replace')))
         text = Path(log).read_text(errors='replace')
         bad = [line for line in text.splitlines() if re.search(r'too many processes|dead thread', line)]
         print(f'{running} of {many} programs run at once, after {time.monotonic() - begin:.1f} s', *bad[:20], sep='\n')

@@ -36,12 +36,23 @@ struct Dragged {
 void move_size_loop(Call& c, Window* w, u32 hit, bool keyboard, u64 from) {
     u64 h = w->hwnd;
     Queue& q = queue_of(w->tid);
+    // A program may ask for it when the button is up again, after a tap on the title bar that it draws. Windows does nothing
+    // then. Here the window would go along with the pointer, and have the mouse to itself, with no button to end it.
+    if (!keyboard && !(q.keys[1] & 0x80)) return;
     i32 sx, sy;
     if (keyboard) set_cursor_pos((w->rect().left + w->rect().right) / 2, w->rect().top + dp(12));
     cursor_pos(sx, sy);
-    if (!keyboard) {  // where the button went down; the pointer may be further by now
-        sx = static_cast<i16>(from);
-        sy = static_cast<i16>(from >> 16);
+    // Where the button went down; the pointer may be further by now. That is the place in the command, unless a program that draws
+    // its own title bar has given the command: Qt with 0 for it and LINE with -1. Then it is where the message that the program
+    // handles found the pointer. Chrome may have got the next one by now, but its command says the right place.
+    const i32 at_x = static_cast<i16>(from), at_y = static_cast<i16>(from >> 16);
+    const Rect& in = w->rect();
+    if (!keyboard && static_cast<u32>(from) && static_cast<u32>(from) != ~0u && at_x >= in.left && at_x < in.right && at_y >= in.top && at_y < in.bottom) {
+        sx = at_x;
+        sy = at_y;
+    } else if (!keyboard && (q.last.x || q.last.y)) {
+        sx = q.last.x;
+        sy = q.last.y;
     }
     bool move = hit == 2;
     if (move && (w->style() & WS_MINIMIZE)) return;
@@ -125,10 +136,17 @@ void move_size_loop(Call& c, Window* w, u32 hit, bool keyboard, u64 from) {
                 if (w->dead) return;
                 now = r;
                 const Rect at = to_parent(w, r);
+                // Nobody is to see it between two sizes, with a part that is still blank. A program that is slow does not
+                // stop the picture for long.
+                if (!move) display().not_before = now_ms() + 100;
                 set_window_pos(c, w, 0, at.left, at.top, r.width(), r.height(), 0x14 | (move ? 1 : 0));
+                if (!move && !w->dead) update_now(c, w);
+                if (!move) {
+                    display().not_before = 0;
+                    display().ev.notify_all();
+                }
                 if (w->dead) return;
-                if (!move) update_now(c, w);
-                else if (w->top_level()) dragged.at(!keyboard && m.message != 0x100 && w->rect().left == wanted.left && w->rect().top == wanted.top, start.left - sx, start.top - sy);
+                if (move && w->top_level()) dragged.at(!keyboard && m.message != 0x100 && w->rect().left == wanted.left && w->rect().top == wanted.top, start.left - sx, start.top - sy);
             }
             if (done) break;
             continue;
