@@ -113,6 +113,9 @@ try {
   await notepad.mouse.click(100, 50);
   await until('the mouse goes to the window of the tab', async () => await pixel(notepad, 100, 50) === '255,255,0,255');
   assert.equal(await pixel(explorer, 100, 50), '32,160,64,255');
+  await explorer.mouse.move(300, 200);
+  await notepad.mouse.wheel(0, 100);  // its mouse has not moved since the click
+  await until('the wheel turns what the mouse is over in this tab', () => told.includes('101: m 100 50 0\n101: w -120\n'));
   await notepad.keyboard.press('Shift+A');
   await until('keys too', () => told.includes('101: k 65 1\n'));
   await notepad.keyboard.press('F2');

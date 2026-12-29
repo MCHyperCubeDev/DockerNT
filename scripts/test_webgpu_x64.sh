@@ -40,7 +40,6 @@ case $1 in
     echo '--- the gateway'
     grep -v "^password:" "$dir/out/gateway.txt" | tail -20 || true
     echo '--- the kernel'
-    grep -a '\[wheel\]' "$dir/out/desktop.log" | cut -c1-300 | uniq | tail -200 || true
     grep -a traffic "$dir/out/desktop.log" | cut -c1-250 | tail -150 || true
     grep -aE '\[gpu\]|type=gpu-process|\[exception\] unh|\[crash\]' "$dir/out/desktop.log" | grep -av arena | cut -c1-200 | tail -60 || true
     grep -aE '887a|pntd3d|\[gpu\]|dxgk|died|crash|terminating' "$dir/out/desktop.log" | cut -c1-300 | sort | uniq -c | sort -nr | head -60 || true

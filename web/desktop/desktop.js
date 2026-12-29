@@ -817,6 +817,9 @@ let turned = {w: 0, h: 0};
 canvas.addEventListener('wheel', event => {
   event.preventDefault();
   ahead.rest();
+  // It turns what the mouse is over. That may last have been in another tab, and no move tells of it when the mouse comes back to
+  // where it had left this one.
+  if (app) send(at = `m ${Math.round(event.offsetX * scale)} ${Math.round(event.offsetY * scale)} ${event.buttons & 7}`);
   for (const [line, delta] of [['w', -event.deltaY], ['h', event.deltaX]]) {
     turned[line] += delta * kStep[event.deltaMode] * 1.2;
     const whole = Math.trunc(turned[line]);
