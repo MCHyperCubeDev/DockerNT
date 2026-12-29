@@ -26,6 +26,7 @@ const found = computed(() => {
 });
 const again = () => location.reload();
 const options = location.search;  // of the address (?gpu=0), for the pages that this one opens, too
+const settings = () => { location.href = '/settings?from=' + encodeURIComponent(location.pathname + options); };
 const desktop = () => { location.href = `/${options}`; };
 const shut = id => socket.send(`close ${id}`);
 </script>
@@ -44,6 +45,7 @@ const shut = id => socket.send(`close ${id}`);
       <h1>{{ text('Programs', '程序') }}</h1>
       <form ref="leave" method="post" action="/logout" @submit.prevent>
         <Button id="desktop" :title="text('Whole desktop', '桌面模式')" :aria-label="text('Whole desktop', '桌面模式')" @Click="desktop"><FontIcon Glyph="&#xE7F4;" FontSize="16" /></Button>
+        <Button id="settings" :title="text('Settings', '设置')" :aria-label="text('Settings', '设置')" @Click="settings"><FontIcon Glyph="&#xE713;" FontSize="16" /></Button>
         <Button id="logout" :title="text('Log out', '退出登录')" :aria-label="text('Log out', '退出登录')" @Click="leave.submit()"><FontIcon Glyph="&#xF3B1;" FontSize="16" /></Button>
       </form>
     </header>

@@ -82,6 +82,7 @@ function close() {
 
 const full = ref(false), can = document.fullscreenEnabled;
 const go = path => location.assign(path + location.search);
+const settings = () => location.assign('/settings?from=' + encodeURIComponent(location.pathname + location.search));
 document.addEventListener('fullscreenchange', () => { full.value = !!document.fullscreenElement; });
 async function toggle_full() {
   close();
@@ -162,6 +163,7 @@ const facts = computed(() => [
         <Button v-if="can" id="full" @Click="toggle_full">{{ full ? text('Leave full screen', '退出全屏') : text('Full screen', '全屏') }}</Button>
         <Button id="apps" @Click="go('/apps')">{{ tab ? text('All programs', '全部程序') : text('Tabs mode', '多标签页模式') }}</Button>
         <Button v-if="tab" id="desktop" @Click="go('/')">{{ text('Desktop mode', '桌面模式') }}</Button>
+        <Button id="settings" @Click="settings">{{ text('Settings', '设置') }}</Button>
         <Button id="logout" @Click="leave.submit()">{{ text('Log out', '退出登录') }}</Button>
       </form>
     </StackPanel>

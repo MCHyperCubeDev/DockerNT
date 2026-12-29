@@ -65,11 +65,18 @@ Ctrl with the wheel does not enlarge the page: over the desktop it goes to Windo
 
 The desktop's picture, sound and input go over UDP where this device and the server reach each other that way, which waits less for lost packets, and over
 TCP otherwise; the floating ball says which it is. For that both ask Cloudflare's and Google's public STUN servers for their own address. `?udp=0` at the end of
-the page's address, or `WEBNT_UDP=0` in the server's environment, turns it off. The address `/direct`, after logging in, shows whether UDP gets through.
+the page's address, `DOCKERNT_UDP=0` in the server's environment, or the page of the settings, turns it off. The address `/direct`, after logging in, shows whether UDP gets through.
 
 Restart in the Start menu starts Windows again; after Shut down the page offers to start it.
 
 The ball at the side of the page says whether the desktop goes over UDP or TCP.
+
+## Settings
+
+*Settings* in the ball, and the gear over the list of programs, open `/settings`: whether to try UDP, whether programs draw with the graphics card,
+Windows' time zone, which counts from its next start on, and a button for that. These are of the server, for everybody, and are kept in
+`settings.json` beside Windows. *Save mobile data* is of the browser alone. What `DOCKERNT_UDP=0` or `DOCKERNT_GPU=0` turns off cannot be turned on there.
+The page also says whether the desktop is public and asks for a password. It cannot change that, and while the desktop is public it changes nothing at all.
 
 ## The graphics card
 
@@ -118,10 +125,14 @@ then on. Of the sources a platform has `download` and an uploaded file.
 | `DOCKERNT_PASSWORD` | the page's password: 12 characters or more, not only digits, 6 different ones; without it one is made up and written to the log |
 | `TZ` | the time zone, such as `Asia/Shanghai`; without it UTC |
 | `DOCKERNT_GPU` | `0`: the processor always draws |
+| `DOCKERNT_UDP` | `0`: the desktop goes over TCP only |
 | `DOCKERNT_PUBLIC` | `1`: Windows goes back to what it was when everybody has gone, see below |
 | `DOCKERNT_PUBLIC_MINUTES` | after how many minutes, 5 if nothing is said |
 | `DOCKERNT_NO_PASSWORD` | `1`, only with `DOCKERNT_PUBLIC`: the desktop needs no password |
 | `DOCKERNT_ADDRESS` | the page's address, only if the log says that a proxy hides it |
+
+`dockernt.sh` and `dockernt.cmd` hand on `DOCKERNT_GPU`, `DOCKERNT_UDP`, `DOCKERNT_PUBLIC`, `DOCKERNT_PUBLIC_MINUTES` and `DOCKERNT_NO_PASSWORD` from where they are
+started: `DOCKERNT_PUBLIC=1 ./dockernt.sh`, or `set DOCKERNT_PUBLIC=1` and then `dockernt.cmd` in the same window.
 
 The project was WebNT before 1.0: the settings are also taken as `WEBNT_PASSWORD` and so on, and the container, the volume and the
 folder keep that name, so that an installed Windows stays.

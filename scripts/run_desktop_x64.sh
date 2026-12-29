@@ -9,6 +9,8 @@ name=${WEBNT_SESSION:-webnt-$$}
 mkdir -p out
 # Programs draw with the GPU of the computer whose browser is there (web/desktop/gateway.py); WEBNT_GPU=0: never.
 [ "${WEBNT_GPU:-}" = 0 ] || export WEBNT_GPU=$name.gpu
+# What the page /settings keeps (web/desktop/settings.py).
+export WEBNT_SETTINGS=$PWD/settings.json
 kernel='' gateway=''
 trap 'kill $kernel $gateway 2>/dev/null || true' EXIT
 # Windows ends with 75 when it is to be restarted (Start, Restart): then both begin again. After a shut down the page stays and
@@ -18,7 +20,8 @@ while :; do
         grep -q "@$name\$" /proc/net/unix || break
         sleep 0.1
     done
-    env -u WEBNT_PASSWORD -u WEBNT_COOKIE ./pocketnt --root rootfs --log out/desktop.log "${WEBNT_LOG:--v}" --no-console --session "$name" > out/desktop.txt 2>&1 < /dev/null &
+    zone=$(python3 "$here/web/desktop/settings.py" "$WEBNT_SETTINGS") || zone=''
+    env -u WEBNT_PASSWORD -u WEBNT_COOKIE ${zone:+-u POCKETNT_ZONE "TZ=$zone"} ./pocketnt --root rootfs --log out/desktop.log "${WEBNT_LOG:--v}" --no-console --session "$name" > out/desktop.txt 2>&1 < /dev/null &
     kernel=$!
     for _ in $(seq 100); do
         grep -q "@$name\$" /proc/net/unix && break

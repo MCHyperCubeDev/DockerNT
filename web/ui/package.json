@@ -1,7 +1,7 @@
 {
   "name": "webnt-pages",
   "private": true,
-  "description": "dockerNT's own pages: the password, where Windows comes from, and the controls over the desktop",
+  "description": "dockerNT's own pages: the password, where Windows comes from, the controls over the desktop, and the settings",
   "license": "GPL-3.0-only",
   "type": "module",
   "scripts": {"build": "vite build"},
