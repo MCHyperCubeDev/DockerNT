@@ -50,10 +50,10 @@ w='C:\Windows\SysWOW64'
 console() {
     run ver 'Microsoft Windows \[Version 10\.0\.' 30 "$w\\cmd.exe" /c ver
     run environment '^x86 AMD64 C:\\Program Files \(x86\)' 30 "$w\\cmd.exe" /c 'echo %PROCESSOR_ARCHITECTURE% %PROCESSOR_ARCHITEW6432% %ProgramFiles%'
-    run redirected '^ *[1-9][0-9]* .*' 30 "$w\\cmd.exe" /c 'dir C:\Windows\System32\ntdll.dll | find "ntdll"'
+    run redirected 'no differences' 30 "$w\\cmd.exe" /c 'fc /b C:\Windows\System32\ntdll.dll C:\Windows\SysWOW64\ntdll.dll'
     run child '^from a child$' 30 "$w\\cmd.exe" /c 'cmd.exe /c echo from a child'
     run from64 '^x86$' 30 cmd.exe /c "$w\\cmd.exe /c echo %PROCESSOR_ARCHITECTURE:AMD64=x86%"
-    run to64 '^AMD64$' 30 "$w\\cmd.exe" /c 'C:\Windows\Sysnative\cmd.exe /c set PROCESSOR_ARCHITECTURE | find "=AMD64" >nul && echo AMD64'
+    run to64 '^PROCESSOR_ARCHITECTURE=AMD64$' 30 "$w\\cmd.exe" /c 'C:\Windows\Sysnative\cmd.exe /c set PROCESSOR_ARCHITECTURE'
     run whoami 'user' 30 "$w\\whoami.exe"
     run registry 'ProgramFilesDir.*\(x86\)' 30 "$w\\reg.exe" query 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion' /v ProgramFilesDir
     run powershell '^4 True 5050$' 120 "$w\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -Command '"$([IntPtr]::Size) $([Environment]::Is64BitOperatingSystem) $((1..100 | Measure-Object -Sum).Sum)"'
