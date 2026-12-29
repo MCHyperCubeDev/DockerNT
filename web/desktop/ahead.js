@@ -5,7 +5,9 @@
 
 const ahead = (() => {
   const kMoves = 4;         // pixels until a press is a drag, as for the kernel (sizing.cpp)
-  const kPatience = 1200;   // ms longer than a round trip: then the server does something else
+  const kPatience = 1200;   // ms after the server has heard of it, and longer than that took: then it does something else
+  const kDragged = 2500;    // the same for a window that was dragged: rarely wrong, and it would jump back
+  const kLongest = 20000;   // ms without any answer
   const kKept = 16;         // windows whose pictures are kept, and how many pixels these may have together
   const kKeptPixels = 25e6;
   const front = document.getElementById('ahead'), under = document.getElementById('under');
@@ -158,7 +160,7 @@ const ahead = (() => {
     const [l, t] = window.rect;
     if (window.shadow) picture.style.boxShadow = `0 ${window.shadow / 4 / scale}px ${window.shadow / scale}px rgb(0 0 0 / .4)`;
     box.append(layers, put(picture, l, t));
-    guess = {window, there, gpu: !there && !!kept.whole, layers, box, x: 0, y: 0, since: performance.now(), sure: false, let_go: 0, order: true};
+    guess = {window, there, gpu: !there && !!kept.whole, layers, box, x: 0, y: 0, asked: 0, heard: 0, sure: false, let_go: 0, order: true};
     // What is always in front stays there.
     let top = [];
     for (const w of windows) if (w.top && w.id !== window.id) top = [...without(top, w.rect), w.rect];
@@ -173,13 +175,20 @@ const ahead = (() => {
     front.replaceChildren(box);
     arrange();
     guess.timer = setInterval(check, 100);
+    ask_for(guess);
+  }
+  // The answer comes behind all that waits on the line: only from then on it counts how long the server takes.
+  function ask_for(what) {
+    what.asked = performance.now();
+    what.heard = 0;
+    setTimeout(() => send(`e ${Math.ceil(performance.now())}`));  // after what the mouse did
   }
   // It was chosen on a taskbar.
   function bring(id) {
     if (guess || shown) return;
     const window = windows.find(w => w.id === id), kept = pictures.get(id);
     if (window ? !window.mixed && window !== windows.find(w => !w.mixed && !w.top) : kept) begin(window ?? {id, ...kept, layers: 0});
-    if (guess) guess.let_go = performance.now();
+    if (guess) guess.let_go = performance.now(), ask_for(guess);
   }
   function end() {
     if (!guess) return;
@@ -194,10 +203,10 @@ const ahead = (() => {
   // Whether the server has done what is shown, or something else.
   function check() {
     if (!guess) return;
-    const {window, x, y, since, sure, let_go} = guess, now = windows.find(w => w.id === window.id);
+    const {window, x, y, sure, let_go, asked, heard} = guess, now = windows.find(w => w.id === window.id);
     if (!now && guess.there) return end();
-    const late = performance.now() - Math.max(since, let_go) - (globalThis.webntLine?.away ?? 500);
-    if (late > (sure ? 4 * kPatience : kPatience) && (!sure || let_go)) return end();
+    const late = heard ? performance.now() - heard - (heard - asked) : 0, patience = guess.dragged ? kDragged : kPatience;
+    if ((late > (sure ? 4 * patience : patience) || performance.now() - asked > kLongest) && (!sure || let_go)) return end();
     if (!now) return;
     const moved = now.rect.some((n, i) => n !== window.rect[i]), wanted = [x, y, x, y].every((n, i) => Math.abs(now.rect[i] - window.rect[i] - n) < 3);
     const first = windows.find(w => !w.mixed && (!w.top || window.top)) === now;
@@ -216,7 +225,7 @@ const ahead = (() => {
       if (above) begin(window);
       if (window.grabs.some(g => has(g, x, y))) press = {window, x, y};
     } else if (event.type === 'pointerup') {
-      if (guess) guess.let_go = performance.now();
+      if (guess) guess.let_go = performance.now(), ask_for(guess);
       press = null;
       if (pressed && has(pressed.rect, x, y) && !guess && !shown) {  // its window comes, unless it is in front: then it goes
         bring(pressed.id);
@@ -318,6 +327,7 @@ const ahead = (() => {
     setTimeout(() => { asked = 0, ask(performance.now()); }, 20);
   }
   function answered(sent) {
+    if (guess && !guess.heard && sent >= guess.asked) guess.heard = performance.now();
     pane?.pane.answered(sent, performance.now());
     for (const gpu of gpus.values()) gpu.postMessage({answered: performance.timeOrigin + sent});
   }
