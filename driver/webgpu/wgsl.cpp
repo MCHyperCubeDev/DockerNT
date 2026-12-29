@@ -611,6 +611,16 @@ private:
                 if (key_.second_first && to) continue;
                 out += "    " + (key_.dual_source ? "@location(0) @blend_src(" + num(i) + ")" : "@location(" + num(to) + ")") + " c" + num(i) + ": " + type(t, 4) + ",\n";
                 string v = as(reg(index_out_, 'o', i), U, t, 4);
+                if (i == 0 && t == F && (key_.weigh[0] || key_.weigh[1]) && out_.count(1)) {
+                    const string one = as(reg(index_out_, 'o', 1), U, F, 4), zeros = "vec4<f32>(0.0)", ones = "vec4<f32>(1.0)";
+                    auto part = [&](u32 f, const char* color) {
+                        if (!f) return string("1.0");
+                        const string p = (key_.weigh_clamped ? "clamp(" + one + ", " + zeros + ", " + ones + ")" : one) + (f >= 18 ? ".w" : color);
+                        return f & 1 ? "(1.0 - " + p + ")" : p;
+                    };
+                    save += "    let weight = vec4<f32>(vec3<f32>(" + part(key_.weigh[0], ".xyz") + "), " + part(key_.weigh[1], ".w") + ");\n";
+                    v = "(" + (key_.weigh_clamped ? "clamp(" + v + ", " + zeros + ", " + ones + ")" : v) + " * weight)";
+                }
                 save += "    q.c" + num(i) + " = " + v + (key_.alpha_only >> i & 1 ? ".wwww" : "") + ";\n";
             }
             if (depth_) out += "    @builtin(frag_depth) depth: f32,\n", save += "    q.depth = depth_out;\n", g += "var<private> depth_out: f32;\n";

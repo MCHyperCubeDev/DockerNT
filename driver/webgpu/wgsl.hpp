@@ -34,6 +34,8 @@ struct Key {
     u8 alpha_only = 0;          // pixel shader: render targets that have only alpha, in a texture of red
     bool dual_source = false;   // pixel shader: o1 is the second source of target 0's blending
     bool second_first = false;  // pixel shader: o1 goes where o0 does, without dual source blending
+    u8 weigh[2] = {};           // pixel shader: o0 times this factor of blending, from o1, for colour and alpha: D3D11_BLEND_SRC1_COLOR and on
+    bool weigh_clamped = false; // and o0 is from 0 to 1 first, as in a target that holds no more
     bool clips = false;         // vertex shader: the GPU has clip distances
     u8 fix[128] = {};           // textures: web::Fix. Typed buffers: their DXGI format
     u8 uav[64] = {};            // the DXGI format of typed ones
