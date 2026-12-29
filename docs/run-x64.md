@@ -60,6 +60,8 @@ Sound keeps its pitch where the network is uneven.
 
 Ctrl with the wheel does not enlarge the page: over the desktop it goes to Windows.
 
+The address `/direct`, after logging in, only looks whether this device and the server could reach each other with UDP.
+
 ## The graphics card
 
 Programs that use Direct3D 11, such as Edge and Chrome, draw with the graphics card of the computer whose browser shows the desktop,
