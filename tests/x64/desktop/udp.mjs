@@ -1,9 +1,11 @@
 // The desktop over UDP (udp.py, udp.js, pntudp) with a real browser's WebRTC, in one network: that pictures, sound and keys go that way,
-// that all of it goes on over TCP when that way ends or stands still, and that nothing is missed without it.
+// also through a relay, until that has had what it may have in a month; that all of it goes on over TCP when that way ends or stands still, and that nothing is missed without it.
 //   node tests/x64/desktop/udp.mjs [folder that has node_modules/playwright]
 import {strict as assert} from 'node:assert';
 import {spawn, execFileSync} from 'node:child_process';
+import {existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
+import {networkInterfaces, tmpdir} from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {ears, hear} from './listen.mjs';
@@ -18,7 +20,7 @@ const until = async (what, test, seconds = 15, more) => {
 };
 
 const browser = await chromium.launch({args: ['--autoplay-policy=no-user-gesture-required']});
-async function desktop(label, {query = '', env = {}, udp = true}, more) {
+async function desktop(label, {query = '', env = {}, udp = true, dead = false}, more) {
   const name = `webnt-udp-${process.pid}-${label}`, port = 23000 + Math.floor(Math.random() * 3000), url = `http://127.0.0.1:${port}/`;
   const host = spawn('python3', [path.join(here, 'stand_in.py'), name], {stdio: ['ignore', 'ignore', 'inherit']});
   const gateway = spawn('python3', [path.join(here, '../../../web/desktop/gateway.py'), name, '--port', port],
@@ -61,7 +63,7 @@ async function desktop(label, {query = '', env = {}, udp = true}, more) {
     await corner(true);
     await corner(false);
     await more?.({page, count, helper, up, corner, right, sounds});
-    if (!udp) assert.deepEqual([count.udp, count.again, helper().length], [0, 0, 0]);
+    if (!udp) assert.deepEqual([count.udp, count.again, dead ? 0 : helper().length], [0, 0, 0]);
   } finally {
     await context.close();
     const left = helper();
@@ -71,6 +73,37 @@ async function desktop(label, {query = '', env = {}, udp = true}, more) {
   }
 }
 
+// The browser's address is only told to the server by a public one: in one network the browser hides it. So the relay is on ours, not 127.0.0.1.
+const relayed = async () => {
+  const ip = Object.values(networkInterfaces()).flat().find(a => a.family === 'IPv4' && !a.internal)?.address, port = 29000 + Math.floor(Math.random() * 3000);
+  assert.ok(ip, 'this computer has a network');
+  const folder = mkdtempSync(path.join(tmpdir(), 'webnt-relay-')), file = path.join(folder, 'relayed.json'), program = path.join(here, '../../../build/linux-x64/relay');
+  assert.ok(existsSync(program), 'scripts/build_udp.sh has made the relay');
+  const server = spawn(program, [ip, port, 'somebody', 'secret'], {stdio: 'inherit'});
+  const env = {WEBNT_STUN: `${ip}:${port}`, WEBNT_TURN: `${ip}:${port} somebody secret`, WEBNT_TURN_GB: '0.02', WEBNT_RELAYED: file, WEBNT_UDP_RELAYED: '1', WEBNT_UDP_LOOPBACK: ''};
+  const count = () => JSON.parse(readFileSync(file)), month = new Date().toISOString().slice(0, 7);
+  try {
+    writeFileSync(file, JSON.stringify({month: '2001-01', bytes: 5e12}));  // of another month: that is over
+    await desktop('relay', {env}, async ({page, count: pictures, up, corner, sounds}) => {
+      await until('it goes through the relay', () => page.evaluate(() => window.webntUdp === 'relay'), 15, () => page.evaluate(() => window.webntUdp));
+      await wait(1500);
+      await film(page);
+      await until('pictures go through the relay', () => pictures.udp > 40, 15, () => JSON.stringify(pictures));
+      await until('the relay has had enough: TCP', async () => !await up(), 30);
+      const {tcp} = pictures;
+      await until('pictures come over TCP', () => pictures.tcp > tcp + 40);
+      await corner(true);
+      await corner(false);
+      await sounds('the sound goes on');
+    });
+    assert.equal(count().month, month);
+    assert.ok(count().bytes >= 0.02e9 && count().bytes < 0.04e9, `what went through is counted: ${count().bytes}`);
+    await desktop('the relay after that', {env, udp: false, dead: true});
+  } finally {
+    server.kill();
+    rmSync(folder, {recursive: true});
+  }
+};
 const film = async page => { await page.keyboard.press('F11'); };
 const cut = signal => async ({page, count, helper, up, corner, right, sounds}) => {
   await wait(1500);
@@ -110,6 +143,7 @@ try {
   await Promise.all([desktop('scrolls', {}, scrolled), desktop('off by the page', {query: '?udp=0', udp: false})]);
   await Promise.all([desktop('ends', {}, cut('SIGKILL')), desktop('off by the server', {env: {WEBNT_UDP: '0'}, udp: false})]);
   await desktop('stalls', {}, cut('SIGSTOP'));
+  await relayed();
   console.log('PASS: the desktop over UDP, and without it');
 } finally {
   await browser.close();

@@ -18,7 +18,7 @@ while :; do
         grep -q "@$name\$" /proc/net/unix || break
         sleep 0.1
     done
-    env -u WEBNT_PASSWORD -u WEBNT_COOKIE ./pocketnt --root rootfs --log out/desktop.log "${WEBNT_LOG:--v}" --no-console --session "$name" > out/desktop.txt 2>&1 < /dev/null &
+    env -u WEBNT_PASSWORD -u WEBNT_COOKIE -u WEBNT_TURN_KEY -u WEBNT_TURN -u DOCKERNT_PASSWORD -u DOCKERNT_TURN_KEY -u DOCKERNT_TURN ./pocketnt --root rootfs --log out/desktop.log "${WEBNT_LOG:--v}" --no-console --session "$name" > out/desktop.txt 2>&1 < /dev/null &
     kernel=$!
     for _ in $(seq 100); do
         grep -q "@$name\$" /proc/net/unix && break

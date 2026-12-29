@@ -610,9 +610,9 @@ udp.ready({
     here += data.byteLength;
     voice?.postMessage({sound: data}, [data]);
   },
-  turned(up) {
+  turned(up, relayed) {
     if (!up) voice?.postMessage({udp: false});
-    window.webntUdp = up;
+    window.webntUdp = up && (relayed ? 'relay' : 'direct');
     dispatchEvent(new Event('webnt-line'));
   },
 });
