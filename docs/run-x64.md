@@ -55,6 +55,8 @@ it pixel by pixel from then on.
 
 On a slow line a page that is moved with a finger moves at once, and rolls on; the server's picture takes over when it comes.
 
+Sound keeps its pitch where the network is uneven.
+
 ## The graphics card
 
 Programs that use Direct3D 11, such as Edge and Chrome, draw with the graphics card of the computer whose browser shows the desktop,
