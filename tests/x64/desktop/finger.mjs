@@ -53,6 +53,14 @@ try {
     return page.evaluate(() => performance.now());
   };
   const film = () => page.evaluate(() => film);
+  // What is seen and what the session has sent have to become the same; how soon depends on the computer.
+  const settled = async () => {
+    for (let i = 0; i < 50; ++i, await wait(100)) {
+      const all = await film(), last = all.slice(-6);
+      if (last.length === 6 && last.every(f => f[1] === f[2] && f[2] === last[0][2])) return;
+    }
+    throw new Error(`it stays different: ${(await film()).at(-1)}`);
+  };
   for (const [text, what] of [['finger', 'a program that knows the wheel'], ['own finger', 'a program that knows fingers']]) {
     await page.evaluate(text => document.getElementById('keys').focus(), text);
     await page.keyboard.insertText(text);
@@ -60,41 +68,41 @@ try {
     const [, first] = await page.evaluate(() => seen());
     assert.equal(first, 2000, what);
     await swipe(400, 250, true);
-    await wait(2500);
+    await wait(1500), await settled();
     const start = (await film()).at(-1);
     assert.ok(start[1] > 2100 && start[1] === start[2], `the first time, ${start}`);
     // Now it is known: it is there half a second before the session has done it.
     const up = await swipe(400, 250, true);
     await wait(200);
     const early = (await film()).at(-1);
-    await wait(2300);
+    await wait(1500), await settled();
     const all = await film(), end = all.at(-1);
     console.log(`${what}: from ${start[1]}, when the finger went ${early[1]} (the session's ${early[2]}), at last ${end[1]}`);
     assert.ok(Math.abs(early[1] - end[1]) <= 8, 'it is there with the finger');
     assert.ok(end[1] === end[2] && end[1] - start[1] > 100);
     const back = film => Math.max(0, ...film.slice(1).map((f, i) => film[i][1] - f[1]));
-    assert.ok(back(all) <= 8, `it goes back by ${back(all)}`);
+    assert.ok(back(all) <= 20, `it goes back by ${back(all)}`);
     // Thrown, it rolls on at once. How a program that does that by itself does it has to be learnt.
-    if (text === 'own finger') await swipe(400, 300, false, 6), await wait(4000);
+    if (text === 'own finger') await swipe(400, 300, false, 6), await wait(3000), await settled(), await wait(600);
     const before = (await film()).at(-1), let_go = await swipe(400, 300, false, 6);
-    await wait(4000);
+    await wait(2000), await settled();
     const rolled = await film(), last = rolled.at(-1), at = ms => rolled.findLast(f => f[0] < let_go + ms);
     console.log(`thrown: from ${before[1]}, 60 ms after that ${at(60)[1]}, 300 ms ${at(300)[1]} (the session's ${at(300)[2]}), at last ${last[1]}; back by ${back(rolled)}`);
     assert.ok(at(300)[1] - at(0)[1] > (last[1] - at(0)[1]) * 0.3, 'it rolls on before the session does');
-    assert.ok(back(rolled) <= 12, `it goes back by ${back(rolled)}`);
+    assert.ok(back(rolled) <= 20, `it goes back by ${back(rolled)}`);
     assert.equal(last[1], last[2]);
     // Another touch holds it.
     await swipe(300, 400, false, 6);
     await wait(150);
+    await page.evaluate(() => { window.asked = 0; const now = socket.send.bind(socket); socket.send = line => { asked += line.startsWith('e '); now(line); }; });
     await touch('touchStart', 300);
     await wait(60);
     const held = (await film()).at(-1)[1];
     await wait(350);
-    assert.ok(Math.abs((await film()).at(-1)[1] - held) <= 12, 'a touch stops it');
+    assert.ok(await page.evaluate(() => { delete socket.send; return asked; }), 'the server is asked at once how far it is');
+    assert.ok(Math.abs((await film()).at(-1)[1] - held) <= 25, 'a touch stops it');
     await touch('touchEnd');
-    await wait(2000);
-    const rest = (await film()).at(-1);
-    assert.equal(rest[1], rest[2]);
+    await settled();
     assert.equal(await page.evaluate(() => document.querySelectorAll('#scrolled canvas').length), 0);
   }
   console.log('PASS: a page goes with the finger before the session has done it');

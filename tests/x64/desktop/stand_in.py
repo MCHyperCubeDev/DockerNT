@@ -192,13 +192,19 @@ class Finger:
         self.at -= lines if self.own else lines * 6
 
     def run(self):
-        shown, drawn = self.at, 0
+        shown, drawn, waiting = self.at, 0, None
         while True:
             try:
-                came, line = self.lines.get(timeout=0.02 if self.rolling else None)
-                time.sleep(max(0, came + 0.5 - time.monotonic()))
-                self.finger(*map(int, line.split()[1:6]))
+                waiting = waiting or self.lines.get(timeout=0.02 if self.rolling else None)
             except queue.Empty:
+                pass
+            late = waiting[0] + 0.5 - time.monotonic() if waiting else 0
+            if late > 0:  # it rolls on until then
+                time.sleep(min(late, 0.02) if self.rolling else late)
+            if waiting and waiting[0] + 0.5 <= time.monotonic():
+                self.finger(*map(int, waiting[1].split()[1:6]))
+                waiting = None
+            if self.rolling:
                 now = time.monotonic()
                 speed, began = self.rolling
                 ms = (now - began) * 1000

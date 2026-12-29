@@ -313,6 +313,10 @@ const ahead = (() => {
   function ask(now) {
     if (now - asked > kAsks) asked = now, send(`e ${Math.round(now)}`);
   }
+  // Everything of it was sent before.
+  function ask_after() {
+    setTimeout(() => { asked = 0, ask(performance.now()); }, 20);
+  }
   function answered(sent) {
     pane?.pane.answered(sent, performance.now());
     for (const gpu of gpus.values()) gpu.postMessage({answered: performance.timeOrigin + sent});
@@ -346,7 +350,7 @@ const ahead = (() => {
       return;
     }
     const {scrolls, speed, x0, y0} = swipe;
-    if (scrolls) setTimeout(() => { asked = 0, ask(performance.now()); }, 20);  // everything of it was sent before
+    if (scrolls) ask_after();
     if (state === 3 && scrolls && at - swipe.at < kRest && Math.abs(speed) > kFastest) {
       thrown = {speed, x: x0, y: y0, at: performance.now()};
       thrown.timer = requestAnimationFrame(roll_on);
@@ -360,11 +364,12 @@ const ahead = (() => {
     ask(now);
     thrown.speed *= Math.exp(-ms / kSlows);
     if (Math.abs(thrown.speed) > kSlowest) thrown.timer = requestAnimationFrame(roll_on);
-    else thrown = null, setTimeout(() => { asked = 0, ask(performance.now()); }, 20);
+    else thrown = null, ask_after();
   }
   // Nothing goes on by itself.
   function rest() {
     if (thrown) cancelAnimationFrame(thrown.timer);
+    if (thrown || swipe?.scrolls) ask_after();
     swipe = thrown = null;
   }
 
