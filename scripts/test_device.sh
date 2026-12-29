@@ -46,7 +46,7 @@ adb shell "TZ=UTC touch -t 202601150000 $PNT_DIR/rootfs/t/_helper.cmd"
 # Programs in tests/guest/src are built with zig, which has the Windows headers and libraries.
 if command -v zig >/dev/null; then
     [ "${NO_BUILD:-0}" = 1 ] || ./scripts/build_driver.sh >/dev/null
-    [ -f build/guest/pntd3d.dll ] && adb push -q build/guest/pnt{d3d,audio,vk}{,64}.dll "$PNT_DIR/rootfs/Windows/System32/"
+    [ -z "${NO_DRIVERS:-}" ] && [ -f build/guest/pntd3d.dll ] && adb push -q build/guest/pnt{d3d,audio,vk}{,64}.dll "$PNT_DIR/rootfs/Windows/System32/"
     cpu=aarch64 dir=build/guest
     [ -n "${X64:-}" ] && cpu=x86_64 dir=build/guest/x64
     [ -n "${X86:-}" ] && cpu=x86 dir=build/guest/x86
@@ -129,6 +129,8 @@ else
     echo "zig is not installed: the graphics and gpu tests use the programs that are on the device, if any"
 fi
 
+native=ARM64
+[[ $(adb shell uname -m) != x86_64 ]] || native=AMD64
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 pass=0 fail=0
@@ -146,7 +148,8 @@ for n in "${names[@]}"; do
             echo "recorded $n"
             break
         fi
-        if diff -a -u "tests/guest/$n.expected" "$tmp/$n.out" >"$tmp/$n.diff"; then
+        # The files are from a phone. Windows names the computer's processor, whatever a program is made for.
+        if diff -a -u --label "$n.expected" <(sed "s/ARM64\$/$native/" "tests/guest/$n.expected") "$tmp/$n.out" >"$tmp/$n.diff"; then
             pass=$((pass + 1))
             echo "ok   $n${REPEAT:+ #$r}"
         else

@@ -83,8 +83,11 @@ bool x86_allowed() {
         return v && *v == '0';
     }();
     if (off) return false;
+    // What runs their code: Microsoft's translator, or the few functions that switch an x64 processor to it and back.
+    constexpr const char16_t* kCpu = arch::kMachine == IMAGE_FILE_MACHINE_ARM64 ? u"\\??\\C:\\Windows\\System32\\xtajit.dll"
+                                                                                : u"\\??\\C:\\Windows\\System32\\wow64cpu.dll";
     // Only a yes is kept: the app can add these files while programs run, ntdll.dll as the last one.
-    for (const char16_t* f : {u"\\??\\C:\\Windows\\SysWOW64\\ntdll.dll", u"\\??\\C:\\Windows\\System32\\xtajit.dll"}) {
+    for (const char16_t* f : {u"\\??\\C:\\Windows\\SysWOW64\\ntdll.dll", kCpu}) {
         ResolvedPath rp;
         if (!nt_success(resolve_nt_path(f, rp)) || !rp.exists) return false;
     }
@@ -666,7 +669,9 @@ void images_init(const std::string& root, bool tidy) {
 NTSTATUS map_image(const std::shared_ptr<Section>& sec, u64& base, u64 zero_bits) {
     const ImageInfo& img = sec->img;
     // A 32-bit program that looks into a 64-bit file has to get it where its pointers reach.
-    const u64 below = img.wide ? zero_bits : 0;
+    // And so has a 32-bit program with an x64 DLL that is made for such an address: its ntdll.dll jumps into wow64cpu.dll.
+    const bool jumped_to = g_wow && arch::kMachine == IMAGE_FILE_MACHINE_AMD64 && sec->nt_path.ends_with(u"\\wow64cpu.dll");
+    const u64 below = !img.wide ? 0 : jumped_to ? 0x7FFFFFFF : zero_bits;
     Origin o;
     if (int fd = shared_image(*sec, o); fd >= 0) {
         NTSTATUS s = map_shared_image(sec, fd, o.base, base, below);

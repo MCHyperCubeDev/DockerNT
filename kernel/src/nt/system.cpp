@@ -6,6 +6,7 @@
 #include <mutex>
 #include <unordered_map>
 
+#include "../arch/cpu.hpp"
 #include "../timezone.hpp"
 #include "../boot.hpp"
 #include "../fs.hpp"
@@ -226,7 +227,7 @@ static NTSTATUS system_info(u32 cls, u64 buf, u32 len, u32* ret) {
             struct {
                 u16 Architecture, Level, Revision, MaximumProcessors;
                 u32 FeatureBits;
-            } p{12, 0x0D, 0x0001, static_cast<u16>(g_config.cpus), 0};
+            } p{arch::kProcessorArchitecture, 0x0D, 0x0001, static_cast<u16>(g_config.cpus), 0};
             // x64 programs are to believe that the processor is one of theirs. Some installers take any other for 32-bit.
             if (cls == 0x3F && g_ec) p.Architecture = 9;
             if (cls == 0x3F && g_wow) p.Architecture = 0;

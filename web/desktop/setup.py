@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """The page that asks where Windows comes from, before there is a desktop to show. Ends with 0 when Windows is installed.
 
-    web/desktop/setup.py DATA --entry entry.sh [--host-folder DIR] [--port 8080] [--container]
+    web/desktop/setup.py DATA --entry entry.sh [--host-folder DIR] [--port 8080] [--container] [--add-x86]
 
 entry.sh does the work; what it writes is the progress. With --host-folder the files of the Windows around this can be taken.
 Its registry is locked, and only a program of that Windows gets a copy: dockernt.ps1 and dockernt.sh wait for the file hives/request in
 the folder, and answer with hives/answer: "ok" and the language of that Windows, or something else.
+
+With --add-x86 there is a Windows from before 1.1, and only its missing part for 32-bit programs is asked for. Who has nothing it could
+come from can install Windows anew there: "anew" in the request.
 """
 import argparse
 import asyncio
@@ -21,7 +24,7 @@ from gateway import Gateway, listen, password_of
 LANGUAGES = {'en-US': 'English', 'zh-CN': '简体中文'}  # what can be downloaded: scripts/win11_x64_image*.json
 LANGUAGE = re.compile(r'[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){1,2}')
 LARGEST = 20 << 30  # bytes of an image that is sent here
-DOWNLOAD, INSTALLED = 6_400_000_000, 5_000_000_000  # what they take at most, in bytes
+DOWNLOAD, INSTALLED, X86 = 6_400_000_000, 5_500_000_000, 1_600_000_000  # what they take at most, in bytes
 
 
 def check_of(text):
@@ -33,17 +36,20 @@ def check_of(text):
 class Setup(Gateway):
     PAGES = {'/': ('setup.html', 'text/html; charset=utf-8')}
 
-    def __init__(self, password, secure, cookie, data, entry, host_folder):
+    def __init__(self, password, secure, cookie, data, entry, host_folder, adds):
         super().__init__('', password, secure, cookie)
-        self.data, self.entry, self.host_folder = data, entry, host_folder
+        self.data, self.entry, self.host_folder, self.adds = data, entry, host_folder, adds
+        self.anew = False  # chosen this time
         self.state = {'phase': 'choose', 'step': '', 'done': 0, 'total': 0, 'error': '',
-                      'local': bool(host_folder), 'languages': LANGUAGES, 'check': check_of(os.environ.get('WEBNT_CHECK', '')), 'needs': {'download': DOWNLOAD + INSTALLED, 'image': INSTALLED}}
+                      'local': bool(host_folder), 'languages': LANGUAGES, 'check': check_of(os.environ.get('WEBNT_CHECK', '')), 'adds': adds,
+                      'needs': {'download': DOWNLOAD + INSTALLED, 'image': INSTALLED},
+                      'needs_x86': {'download': DOWNLOAD + X86, 'image': X86}}
         self.finished = asyncio.Event()
         self.busy = False
         self.task = None
 
     def told(self):
-        return {'phase': self.state['phase'], 'setup': dict(self.state, free=self.free())}
+        return {'phase': self.state['phase'], 'setup': dict(self.state, free=self.free(), anew=self.anew)}
 
     def free(self):
         room = os.statvfs(self.data)
@@ -53,6 +59,9 @@ class Setup(Gateway):
         if self.free() < needed:
             print(f'{needed / 1e9:.1f} GB are needed, {self.free() / 1e9:.1f} GB are free.', file=sys.stderr, flush=True)
             raise ValueError('space')
+
+    def room_for(self):
+        return INSTALLED if self.anew or not self.adds else X86
 
     async def request(self, reader, writer, method, path, headers):
         if method == 'POST' and path in ('/install', '/image'):
@@ -69,6 +78,7 @@ class Setup(Gateway):
             if any(c[0] == 'missing' for c in self.state['check']):
                 return await self.answer(writer, 409, b'Windows programs cannot run here.')
             self.busy = True
+            self.anew = path == '/image' and headers['?'] == 'anew'
             try:
                 work = await (self.upload(reader, length) if path == '/image' else self.chosen(reader, length))
             except BaseException as e:
@@ -78,7 +88,7 @@ class Setup(Gateway):
                 if not isinstance(e, ValueError):
                     raise
                 return await self.answer(writer, 400, str(e).encode())
-            self.step({'local': 'permission', 'image': 'install'}.get(work[0], work[0]))
+            self.step({'local': 'copy' if self.adds and not self.anew else 'permission', 'image': 'install'}.get(work[0], work[0]))
             self.task = asyncio.create_task(self.install(*work))
             return await self.answer(writer, 202)
         await super().request(reader, writer, method, path, headers)
@@ -94,6 +104,7 @@ class Setup(Gateway):
         if not 0 < length <= 4096:
             raise ValueError('too long')
         what = json.loads(await asyncio.wait_for(reader.readexactly(length), 10))
+        self.anew = what.get('anew') is True
         source, language = what.get('source'), str(what.get('language', ''))
         if source not in ('download', 'local') or (source == 'local' and not self.host_folder):
             raise ValueError('no such source')
@@ -101,14 +112,14 @@ class Setup(Gateway):
             raise ValueError('no such language')
         if source == 'download':
             part = self.data / 'windows.esd.part'  # of a download that broke off
-            self.make_sure_of(DOWNLOAD + INSTALLED - (part.stat().st_size if part.exists() else 0))
+            self.make_sure_of(DOWNLOAD + self.room_for() - (part.stat().st_size if part.exists() else 0))
         return source, language
 
     async def upload(self, reader, length):
         """An ISO, ESD or WIM file, as it is in the request's body."""
         if not 0 < length <= LARGEST:
             raise ValueError('no such file')
-        self.make_sure_of(length + INSTALLED)
+        self.make_sure_of(length + self.room_for())
         self.step('upload', length)
         file = self.data / 'image'
         try:
@@ -144,11 +155,15 @@ class Setup(Gateway):
 
     async def install(self, source, language):
         try:
-            if source == 'local' and not (language := await self.hives()):
+            if self.adds and not self.anew:
+                work = ['x86', source]
+            elif source == 'local' and not (language := await self.hives()):
                 return self.failed('permission')
+            else:
+                work = [source, language] if language else [source]
             error = ''
             env = dict(os.environ, WEBNT_RAW='1', WEBNT_IMAGE=str(self.data / 'image'))
-            run = await asyncio.create_subprocess_exec(self.entry, source, *([language] if language else []), env=env,
+            run = await asyncio.create_subprocess_exec(self.entry, *work, env=env,
                                                        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
             async for raw in run.stdout:
                 word, _, rest = raw.decode('utf-8', 'replace').strip().partition(' ')
@@ -178,8 +193,9 @@ async def main():
     parser.add_argument('--host-folder', default='')
     parser.add_argument('--port', type=int, default=8080)
     parser.add_argument('--container', action='store_true', help='as for gateway.py')
+    parser.add_argument('--add-x86', action='store_true', help='only the part for 32-bit programs is missing')
     args = parser.parse_args()
-    setup = Setup(password_of(), False, os.environ.get('WEBNT_COOKIE'), args.data, args.entry, args.host_folder)
+    setup = Setup(password_of(), False, os.environ.get('WEBNT_COOKIE'), args.data, args.entry, args.host_folder, args.add_x86)
     server = await listen(setup, '0.0.0.0' if args.container else '127.0.0.1', args.port)
     async with server:
         await setup.finished.wait()

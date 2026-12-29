@@ -111,6 +111,18 @@ void hide_service(u64, u32) {}  // the number is in the instruction, where Linux
 std::optional<u32> service_of_trap(const ucontext_t* uc) { return arm64_service(*gp<u32>(pc(uc) - 4)); }
 
 void own_teb(u64) {}  // it is in x18, which enter() sets
+void leave_teb(u64) {}
+
+void on_signal(int sig, void (*handler)(int, siginfo_t*, void*), int flags) {
+    struct sigaction sa{};
+    sa.sa_flags = SA_SIGINFO | flags;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_sigaction = handler;
+    sigaction(sig, &sa, nullptr);
+}
+
+bool to_x86(const Context&, u8*) { return false; }  // the translator has them
+bool from_x86(const u8*, Context&) { return false; }
 
 void enter(const Start& s) {
     u64 regs[33] = {};

@@ -10,7 +10,11 @@
 #   image              makes it from the ISO, ESD or WIM file WEBNT_IMAGE
 #   setup              asks for one of these three in the browser, at the same port as run (web/desktop/setup.py)
 #   edge               adds Edge to the root, from the Windows below WEBNT_HOST
-#   installed          whether there is a root
+#   x86 [SOURCE]       adds what 32-bit programs need to a root made before 1.1, without which there is no desktop: SOURCE is "local", "image"
+#                      or "download", as above, or the first of them there is
+#   setup-x86          asks for SOURCE in the browser
+#   installed          whether there is a root with all its parts
+#   windows            whether there is a root
 # With WEBNT_RAW, for setup.py, the progress is written as it comes: "step NAME", "total N", "done N", "error TEXT".
 # A root that is there is replaced when the new one is complete.
 set -euo pipefail
@@ -31,6 +35,8 @@ fi
 here=$(cd "$(dirname "$0")" && pwd)
 data=${WEBNT_DATA:-/data}
 root=$data/rootfs log=$data/install.txt
+# "x86" puts this file there last.
+complete() { [[ -f $root/Windows/SysWOW64/ntdll.dll ]]; }
 
 progress() {  # shows the lines pntsetup and fetch.py write
     if [[ ${WEBNT_RAW:-} ]]; then
@@ -78,12 +84,16 @@ look_at_system() {
     grep -v '^ok' <<< "$WEBNT_CHECK" || true
 }
 
-from_image() {  # FILE
-    local list edition
-    echo "step install" | progress
+pro_edition() {  # FILE: sets edition
+    local list
     list=$("$here/pntsetup" list "$1") || { echo "$list" | progress; exit 1; }
     edition=$(awk -F'\t' '$2 == "Professional" && $5 == "9" && $7 == "Client" && !n++ { print $1 }' <<< "$list")
     [[ -n $edition ]] || { echo "error The image has no Windows 11 Pro for x64." | progress; exit 1; }
+}
+
+from_image() {  # FILE
+    echo "step install" | progress
+    pro_edition "$1"
     "$here/pntsetup" install "$1" "$edition" "$data/new" --edge | progress
 }
 
@@ -131,11 +141,12 @@ serve)
         echo "Another dockerNT uses this storage. Waiting until it ends."
         flock 9
     fi
-    if [[ -d $root ]]; then
+    if complete; then
         look_at_system
     else
-        echo "There is no Windows yet: open the page and choose one."
-        "$0" setup &
+        if [[ -d $root ]]; then echo "The installed Windows has no part for 32-bit programs: open the page and add it."
+        else echo "There is no Windows yet: open the page and choose one."; fi
+        "$0" "$([[ -d $root ]] && echo setup-x86 || echo setup)" &
         page=$!
         trap 'kill $page 2>/dev/null; exit 143' TERM INT
         wait $page
@@ -144,6 +155,9 @@ serve)
     exec "$0" run
     ;;
 installed)
+    complete
+    ;;
+windows)
     [[ -d $root ]]
     ;;
 local | download | image)
@@ -180,17 +194,62 @@ edge)
     rm -rf "$to"
     mv "$to.new" "$to"
     ;;
-setup)
+x86)
+    [[ -d $root ]] || { echo "There is no Windows yet." >&2; exit 1; }
+    if complete; then echo "32-bit programs can run already."; exit 0; fi
+    : > "$log"
+    language=en-US
+    for its in "$root"/Windows/System32/??-*/user32.dll.mui; do  # that of the root; English is always there beside it
+        its=$(basename "$(dirname "$its")")
+        [[ $its == [eE][nN]-* ]] || language=$its
+    done
+    to=$data/x86
+    rm -rf "$to"
+    mkdir "$to"
+    source=${2:-}
+    if [[ $source ]]; then :
+    elif [[ -d ${WEBNT_HOST:-/host}/Windows ]]; then source=local
+    elif [[ -f ${WEBNT_IMAGE:-/image} ]]; then source=image
+    else source=download; fi
+    if [[ $source == local ]]; then
+        echo "step copy" | progress
+        "$here/pntsetup" live-x86 "${WEBNT_HOST:-/host}" "$language" "$to" "$root" | progress
+    else
+        from=${WEBNT_IMAGE:-/image}
+        if [[ $source == download ]]; then
+            echo "step download" | progress
+            from=$data/windows.esd
+            python3 "$here/fetch.py" "$language" "$from" | progress
+        fi
+        echo "step install" | progress
+        pro_edition "$from"
+        "$here/pntsetup" add "$from" "$edition" "$to" x86 "$root" | progress || { rm -f "$data/windows.esd"; exit 1; }
+        rm -f "$data/windows.esd"
+    fi
+    # The kernel looks for ntdll.dll: that comes when all the rest is there.
+    mv "$to/Windows/SysWOW64/ntdll.dll" "$data/ntdll32"
+    cp -af "$to/." "$root/"
+    mv "$data/ntdll32" "$root/Windows/SysWOW64/ntdll.dll"
+    rm -rf "$to"
+    echo "32-bit programs can run now."
+    ;;
+setup | setup-x86)
     secrets_of_page
     look_at_system
     options=()
     if [[ ${WEBNT_LOCAL:-} ]]; then options=(--host-folder "${WEBNT_HOST:-/host}"); fi
+    [[ $command != setup-x86 ]] || options+=(--add-x86)
     exec python3 "$here/web/desktop/setup.py" "$data" --entry "$here/entry.sh" "${port[@]}" "${options[@]}"
     ;;
 run)
     [[ -d $root ]] || { echo "There is no Windows yet." >&2; exit 1; }
+    complete || { echo "The installed Windows has no part for 32-bit programs: setup-x86 or x86 adds it." >&2; exit 1; }
     system=$root/Windows/System32
     cp "$here/pntshell.exe" "$here/pntaudio.dll" "$here/pntd3d.dll" "$system/"  # those of this version
+    narrow=$root/Windows/SysWOW64
+    cp "$here/pntshell.exe" "$narrow/"
+    cp "$here/pntaudio32.dll" "$narrow/pntaudio.dll"
+    cp "$here/pntd3d32.dll" "$narrow/pntd3d.dll"
     ln -sfn "$here/pocketnt" "$data/pocketnt"
     ln -sfn "$here/pntgpu" "$data/pntgpu"
     secrets_of_page
@@ -204,7 +263,7 @@ run)
     echo "The desktop has ended ($ended)."
     ;;
 *)
-    echo "usage: serve | run | setup | local LANGUAGE | download LANGUAGE | image | edge | installed" >&2
+    echo "usage: serve | run | setup | local LANGUAGE | download LANGUAGE | image | edge | x86 [SOURCE] | setup-x86 | installed | windows" >&2
     exit 2
     ;;
 esac

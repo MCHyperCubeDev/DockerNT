@@ -58,6 +58,30 @@ NTSYS(NtAllocateVirtualMemory) {
     return r;
 }
 
+// PROCESS_STACK_ALLOCATION_INFORMATION {ReserveSize, ZeroBits, StackBase out}, which the newer form has behind
+// {PreferredNode u32, Reserved u32[3]}. ntdll commits what it needs of it, at an address that it takes from here.
+NTSTATUS reserve_stack(u64 process, u64 info, u32 size) {
+    if (size != 0x18 && size != 0x28) return st::INFO_LENGTH_MISMATCH;
+    u64* stack = out_ptr<u64>(info + (size - 0x18));
+    if (!stack) return st::ACCESS_VIOLATION;
+    u64 base = 0, len = stack[0];
+    AddressSpace::Placement where;
+    where.zero_bits = stack[1];
+    NTSTATUS r;
+    if (auto rp = remote_process(process)) {
+        ke::Message a;
+        r = remote_vm(*rp, RpcOp::Allocate, {0, len, MEM_RESERVE, PAGE_READWRITE, where.zero_bits}, a);
+        base = a.a[0];
+    } else {
+        if (!is_self(process)) return st::INVALID_HANDLE;
+        if (g_wow && !where.zero_bits) where.zero_bits = 0x7FFFFFFF;  // a 32-bit fiber's has to be where its code can reach it
+        r = AddressSpace::get().allocate(base, len, MEM_RESERVE, PAGE_READWRITE, where);
+    }
+    PN_TRACE("    stack %llx, %llx bytes", (unsigned long long)base, (unsigned long long)len);
+    if (nt_success(r)) stack[2] = base;
+    return r;
+}
+
 NTSYS(NtAllocateVirtualMemoryEx) {
     if (!is_self(c.arg(0))) return st::NOT_SUPPORTED;
     u64* base = out_ptr<u64>(c.arg(1));

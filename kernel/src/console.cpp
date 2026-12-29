@@ -13,6 +13,7 @@
 #include <deque>
 #include <mutex>
 
+#include "arch/cpu.hpp"
 #include "boot.hpp"
 #include "log.hpp"
 #include "nls.hpp"
@@ -427,7 +428,7 @@ std::u16string read_line(bool echo) {
     return u + u"\r\n";
 }
 
-void on_sigint(int) {
+void on_sigint(int, siginfo_t*, void*) {
     g_interrupt = true;
     timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -895,9 +896,7 @@ static void start(const ConsoleState* inherited) {
         }
         set_raw(false, true);
     }
-    struct sigaction sa{};
-    sa.sa_handler = on_sigint;  // no SA_RESTART: a blocked terminal read returns
-    sigaction(SIGINT, &sa, nullptr);
+    arch::on_signal(SIGINT, on_sigint, 0);  // no SA_RESTART: a blocked terminal read returns
 }
 
 ConsoleState console_state() {

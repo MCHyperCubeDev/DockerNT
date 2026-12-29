@@ -28,6 +28,15 @@ They show the address and the password of the page. `stop`, `reinstall` and `uni
 `--source`, `--port` and `--language` (`-Source`, `-Port`) the options. On a server the port is not open to others: reach it with
 `ssh -L 8080:127.0.0.1:8080 SERVER`.
 
+## 32-bit programs
+
+They run like the others. Windows' part for them, about 1.5 GB, is installed with the rest. A Windows that was installed before 1.1 does not
+have it: after the update the page asks where to take it from, before there is a desktop again. Programs and files stay. The choices are
+those of the installation: this computer's Windows, Microsoft (6.2 GB, and that much room for a while) or an image. It has to be the same
+Windows as the installed one; if that is from elsewhere, or was updated since, the page can install Windows anew, which deletes what is in
+the old one. `dockernt.cmd x86` or `./dockernt.sh x86`, with `--source` (`-Source`) as above, does the same without the page.
+On a platform that runs images, allow 15 GB of storage for it, and keep `/data`: that is where the old installation is.
+
 ## A tab for each program
 
 Open `/apps`; the ball over the desktop leads there, too. It lists what the Start menu has; each
@@ -51,6 +60,8 @@ it pixel by pixel from then on.
 On a slow line a page that is moved with a finger moves at once, and rolls on; the server's picture takes over when it comes.
 
 Sound keeps its pitch where the network is uneven.
+
+Ctrl with the wheel does not enlarge the page: over the desktop it goes to Windows.
 
 ## The graphics card
 
@@ -94,7 +105,7 @@ then on. Of the sources a platform has `download` and an uploaded file.
 | | |
 | --- | --- |
 | Port | 8080, or what `PORT` says; HTTP and WebSocket |
-| Storage | `/data`, 15 GB: 10.7 GB while it installs, 4.6 GB afterwards |
+| Storage | `/data`, 15 GB: 12 GB while it installs, 7 GB afterwards |
 | Memory | 4 GB |
 | `DOCKERNT_PASSWORD` | the page's password: 12 characters or more, not only digits, 6 different ones; without it one is made up and written to the log |
 | `TZ` | the time zone, such as `Asia/Shanghai`; without it UTC |

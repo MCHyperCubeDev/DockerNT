@@ -3,6 +3,7 @@
 // its cpu.cpp: arch/arm64 and arch/x64. The rest of the kernel is the same for both.
 #pragma once
 #include <linux/audit.h>
+#include <signal.h>
 #include <ucontext.h>
 
 #include <initializer_list>
@@ -73,8 +74,11 @@ struct Start {
     u64 teb = 0;
 };
 [[noreturn]] void enter(const Start& s);
-// This thread's TEB, before it first enters Windows code.
+// This thread's TEB, before it first enters Windows code, and when it is done with that.
 void own_teb(u64 teb);
+void leave_teb(u64 teb);
+// sigaction, for a signal that can find a thread in Windows code.
+void on_signal(int sig, void (*handler)(int, siginfo_t*, void*), int flags);
 
 // A new thread's registers: it calls pc(a, b) at the top of its stack.
 void first_context(Context& c, u64 pc, u64 a, u64 b, u64 stack_top, u64 teb);
@@ -97,6 +101,11 @@ void resume_stand(const Fault& f);             // does not return if the kernel 
 bool take_over(ucontext_t* uc, Fault& f);      // true: the program can go on
 u64 access_kind(const ucontext_t* uc, const Fault& f);  // 0 read, 1 write, 8 execute
 bool trap(ucontext_t* uc, const Fault& f, ExceptionRecord& rec);  // a breakpoint and the like. true: go on
+
+// The registers of a thread in 32-bit code as such programs see them (WOW64_CONTEXT). false if it is not in such code: wow64.dll
+// has them then. The other direction takes the parts that are named in `x86`.
+bool to_x86(const Context& c, u8* x86);
+bool from_x86(const u8* x86, Context& c);
 
 std::string callers(const ucontext_t* uc, int most);  // return addresses, innermost first, for the log
 void log_registers(const ucontext_t* uc);

@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "../image.hpp"
 #include "../thread.hpp"
 #include "session.hpp"
 #include "win32k.hpp"
@@ -209,6 +210,9 @@ void fill_message_box_strings(u64 psi);
 void fill_server_brushes(u64 psi, const std::function<u64(u32)>& make_brush);
 
 // The Win32 error of the calling thread (TEB->LastErrorValue), as win32k sets it.
-inline void set_last_error(Call& c, u32 e) { *gp<u32>(c.th->teb + 0x68) = e; }
+inline void set_last_error(Call& c, u32 e) {
+    *gp<u32>(c.th->teb + 0x68) = e;
+    if (g_wow) *gp<u32>(c.th->teb + kWowTeb + 0x34) = e;  // where a 32-bit program looks
+}
 
 }  // namespace pn::win32k

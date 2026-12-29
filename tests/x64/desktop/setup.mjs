@@ -23,6 +23,11 @@ download)
     while [[ ! -e ${go} ]]; do sleep 0.1; done; rm ${go}
     echo error Microsoft does not have this file any more; exit 1 ;;
 image) echo step install; cmp "$WEBNT_IMAGE" ${folder}/windows.iso && echo same >> ${folder}/calls; exit 1 ;;
+x86)
+    echo step copy; echo total 1200000000; echo done 600000000
+    while [[ ! -e ${go} ]]; do sleep 0.1; done; rm ${go}
+    [[ -e ${folder}/other ]] || exit 0
+    echo "error The installed Windows is another one than the image has."; exit 1 ;;
 local)
     echo step copy; echo total 3388000000; echo done 1897280000
     while [[ ! -e ${go} ]]; do sleep 0.1; done ;;
@@ -35,6 +40,7 @@ const end = Math.floor(Date.now() / 1000) + 60, pass = `${end}.${createHmac('sha
 const start = (program, ...args) => spawn('python3', [path.join(web, program), ...args, '--port', port], {stdio: ['ignore', 'inherit', 'inherit'], env});
 const setup = start('setup.py', folder, '--entry', entry, '--host-folder', host);
 const ended = new Promise(r => setup.on('exit', r));
+let adding;
 const calls = () => fs.readFileSync(path.join(folder, 'calls'), 'utf8');
 const browser = await chromium.launch();
 let gateway, session;
@@ -72,7 +78,7 @@ try {
   await page.click('[data-source=image]');
   await page.setInputFiles('input[type=file]', large);
   await page.click('#install');
-  await page.waitForSelector('#error >> text=需要 24.0 GB，只剩 3.0 GB');
+  await page.waitForSelector('#error >> text=需要 24.5 GB，只剩 3.0 GB');
   await picture('space');
   await page.unroute('**/state');
   console.log('ok      a file there is no room for');
@@ -127,6 +133,42 @@ try {
   console.log('ok      the files of this computer');
 
   assert.equal(await ended, 0);
+
+  // A Windows without the part for 32-bit programs: only that is asked for, and nothing else leads to the desktop.
+  adding = start('setup.py', folder, '--entry', entry, '--host-folder', host, '--add-x86');
+  const added = new Promise(r => adding.on('exit', r));
+  await page.waitForSelector('text=补装 32 位程序支持');
+  assert.equal(await page.locator('text=语言').count(), 0);
+  await picture('x86');
+  await page.click('#anew');
+  await page.waitForSelector('#loss >> text=所有文件会被删除');
+  await page.click('#anew');
+  fs.rmSync(go, {force: true});
+  fs.writeFileSync(path.join(folder, 'other'), '');
+  await page.click('#install');
+  await page.waitForSelector('text=0.6 / 1.2 GB');
+  await picture('x86_copy');
+  fs.writeFileSync(go, '');
+  await page.waitForSelector('#error >> text=不是同一个版本');
+  await picture('x86_other');
+  await page.click('#anew');
+  await page.click('[data-source=image]');
+  await page.setInputFiles('input[type=file]', iso);
+  await page.click('#install');
+  await page.waitForSelector('#error >> text=could not be installed');
+  assert.match(calls(), /image\nsame\n$/);
+  await page.click('#anew');
+  await page.click('[data-source=local]');
+  fs.rmSync(path.join(folder, 'other'));
+  await page.click('#install');
+  await page.waitForSelector('text=0.6 / 1.2 GB');
+  await page.reload();
+  await page.waitForSelector('text=正在补装 32 位程序支持');
+  fs.writeFileSync(go, '');
+  await page.waitForSelector('text=马上就好');
+  assert.match(calls(), /^x86 local$/m);
+  assert.equal(await added, 0);
+  console.log('ok      what 32-bit programs need, for a Windows that was installed without');
   session = spawn('python3', [path.join(here, 'stand_in.py'), `webnt-setup-${process.pid}`], {stdio: ['ignore', 'ignore', 'inherit']});
   await new Promise(r => setTimeout(r, 500));
   gateway = start('gateway.py', `webnt-setup-${process.pid}`);
@@ -137,6 +179,6 @@ try {
   await picture('full');
 } finally {
   await browser.close();
-  for (const p of [setup, gateway, session]) p?.kill();
+  for (const p of [setup, adding, gateway, session]) p?.kill();
   fs.rmSync(folder, {recursive: true});
 }

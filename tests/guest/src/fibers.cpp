@@ -46,7 +46,7 @@ static void WINAPI used_up(void *) {
     deep(1 << 20);
 }
 
-int main() {
+int main(int argc, char **) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     g_main = ConvertThreadToFiber(nullptr);
     g_other = CreateFiberEx(0x1000, 0x100000, 0, used_deeply, nullptr);
@@ -59,6 +59,7 @@ int main() {
 
     SwitchToFiber(CreateFiberEx(0x1000, 0x100000, 0, given_to_kernel, nullptr));
 
+    if (argc > 1) return 0;  // without the end of a stack
     AddVectoredExceptionHandler(1, too_deep);
     SwitchToFiber(CreateFiberEx(0x1000, 0x40000, 0, used_up, nullptr));
     printf("used up: %lx\n", g_code);

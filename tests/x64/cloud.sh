@@ -3,7 +3,8 @@
 # that the image is in as well and that is root's for /data, a port and the settings,
 # and an HTTPS proxy in front that asks for another host. Then it is deployed again, also as a user that is not root and may
 # nothing. Needs nginx, openssl and, below build/browser-tool, playwright.
-# With an older image as FIRST, that one installs Windows, and the second time this version comes to it.
+# With an older image as FIRST, that one installs Windows, and the second time this version comes to it. If that
+# has no part for 32-bit programs, the page has to ask for it before there is a desktop.
 #   [FIRST=IMAGE] tests/x64/cloud.sh OUT
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -108,6 +109,12 @@ fi
 most
 
 deploy -v "$folder/data:/data" --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp
+if ! docker exec cloud /opt/webnt/entry.sh installed; then
+    docker exec cloud /opt/webnt/entry.sh windows
+    python3 tests/x64/choose.py http://127.0.0.1:9000 download "${2:-en-US}"
+    docker exec cloud /opt/webnt/entry.sh installed
+    echo "ok      what 32-bit programs need was asked for and added"
+fi
 for what in state session desktop.js sound.js gpu.js gpu/1; do
     [[ $(curl -s "http://127.0.0.1:9000/$what" -o /dev/null -w '%{http_code}') == 401 ]] || { echo "$what needs no password"; exit 1; }
 done

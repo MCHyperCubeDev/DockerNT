@@ -25,6 +25,7 @@ strip -o "$app/pntopus" build/linux-x64/pntopus
 cp build/guest/x64/pntshell.exe launch/entry.sh launch/fetch.py LICENSE scripts/win11_x64_image*.json "$app/"
 cp build/guest/pntaudio64.dll "$app/pntaudio.dll"
 cp build/guest/pntd3d64.dll "$app/pntd3d.dll"
+cp build/guest/pntaudio32.dll build/guest/pntd3d32.dll "$app/"  # for 32-bit programs
 cp scripts/run_desktop_x64.sh "$app/scripts/"
 cp -r web/desktop "$app/web/"
 rm -rf "$app/web/desktop/__pycache__"
