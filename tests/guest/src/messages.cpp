@@ -102,6 +102,71 @@ static void listen() {
     DestroyWindow(w);
 }
 
+// A window that destroys itself once more in its WM_DESTROY, as the pages of property sheets do: that call ends it.
+static LRESULT CALLBACK again_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
+    static int told = 0;
+    if (msg == WM_DESTROY && ++told == 1) {
+        const BOOL done = DestroyWindow(w);
+        printf("destroyed by itself: %d\n", done);
+    } else if (msg == WM_DESTROY) {
+        printf("told again\n");
+    } else if (msg == WM_NCDESTROY) {
+        printf("the last message\n");
+    }
+    return DefWindowProcW(w, msg, wp, lp);
+}
+static void destroy_again() {
+    WNDCLASSW wc{};
+    wc.lpfnWndProc = again_proc;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"pnt again";
+    RegisterClassW(&wc);
+    HWND parent = CreateWindowW(L"STATIC", L"", WS_OVERLAPPEDWINDOW, 0, 0, 100, 100, nullptr, nullptr, wc.hInstance, nullptr);
+    CreateWindowW(wc.lpszClassName, L"", WS_CHILD, 0, 0, 50, 50, parent, nullptr, wc.hInstance, nullptr);
+    printf("its parent: %d\n", DestroyWindow(parent));
+}
+
+// Threads whose first call to user32 has a window's handle.
+static DWORD WINAPI sends(void*) { return static_cast<DWORD>(SendMessageW(g_other, WM_USER, 10, 20)); }
+static DWORD WINAPI times_out(void*) {
+    DWORD_PTR result = 0;
+    SendMessageTimeoutW(g_other, WM_USER, 11, 20, SMTO_NORMAL, 5000, &result);
+    return static_cast<DWORD>(result);
+}
+static DWORD WINAPI looks(void*) { return (GetWindowLongW(g_other, GWL_STYLE) != 0) + 2 * (IsWindow(g_other) != 0); }
+
+static void fresh_threads() {
+    printf("fresh threads:");
+    static const LPTHREAD_START_ROUTINE all[] = {sends, times_out, looks};
+    for (LPTHREAD_START_ROUTINE f : all) {
+        HANDLE t = CreateThread(nullptr, 0, f, nullptr, 0, nullptr);
+        DWORD code = 0;
+        WaitForSingleObject(t, 10000);
+        GetExitCodeThread(t, &code);
+        printf(" %lu", code);
+    }
+    printf("\n");
+}
+
+static int g_apc_ran;
+static void CALLBACK apc_cb(ULONG_PTR v) { g_apc_ran = static_cast<int>(v); }
+static void alertable_msgwait() {
+    g_apc_ran = 0;
+    QueueUserAPC(apc_cb, GetCurrentThread(), 42);
+    DWORD r0 = MsgWaitForMultipleObjectsEx(0, nullptr, 500, QS_ALLINPUT, MWMO_ALERTABLE);
+    HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    HANDLE t = CreateThread(nullptr, 0, [](void* p) WINAPI -> DWORD {
+        Sleep(20);
+        SetEvent(reinterpret_cast<HANDLE>(p));
+        return 0;
+    }, ev, 0, nullptr);
+    DWORD r1 = MsgWaitForMultipleObjectsEx(1, &ev, 2000, QS_ALLINPUT, 0);
+    WaitForSingleObject(t, 2000);
+    CloseHandle(t);
+    CloseHandle(ev);
+    printf("msgwait: apc %lu/%d, object %lu\n", r0, g_apc_ran, r1);
+}
+
 int main(int argc, char** argv) {
     if (argc > 1) return tell(reinterpret_cast<HWND>(static_cast<ULONG_PTR>(strtoul(argv[1], nullptr, 10))));
     HWND own = make();
@@ -133,6 +198,10 @@ int main(int argc, char** argv) {
     // A thread that does nothing but wait for messages is fine; one that never comes back is hung.
     DWORD_PTR result = 0;
     Sleep(5500);
+    // Windows that do not answer get a ghost, unless the program asks for none (32-bit CEF programs do, #381).
+    using DisableGhosts = ULONG_PTR(WINAPI*)();
+    const auto disable = reinterpret_cast<DisableGhosts>(GetProcAddress(GetModuleHandleW(L"win32u.dll"), "NtUserDisableProcessWindowsGhosting"));
+    printf("no ghosts: %d\n", disable && (disable() & 0xffffffff) == 1);
     printf("idle: %s\n", IsHungAppWindow(g_other) ? "hung" : "not hung");
     // Messages that are sent go before posted ones: wait until it is at work.
     PostMessageW(g_other, WM_USER + 4, reinterpret_cast<WPARAM>(go), 0);
@@ -146,8 +215,11 @@ int main(int argc, char** argv) {
     printf("later: %d", static_cast<int>(SendMessageW(g_other, WM_USER, 2, 2)));
     printf(", %s\n", IsHungAppWindow(g_other) ? "hung" : "not hung");
 
+    fresh_threads();
     PostMessageW(g_other, WM_USER + 2, 0, 0);
     printf("thread ended: %s\n", WaitForSingleObject(thread, 5000) == WAIT_OBJECT_0 ? "yes" : "no");
+    destroy_again();
+    alertable_msgwait();
     fflush(stdout);
     listen();
 }

@@ -12,15 +12,43 @@ struct Program {
     HICON icon;
     std::wstring place;  // a shortcut to a place of the shell, not to a file: its class id
     std::wstring also;  // what else a search finds it by: the names of its shortcut and its program
+    std::wstring target;  // the program itself, where path is a shortcut to it
+    ULONGLONG made = 0;  // when the shortcut was, as a FILETIME
 };
 
 // Everyone's shortcuts, the user's own, and a few programs of Windows that have none. Needs COM, and
 // takes a while.
 std::vector<Program> *find();
 void start(const Program &p);
+// Whether a file is this program: by its path (0), by what the shortcut leads to (1), or by its name (2), as with another
+// shortcut to the same program, on the desktop.
+bool is(const Program &p, const std::wstring &path, int by);
+bool to_desktop(const Program &p);  // a shortcut there
+// Those that were installed in the last two weeks, the newest first.
+std::vector<int> recent(const std::vector<Program> &all);
+
+// Writes them down for the app, which lists them in Android (WindowsApps.java).
+int list_for_android();
+
+// What the version information of a program calls it.
+std::wstring description(const std::wstring &path);
+
+// For a display that has no Start menu of ours (web/desktop/apps.py). Writes all of them to a file in UTF-8, a line for each: its path,
+// its name, the program that it opens (empty where that is not known), then the size of its icon and the icon, BGRA in hexadecimal.
+bool write(const std::wstring &file);
+std::string utf8(const std::wstring &s);
+std::string pixels(HICON icon);  // the size and the icon, as there
+unsigned number_of(const std::wstring &path);  // what the page calls it (web/desktop/bar.py)
+bool to_page(const wchar_t *what, const std::string &text);  // by way of a file, which the kernel names to it
+bool icon_to_page(const std::wstring &path);  // the largest one of a program: 256 pixels
+bool to_page(const std::vector<Program> &found);
+// Starts the one with this path, and returns when that is done.
+int start(const wchar_t *path);
 
 // The paths of the pinned ones, in order; kept in the registry.
 std::vector<std::wstring> pins();
 void set_pins(const std::vector<std::wstring> &paths);
+// Adds a file or a folder to them, for Explorer's menu.
+int pin(const wchar_t *path);
 
 }

@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <array>
 #include <atomic>
 #include <thread>
 #include <cmath>
@@ -78,14 +79,16 @@ bool storable(const Format& f) { return f.storage && (f.shape != Shape::Bgra || 
 enum class To : u32 {
     Json = 1, Write, Group, Data, Begin, End, Pipeline, SetGroup, Vertex, Index, Viewport, Scissor, BlendConstant, StencilReference, Draw, DrawIndexed,
     DrawIndirect, BeginCompute, Dispatch, DispatchIndirect, CopyBuffer, CopyTexture, Upload, ReadTexture, ReadBuffer, Submit, BeginOcclusion, EndOcclusion, Drop,
-    Keep,
+    Keep, Decode, DropDecoder,
 };
 struct Out {
     std::string s;
+    bool draws = false;  // more than decoding, which is quick
     static inline std::atomic<u32> submissions{0};
-    static inline std::atomic<u64> traffic[4] = {};  // commands, buffers, textures, and all of it as it was sent
+    static inline std::atomic<u64> traffic[5] = {};  // commands, buffers, textures, all of it as it was sent, and compressed video
     void put(To op, const void* a, size_t n, const void* b = nullptr, size_t m = 0) {
-        traffic[op == To::Upload ? 2 : op == To::Write || op == To::Data ? 1 : 0] += 8 + n + m;
+        traffic[op == To::Decode ? 4 : op == To::Upload ? 2 : op == To::Write || op == To::Data ? 1 : 0] += 8 + n + m;
+        draws |= op == To::Begin || op == To::BeginCompute || op == To::Upload || op == To::CopyTexture;
         u32 pad = u32(-(n + m) & 3), head[2] = {u32(op), u32(8 + n + m + pad)};
         s.append(reinterpret_cast<char*>(head), 8);
         s.append(static_cast<const char*>(a), n);
@@ -210,31 +213,62 @@ void all_done();
 // way at once: as much more as is drawn in the shortest time that an answer took lately. All under g_mu.
 struct Ahead {
     using Clock = std::chrono::steady_clock;
-    struct Sent { u32 submission; Clock::time_point when; size_t bytes; bool present; };
+    struct Sent { u32 submission; Clock::time_point when; size_t bytes; bool present, draws; };
     std::deque<Sent> sent;
     size_t bytes = 0;
-    u32 presents = 0;
-    double quickest[2] = {1e9, 1e9};  // seconds, in this span of time and in the one before
-    Clock::time_point since;
+    u32 presents = 0, drawn = 0;
+    u32 beats = 0;
+    Clock::time_point beat;
+    struct Quickest {  // answer, in seconds: in this span of time and in the one before
+        double now = 1e9, before = 1e9;
+        Clock::time_point since;
+        void came(double took, Clock::time_point at, std::chrono::seconds span) {
+            if (at - since > span) before = now, now = took, since = at;
+            now = std::min(now, took);
+        }
+        double least() const { return std::min(now, before); }
+    } lately, nearest;  // in few seconds, and in a minute: what waits longer and longer is not taken for a longer way there
+    Clock::time_point cut;
+    static constexpr double kLate = .25;
+    double room = 1;  // how much of what the way there takes may be used
 
-    void went(u32 submission, size_t size, bool present) {
-        sent.push_back({submission, Clock::now(), size, present});
-        bytes += size, presents += present;
+    void went(u32 submission, size_t size, bool present, bool draws) {
+        sent.push_back({submission, Clock::now(), size, present, draws});
+        bytes += size, presents += present, drawn += draws;
     }
     void came(u32 submission) {
         const auto now = Clock::now();
         for (; !sent.empty() && int(submission - sent.front().submission) >= 0; sent.pop_front()) {
             const Sent& s = sent.front();
-            bytes -= s.bytes, presents -= s.present;
+            bytes -= s.bytes, presents -= s.present, drawn -= s.draws;
             const double took = std::chrono::duration<double>(now - s.when).count();
-            if (now - since > std::chrono::seconds(5)) quickest[1] = quickest[0], quickest[0] = took, since = now;
-            quickest[0] = std::min(quickest[0], took);
+            lately.came(took, now, std::chrono::seconds(5));
+            nearest.came(took, now, std::chrono::seconds(30));
+            // Later than the way there needs: something waits on it, and more of that would only wait too. But lines are uneven, and
+            // some pictures are much bigger than others: that alone must not cost pictures.
+            if (took <= nearest.least() + kLate) room = std::min(1.1, room + .05);
+            // If all is that late for seconds, though little is on its way, then the way itself has become longer.
+            else if (room <= .2 && lately.least() > nearest.least() + kLate) nearest = lately, room = 1;
+            else if (now - cut > std::chrono::duration<double>(took)) room = std::max(.2, room * .75), cut = now;  // once for all that were on the way
         }
     }
-    bool too_far() const {
-        const double way = std::min({quickest[0], quickest[1], .3});
-        const u32 more = quickest[0] > 1e8 ? 0 : u32(way * 60);
-        return sent.size() > 6 + more * 6 || presents > 2 + more || (bytes > (4u << 20) && sent.size() > 1);
+    bool too_far(u32 times) const {
+        // It is a little more, so that pictures go on when an answer comes late. With a video nobody waits for one.
+        const double way = std::min(nearest.least() + (plays() ? .2 : .1), 1.);
+        const u32 hertz = std::clamp(u32(g_header->hertz), 60u, 120u), more = lately.now > 1e8 ? 0 : u32(way * hertz * room);
+        return drawn > (6 + more * 6) * times || presents > (2 + more) * times || (bytes > (4u << 20) * times && sent.size() > 1);
+    }
+    // Who waits for the display draws less often when told so, and is stopped only when that does not help. A video wants to be asked
+    // for its next picture before the four are old that Chrome has ready, or it counts as late; and it must not be stopped at all.
+    // There pictures are left out instead (convert_video).
+    Clock::time_point video;
+    bool plays() const { return Clock::now() - video < std::chrono::seconds(1); }
+    // The program goes on with the display's next picture after that: of 60 a second, 10 makes 30, and 40 makes 20.
+    void tell() const { behind(!too_far(1) ? 0 : !too_far(2) ? 10 : plays() ? 40 : 200); }
+    bool hold() {
+        tell();
+        if (g_header->beats != beats) beats = g_header->beats, beat = Clock::now();
+        return too_far(Clock::now() - beat < std::chrono::milliseconds(500) ? plays() ? 8 : 4 : 1);
     }
 } g_ahead;
 bool g_present = false;  // this submission shows something
@@ -310,6 +344,8 @@ struct Image {
     ImageCmd is{};
     Texel t;
     bool can_draw = false, can_store = false;
+    bool left_out = false;  // a picture of a video should be here, and is not
+    u32 video = 0;          // the decoder's image that this came from
     u32 width(u32 mip) const { return std::max(1u, is.width >> mip); }
     u32 height(u32 mip) const { return std::max(1u, is.height >> mip); }
     u32 depth(u32 mip) const { return std::max(1u, is.depth >> mip); }
@@ -317,6 +353,9 @@ struct Image {
         if (id) g_drop.push_back(id);
     }
 };
+// What was presented last of each video, by its decoder's image and the size.
+struct Seen { u32 picture, serial; };
+std::map<std::array<u32, 3>, Seen> g_seen;
 struct Buffer {
     Place at;
     u32 size = 0, bind = 0, stride = 0;
@@ -1309,7 +1348,8 @@ void submit(u32 serial) {
     // The writes come after the commands: those are only put together until the submission, and buffers have to be made
     // before they are written.
     std::string message = std::move(g_out.s);
-    g_out.s.clear();
+    const bool draws = g_out.draws || all.draws;
+    g_out.s.clear(), g_out.draws = false;
     message += all.s;
     if (g_groups.size() > 8192) {
         for (auto& [k, id] : g_groups) g_drop.push_back(id);
@@ -1327,7 +1367,7 @@ void submit(u32 serial) {
     message += end.s;
     {
         std::lock_guard lk(g_mu);
-        g_ahead.went(g_submission, message.size(), g_present);
+        g_ahead.went(g_submission, message.size(), g_present, draws);
         g_present = false;
     }
     Out::traffic[3] += link::send(message);
@@ -1337,8 +1377,8 @@ void submit(u32 serial) {
         std::thread([] {
             for (;; std::this_thread::sleep_for(std::chrono::seconds(1))) {
                 const u32 count = Out::submissions.exchange(0);
-                const u64 a = Out::traffic[0].exchange(0), b = Out::traffic[1].exchange(0), c = Out::traffic[2].exchange(0), all = Out::traffic[3].exchange(0);
-                if (count) log("[traffic] %u submissions, commands %llu, buffers %llu, textures %llu, sent %llu bytes", count, (unsigned long long)a, (unsigned long long)b, (unsigned long long)c, (unsigned long long)all);
+                const u64 a = Out::traffic[0].exchange(0), b = Out::traffic[1].exchange(0), c = Out::traffic[2].exchange(0), all = Out::traffic[3].exchange(0), video = Out::traffic[4].exchange(0);
+                if (count) log("[traffic] %u submissions, commands %llu, buffers %llu, textures %llu, video %llu, sent %llu bytes", count, (unsigned long long)a, (unsigned long long)b, (unsigned long long)c, (unsigned long long)video, (unsigned long long)all);
             }
         }).detach();
         return true;
@@ -1349,7 +1389,7 @@ void submit(u32 serial) {
     std::unique_lock lk(g_mu);
     if (g_away) return all_done();
     advance();
-    g_cv.wait(lk, [&] { return g_away || !g_ahead.too_far(); });
+    g_cv.wait(lk, [&] { return g_away || !g_ahead.hold(); });
 }
 
 // ---- transfers ----
@@ -1367,6 +1407,114 @@ void upload(const TransferCmd& k, Image& im) {
     for (u32 z = 0; z < k.d; ++z)
         for (u32 y = 0; y < rows; ++y) memcpy(&data[(size_t(z) * rows + y) * pitch], at(k.at) + size_t(z) * k.slice_pitch + size_t(y) * k.row_pitch, row);
     g_out.put(To::Upload, head, sizeof head, data.data(), data.size());
+}
+
+// ---- video ----
+
+// VP9. The browser gives out no picture for a frame that is not to be shown yet. When it is, the video only says so, and of that
+// Direct3D's driver hears nothing: it is just the texture that is used. So all are shown at once, by saying that of the place
+// where the frame is kept. Returns {it can be the first, that place and one, or nought}.
+struct Vp9Frame { bool key; u32 again; };
+Vp9Frame look_at_vp9(const u8* p, u32 size) {
+    u32 at = 0;
+    auto bits = [&](u32 count) {
+        u32 v = 0;
+        for (; count--; ++at) v = v << 1 | (at / 8 < size ? p[at / 8] >> (7 - at % 8) & 1 : 0);
+        return v;
+    };
+    bits(2);  // always 2
+    const u32 low = bits(1), profile = low | bits(1) << 1;
+    if (profile == 3) bits(1);
+    if (bits(1)) return {false, 0};  // only says that another one is to be shown
+    const bool key = !bits(1), shown = bits(1), resilient = bits(1);
+    if (shown) return {key, 0};
+    if (key) return {true, 1};
+    const bool intra = bits(1);
+    if (!resilient) bits(2);
+    if (intra) {
+        bits(24);  // always the same
+        if (profile > 0) return {false, 0};  // its colors come here: not in what is taken
+    }
+    const u32 kept = bits(8);  // in which of eight places
+    return {false, kept ? u32(__builtin_ctz(kept)) + 1 : 0};
+}
+
+// H.264. A program takes the headers of the video apart and gives what they say; the browser needs headers and gets new ones, which
+// it makes itself: only there is it known how long pictures may be held back (web/desktop/gpu.js).
+#pragma pack(push, 1)
+struct H264Params {  // DXVA_PicParams_H264, as far as it is needed
+    u16 width, height;
+    u8 current, references;
+    u16 bits;
+    u8 luma_depth, chroma_depth;
+    u16 reserved;
+    u32 number;
+    u8 frames[16];
+    int32_t order[2], orders[16][2];
+    int8_t qs, chroma_qp, second_chroma_qp;
+    u8 more;
+    int8_t qp;
+    u8 list0, list1, reserved2;
+    u16 numbers[16];
+    u32 used;
+    u16 missing, frame;
+    u8 frame_bits, order_type, order_bits, no_order_delta, direct_8x8, cabac, order_present, groups, group_type, deblocking, redundant;
+};
+#pragma pack(pop)
+constexpr u32 kMatrices = 224;
+
+bool h264_headers(const u8* p, u32 size, std::string& to) {
+    H264Params h;
+    if (size < sizeof h + kMatrices) return false;
+    memcpy(&h, p, sizeof h);
+    if (!(h.bits >> 12 & 1) || (h.bits & 1)) once("interlaced H.264");
+    if (h.order_type == 1) once("H.264 with an order of pictures that is not told");
+    const int32_t all[20] = {h.width, h.height, h.references, h.bits, h.frame_bits, h.order_type, h.order_bits, h.no_order_delta, h.direct_8x8, h.cabac,
+                             h.order_present, h.deblocking, h.redundant, h.qp, h.qs, h.chroma_qp, h.second_chroma_qp, h.list0, h.list1, std::min(h.order[0], h.order[1])};
+    to.append(reinterpret_cast<const char*>(all), sizeof all);
+    to.append(reinterpret_cast<const char*>(p + size - kMatrices), kMatrices);
+    return true;
+}
+
+void decode(const DecodeCmd& k) {
+    Image *y = g_images.get(k.image[0]), *color = g_images.get(k.image[1]);
+    if (!y || !color || !y->id || !color->id) return;
+    {
+        std::lock_guard lk(g_mu);
+        g_ahead.video = Ahead::Clock::now();
+    }
+    outside();
+    const u8* data = at(k.at) + k.params;
+    std::string all;
+    if (k.codec == Codec::H264 && !h264_headers(at(k.at), k.params, all)) return;
+    if (k.codec == Codec::Av1) all.assign(reinterpret_cast<const char*>(at(k.at)), k.params);  // the browser makes headers of them
+    const u32 params = u32(all.size());
+    all.append(reinterpret_cast<const char*>(data), k.bytes);
+    static u32 stamp = 0;
+    const Vp9Frame f = k.codec == Codec::Vp9 ? look_at_vp9(data, k.bytes) : Vp9Frame{};
+    const u32 head[11] = {k.decoder, u32(k.codec), y->id, color->id, k.layer, k.width, k.height, ++stamp, f.again << 1 | u32(f.key), k.bytes, params};
+    g_out.put(To::Decode, head, sizeof head, all.data(), all.size());
+}
+
+void convert_video(const ConvertVideoCmd& k) {
+    Image *y = g_images.get(k.from[0]), *color = g_images.get(k.from[1]), *to = g_images.get(k.to);
+    if (!y || !color || !to || !y->id || !color->id || !to->can_draw) return;
+    // Far more is on its way than can be shown: then this stays as it was seen last.
+    const bool whole = k.area[0] <= 0 && k.area[1] <= 0 && k.area[2] >= int(to->is.width) && k.area[3] >= int(to->is.height);
+    {
+        std::lock_guard lk(g_mu);
+        to->left_out = whole && g_ahead.plays() && g_ahead.too_far(3) && g_seen.contains({k.from[0], to->is.width, to->is.height});
+        to->video = k.from[0];
+    }
+    if (to->left_out) return;
+    outside();
+    auto list = [](const int32_t* r) {
+        std::string s = "[";
+        for (int i = 0; i < 4; ++i) s += (i ? "," : "") + std::to_string(r[i]);
+        return s + "]";
+    };
+    g_out.json("{\"k\":\"video\",\"y\":" + n(y->id) + ",\"color\":" + n(color->id) + ",\"layer\":" + n(k.from_layer) + ",\"to\":" + n(to->id) + ",\"to_layer\":" + n(k.to_layer) +
+               ",\"format\":" + q(to->t.name) + ",\"bt601\":" + n(k.bt601) + ",\"full\":" + n(k.full_range) + ",\"source\":" + list(k.source) + ",\"dest\":" + list(k.dest) + ",\"area\":" + list(k.area) + "}");
 }
 
 void read_texture(Image& im, u32 mip, u32 layer, u32 x, u32 y, u32 z, u32 w, u32 h, u32 d, const Place& to, u32 row_pitch, u32 slice_pitch) {
@@ -1548,11 +1696,19 @@ void run(const Command* c) {
         Image* im = g_images.get(k.image);
         if (!im || !im->id) break;
         flush_clears();
+        if (im->left_out) {
+            const Seen& s = g_seen[{im->video, im->is.width, im->is.height}];
+            const KeptPicture kept{{KeptPicture::kMagic[0], KeptPicture::kMagic[1]}, g_number, s.picture, s.serial, 0};
+            memcpy(at(k.to), &kept, sizeof kept);
+            im->left_out = false;  // what is drawn there next may be no video
+            break;
+        }
         g_present = true;
         if (g_number && keepable(im->is.format) && im->is.samples <= 1 && k.pitch >= sizeof(KeptPicture)) {
             static u32 serial = 0;
             outside();
             const KeptPicture kept{{KeptPicture::kMagic[0], KeptPicture::kMagic[1]}, g_number, k.image, ++serial, 0};
+            if (im->video) g_seen[{im->video, im->is.width, im->is.height}] = {k.image, serial};
             g_out.put(To::Keep, {im->id, k.layer, k.width, k.height, k.image, serial});
             memcpy(at(k.to), &kept, sizeof kept);
         } else {
@@ -1562,7 +1718,12 @@ void run(const Command* c) {
     }
 
     case Op::CreateImage: create_image(as<ImageCmd>(c)); break;
-    case Op::DestroyImage: flush_clears(), g_images[as<ObjectCmd>(c).id] = nullptr; break;
+    case Op::DestroyImage: {
+        const u32 id = as<ObjectCmd>(c).id;
+        flush_clears(), g_images[id] = nullptr;
+        std::erase_if(g_seen, [&](auto& s) { return s.first[0] == id || s.second.picture == id; });
+        break;
+    }
     case Op::CreateBuffer: {
         auto& k = as<BufferCmd>(c);
         auto b = std::make_shared<Buffer>();
@@ -1630,6 +1791,9 @@ void run(const Command* c) {
         if (Image* im = g_images.get(k.image); im && im->id) upload(k, *im);
         break;
     }
+    case Op::Decode: decode(as<DecodeCmd>(c)); break;
+    case Op::DestroyDecoder: outside(), g_out.put(To::DropDecoder, {as<ObjectCmd>(c).id}); break;
+    case Op::ConvertVideo: flush_clears(), convert_video(as<ConvertVideoCmd>(c)); break;
     case Op::ImageReadback: {
         auto& k = as<TransferCmd>(c);
         if (Image* im = g_images.get(k.image); im && im->id) read_texture(*im, k.mip, k.layer, k.x, k.y, k.z, k.w, k.h, k.d, k.at, k.row_pitch, k.slice_pitch);
@@ -1659,8 +1823,10 @@ void run(const Command* c) {
             once("a copy from format " + n(from->is.format) + " to " + n(to->is.format));
             break;
         }
+        // Within one image, as DirectComposition does for what is not drawn anew: WebGPU does not copy within a layer, or a volume.
+        const bool within = from == to && k.from_mip == k.to_mip && !from->t.deep && from->is.samples == 1 && (to3 || (k.from_layer < k.to_layer + k.d && k.to_layer < k.from_layer + k.d));
         g_out.put(To::CopyTexture, {from->id, k.from_mip, k.fx, k.fy, from3 ? k.fz : k.from_layer, to->id, k.to_mip, k.x, k.y, to3 ? k.z : k.to_layer, w, h, k.d,
-                                    from->t.name == to->t.name ? 0u : (w / from->t.f.block * from->t.f.bytes + 255) & ~255u, h / from->t.f.block});
+                                    from->t.name == to->t.name && !within ? 0u : (w / from->t.f.block * from->t.f.bytes + 255) & ~255u, h / from->t.f.block});
         break;
     }
     case Op::Resolve: {
@@ -1875,6 +2041,7 @@ void take_done(u32 submission) {  // with g_mu
     std::erase_if(g_reads, [&](auto& r) { return r.second.submission <= submission; });
     g_acked = submission;
     g_ahead.came(submission);
+    g_ahead.tell();
     advance();
     g_cv.notify_all();
 }
@@ -1954,6 +2121,7 @@ void describe() {
         g_header->formats[i] = r;
     }
     g_header->max_samples = 4;
+    g_header->decodes = (can("decodes-vp9") ? 1u << u32(Codec::Vp9) : 0) | (can("decodes-h264") ? 1u << u32(Codec::H264) : 0) | (can("decodes-av1") ? 1u << u32(Codec::Av1) : 0);
     g_header->timestamp_frequency = 1000000000;
 }
 

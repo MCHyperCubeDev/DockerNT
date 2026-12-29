@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """How many pictures a second the gateway shows to someone far away, and how old they are: a viewer without a browser, behind a
-line with a delay and a bandwidth, looks at the film of stand_in.py.
+line with a delay and a bandwidth, looks at the film of stand_in.py. At first the pictures are sent as they are: this is about how
+many are on the way. Then they are packed (pntpicture), and on a slow line they have to become rougher instead of fewer.
 
     tests/x64/desktop/far.py [gateway.py]
 """
@@ -22,6 +23,9 @@ GATEWAY = sys.argv[1] if len(sys.argv) > 1 else HERE.parents[2] / 'web/desktop/g
 PORT, NAME = 20000 + os.getpid() % 20000, f'webnt-far-{os.getpid()}'
 # Round trip in seconds, megabits a second, then the fewest pictures a second and the greatest age (median) in ms.
 LINES = [(0.0, 0, 50, 40), (0.05, 0, 45, 80), (0.1, 0, 40, 110), (0.2, 0, 35, 170), (0.1, 20, 20, 260), (0.05, 8, 7, 450)]
+
+# The same for pictures that are packed, without their age.
+PACKED = [(0.1, 0, 50), (0.1, 6, 50), (0.1, 2, 45)]
 
 
 async def pipe(reader, writer, delay, rate):
@@ -54,7 +58,7 @@ END = int(time.time()) + 3600
 COOKIE = f'webnt={END}.' + hmac.new(b'c', str(END).encode(), 'sha256').hexdigest()
 
 
-async def look(cookie, delay, megabits):
+async def look(cookie, delay, megabits, packed=False):
     async def through(reader, writer):
         far_reader, far_writer = await asyncio.open_connection('127.0.0.1', PORT)
         await asyncio.gather(pipe(reader, far_writer, delay / 2, 0), pipe(far_reader, writer, delay / 2, megabits * 125000))
@@ -80,6 +84,18 @@ async def look(cookie, delay, megabits):
             data = await reader.readexactly(n)
             if kind & 15 != 2:
                 continue
+            if packed:
+                say('a')
+                now = time.monotonic()
+                if first is None:
+                    say('k 122 0')
+                first, sent = first or now, sent + n
+                if now - first > 5:  # once it has found out how the line is
+                    ages.append(0)
+                    last = last or now
+                if now - first > 10:
+                    break
+                continue
             x, y, w, h, _, strips = struct.unpack_from('<6H', data)
             pixels = zlib.decompressobj().decompress(data[12 + 4 * strips:])
             say('a')
@@ -95,6 +111,8 @@ async def look(cookie, delay, megabits):
         pass
     writer.close()
     line.close()
+    if packed:
+        return len(ages) / (now - last), sent / (now - first) / 125000
     ages = ages[len(ages) // 4:]  # once it has found out how the line is
     rate = len(ages) / (last - first) * 4 / 3
     ages.sort()
@@ -103,9 +121,10 @@ async def look(cookie, delay, megabits):
 
 async def main():
     failed = False
-    for delay, megabits, fewest, oldest in LINES:
+    for delay, megabits, fewest, *oldest in LINES + PACKED:
+        packed = not oldest
         host = subprocess.Popen([sys.executable, HERE / 'stand_in.py', NAME], stdout=subprocess.DEVNULL)
-        gateway = subprocess.Popen([sys.executable, GATEWAY, NAME, '--port', str(PORT)], env=dict(os.environ, WEBNT_PASSWORD='p' * 12, WEBNT_COOKIE='c'),
+        gateway = subprocess.Popen([sys.executable, GATEWAY, NAME, '--port', str(PORT)], env=dict(os.environ, WEBNT_PASSWORD='p' * 12, WEBNT_COOKIE='c', WEBNT_UDP='0', WEBNT_PICTURES=str(int(packed))),
                                    stderr=subprocess.DEVNULL)
         try:
             for _ in range(100):
@@ -114,16 +133,16 @@ async def main():
                     break
                 except OSError:
                     await asyncio.sleep(0.1)
-            rate, age, late, used = await look(COOKIE, delay, megabits)
+            rate, *ages, used = await look(COOKIE, delay, megabits, packed)
         finally:
             gateway.kill()
             host.kill()
             gateway.wait()
             host.wait()
-        good = rate >= fewest and age <= oldest
+        good = rate >= fewest and (packed or ages[0] <= oldest[0])
         failed |= not good
         print(f'{"ok     " if good else "FAILED "} {delay * 1000:3.0f} ms, {megabits or "any"} Mbit/s: {rate:4.1f} pictures a second, '
-              f'{age:.0f} ms old, 95 % below {late:.0f} ms, {used:.1f} Mbit/s used', flush=True)
+              + ('packed' if packed else f'{ages[0]:.0f} ms old, 95 % below {ages[1]:.0f} ms') + f', {used:.1f} Mbit/s used', flush=True)
     sys.exit(failed)
 
 

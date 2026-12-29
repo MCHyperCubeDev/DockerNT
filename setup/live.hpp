@@ -15,7 +15,7 @@ struct Live {
 };
 
 // `host` has the folders of drive C: below it, and in "hives" the parts of the registry a running Windows keeps locked. `parts`
-// are whole files and directories; of System32 the files right in it come too, and of WinSxS the common controls.
+// are whole files and directories; of System32 and SysWOW64 the files right in them come too, and of WinSxS the common controls.
 void read_live(const std::string& host, const std::vector<std::string>& parts, Live& live);
 
 // PROCESSOR_ARCHITECTURE_* of a program or DLL; -1 if it is none.

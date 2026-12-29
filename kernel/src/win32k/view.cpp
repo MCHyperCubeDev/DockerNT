@@ -12,6 +12,10 @@
 #include "host.hpp"
 #include "window.hpp"
 
+namespace pn {
+u32 session_dpi() { return win32k::session_has(win32k::SLOT_DISPLAY) ? win32k::system_dpi() : g_config.dpi; }
+}  // namespace pn
+
 namespace pn::win32k {
 
 i32 screen_w() { return display().w; }
@@ -50,9 +54,22 @@ void display_init(int w, int h) {
     display().dirty = Rect{0, 0, w, h};
 }
 
-void resize_screen(i32 w, i32 h) {
+void set_hertz(u32 hertz) {
     Display& d = display();
-    if (w == d.w && h == d.h) return;
+    hertz = std::clamp(hertz, 60u, 120u);
+    if (hertz == d.hertz) return;
+    d.hertz = hertz;
+    if (!session_has(SLOT_SHARED) || !session_has(SLOT_WINDOWS) || !session_has(SLOT_QUEUES)) return;
+    for (Window* k = desktop()->first_child(); k; k = k->next())  // programs ask then how it is now
+        if (!k->server_proc) post_message(k, 0x7E /*WM_DISPLAYCHANGE*/, 32, u64(u32(d.w & 0xFFFF) | u32(d.h) << 16));
+}
+
+void resize_screen(i32 w, i32 h, u32 dpi) {
+    Display& d = display();
+    const u32 was = d.dpi;
+    if (!dpi) dpi = was;
+    if (w == d.w && h == d.h && dpi == was) return;
+    d.dpi = dpi;
     const Rect old{0, 0, d.w, d.h};
     d.w = w;
     d.h = h;
@@ -61,9 +78,11 @@ void resize_screen(i32 w, i32 h) {
     if (!session_has(SLOT_SHARED) || !session_has(SLOT_WINDOWS) || !session_has(SLOT_QUEUES)) return;
     // What the taskbar takes stays as wide.
     Rect& work = work_area();
-    const Rect took{work.left, work.top, old.right - work.right, old.bottom - work.bottom};
+    const auto as_wide = [&](i32 v) { return static_cast<i32>(i64{v} * dpi / was); };
+    const Rect took{as_wide(work.left), as_wide(work.top), as_wide(old.right - work.right), as_wide(old.bottom - work.bottom)};
     screen_in_monitor();
     work_area() = Rect{took.left, took.top, w - took.right, h - took.bottom};
+    if (dpi != was) fill_dpi_metrics(server_info());
     fill_screen_metrics(server_info());
     desktop()->rect() = desktop()->client() = Rect{0, 0, w, h};
     set_cursor_pos(input_state().x, input_state().y);
@@ -71,8 +90,56 @@ void resize_screen(i32 w, i32 h) {
     for (Window* k = desktop()->first_child(); k; k = k->next()) {
         if (k->server_proc) continue;
         fit_later(k);
-        post_message(k, 0x7E /*WM_DISPLAYCHANGE*/, 32, u64(u32(w & 0xFFFF) | u32(h) << 16));
+        post_message(k, 0x7E /*WM_DISPLAYCHANGE*/, d.mode_bits, u64(u32(w & 0xFFFF) | u32(h) << 16));
     }
+}
+
+// Programs may ask for a smaller screen, as older games do, which know a few sizes and draw nothing else. The screen then has
+// that size, and who shows it (the app) enlarges the picture as it does any that is smaller than its view.
+std::vector<ScreenMode> screen_modes() {
+    const Display& d = display();
+    const i32 w = d.mode_pid ? d.own_w : d.w, h = d.mode_pid ? d.own_h : d.h;
+    std::vector<ScreenMode> out;
+    for (auto [mw, mh] : {std::pair{640, 480}, {800, 600}, {1024, 768}, {1280, 720}, {1280, 1024}, {1366, 768}, {1600, 900}, {1920, 1080}}) {
+        // The first three always: there are programs that go no lower, and the picture can also be made smaller.
+        if ((mw > 1024 && (mw > w || mh > h)) || (mw == w && mh == h)) continue;
+        for (u32 bits : {16u, 32u}) out.push_back({mw, mh, bits});
+    }
+    for (u32 bits : {16u, 32u}) out.push_back({w, h, bits});
+    return out;
+}
+
+static void leave_mode() {
+    Display& d = display();
+    if (!d.mode_pid) return;
+    d.mode_pid = 0;
+    d.mode_bits = 32;
+    resize_screen(d.own_w, d.own_h);
+}
+
+bool set_screen_mode(const ScreenMode* mode) {
+    Display& d = display();
+    if (!mode) return leave_mode(), true;
+    const auto all = screen_modes();
+    if (std::none_of(all.begin(), all.end(), [&](auto& m) { return m.w == mode->w && m.h == mode->h && m.bits == mode->bits; })) return false;
+    if (!d.mode_pid) d.own_w = d.w, d.own_h = d.h;
+    d.mode_pid = current_pid();
+    d.mode_bits = mode->bits;
+    resize_screen(mode->w, mode->h);
+    d.ev.notify_all();
+    return true;
+}
+
+void own_screen(i32 w, i32 h, u32 dpi) {
+    Display& d = display();
+    if (!d.mode_pid) return resize_screen(w, h, dpi);
+    if (dpi) resize_screen(d.w, d.h, dpi);
+    d.own_w = w;
+    d.own_h = h;
+}
+
+void mode_gone(u32 pid) {
+    if (display().mode_pid == pid) leave_mode();
 }
 
 // ---- windows in views ---------------------------------------------------------------------
@@ -124,8 +191,16 @@ Rect screen_for(Window* w) {
     return Rect{0, 0, screen_w(), screen_h()};
 }
 
+bool fills_view(Window* w) { return w->view_w && w->viewed && (w->style() & WS_THICKFRAME) && !(w->style() & WS_MINIMIZE); }
+Rect rect_in_view(Window* w) {
+    const i32 b = (w->style() & WS_CAPTION) ? frame_width(w) : 0;  // the frame is outside
+    return Rect{-b, -b, w->view_w + b, w->view_h + b};
+}
+
 // Puts a window where it belongs after its view or the screen has another size. On its own thread.
 void fit_window(Call& c, Window* w) {
+    tell_dpi(c, w);
+    if (w->dead) return;
     const bool sizes = (w->style() & WS_THICKFRAME) != 0;
     if (w->view_w) {
         if (w->style() & WS_MINIMIZE) show_window(c, w, 9);
@@ -138,8 +213,7 @@ void fit_window(Call& c, Window* w) {
         }
         Rect r = w->rect();
         if (sizes) {
-            const i32 b = (w->style() & WS_CAPTION) ? frame_width(w) : 0;
-            r = Rect{-b, (w->style() & WS_CAPTION) ? -b : 0, w->view_w + b, w->view_h + b};
+            r = rect_in_view(w);
         } else {
             r = offset(r, std::max(0, (w->view_w - r.width()) / 2) - r.left, std::max(0, (w->view_h - r.height()) / 2) - r.top);
         }
@@ -155,6 +229,8 @@ void fit_window(Call& c, Window* w) {
     if (w->style() & WS_MAXIMIZE) {
         MinMaxInfo mm = min_max_info(c, w);
         if (!w->dead) set_window_pos(c, w, 0, mm.max_pos[0], mm.max_pos[1], mm.max_size[0], mm.max_size[1], 0x14);
+    } else if (Rect to = w->rect(); main_window(w) && fit_screen(w, to)) {
+        set_window_pos(c, w, 0, to.left, to.top, to.width(), to.height(), 0x14);
     } else if (main_window(w)) {  // its caption within reach
         const Rect r = w->rect(), work = work_area();
         const i32 x = std::max(work.left, std::min(r.left, work.right - r.width()));
@@ -167,7 +243,7 @@ void set_view(Window* w, i32 cx, i32 cy) {
     if (w->view_w == cx && w->view_h == cy) return;
     if (!w->view_w && cx) ++display().views;
     if (w->view_w && !cx) --display().views;
-    damage(w->rect());
+    damage(shadow_bounds(w->rect()));
     w->view_w = cx;
     w->view_h = cy;
     if (!cx && display().front == w->hwnd) display().front = 0;
@@ -179,6 +255,12 @@ void view_gone(Window* w) {
     w->view_w = w->view_h = 0;
     --display().views;
     if (display().front == w->hwnd) display().front = 0;
+}
+
+bool has_keyboard(u64 view) {
+    Queue* q = find_queue(foreground_thread());
+    Window* now = q ? window(q->active) : nullptr;
+    return now && view_of(now) == view;
 }
 
 void bring_to_front(u64 view) {

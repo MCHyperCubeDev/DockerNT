@@ -6,6 +6,7 @@ on:
       - 'kernel/src/arch/**'
       - 'tests/x64/**'
       - 'scripts/build_web_prototype.sh'
+      - 'scripts/build_udp.sh'
       - 'web/**'
       - '.github/workflows/webnt-browser.yml'
   pull_request:
@@ -13,6 +14,7 @@ on:
       - 'kernel/src/arch/**'
       - 'tests/x64/**'
       - 'scripts/build_web_prototype.sh'
+      - 'scripts/build_udp.sh'
       - 'web/**'
       - '.github/workflows/webnt-browser.yml'
   workflow_dispatch:
@@ -38,7 +40,26 @@ jobs:
       - name: Browser rendering and pixel readback
         run: node tests/x64/browser_render.mjs
       - name: The desktop's page and its gateway
-        run: scripts/build_pages.sh && node tests/x64/desktop/gateway.mjs build/browser-tool
+        run: |
+          sudo apt-get install -y -q ninja-build libjpeg-turbo8-dev libdeflate-dev libopus-dev
+          cmake -S kernel -B build/linux-x64 -G Ninja > /dev/null && cmake --build build/linux-x64 --target pntpicture pntopus
+          scripts/build_udp.sh
+          scripts/build_pages.sh
+          node tests/x64/desktop/gateway.mjs build/browser-tool
+          node tests/x64/desktop/commands.mjs build/browser-tool
+          node tests/x64/desktop/finger.mjs build/browser-tool
+          node tests/x64/desktop/pitch.mjs
+          node tests/x64/desktop/direct.mjs build/browser-tool
+          node tests/x64/desktop/udp.mjs build/browser-tool
+          python3 tests/x64/desktop/relay.py
+          node tests/x64/desktop/apps.mjs build/browser-tool
+          node tests/x64/desktop/apps_gpu.mjs build/browser-tool
+          node tests/x64/desktop/taskbar.mjs build/browser-tool
+          node tests/x64/desktop/settings.mjs build/browser-tool
+          tests/x64/starts_again.sh
+          node tests/x64/webgpu/late.mjs build/browser-tool
+          node tests/x64/webgpu/phone.mjs build/browser-tool
+          node tests/x64/webgpu/wheel.mjs build/browser-tool
       - name: Upload original browser acceptance screenshot and replay
         if: always()
         uses: actions/upload-artifact@v4

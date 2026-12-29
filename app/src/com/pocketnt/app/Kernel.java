@@ -1,7 +1,7 @@
 package com.pocketnt.app;
 
 import android.content.Context;
-import android.os.Environment;
+import android.content.pm.ApplicationInfo;
 import android.os.SystemClock;
 import android.system.Os;
 import android.system.OsConstants;
@@ -11,6 +11,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -70,6 +71,7 @@ final class Kernel {
         if (!made.renameTo(root())) throw new IOException("rename " + made);
         tidy();
         updatePrograms();
+        WindowsDocuments.changed(ctx);
     }
 
     /** Finishes what replaceRoot() began, at the next start if the app ended in between. */
@@ -136,12 +138,22 @@ final class Kernel {
 
     /** Puts the app's own Windows programs into the root, where they are missing or of another version. */
     void updatePrograms() {
-        for (String name : new String[] {"pntshell.exe", "pntd3d.dll", "pntaudio.dll", "pntd3d64.dll", "pntaudio64.dll"}) {
-            File to = new File(root(), "Windows/System32/" + name), part = new File(to.getPath() + ".new");
+        String[][] ours = {
+            {"pntshell.exe", "System32/pntshell.exe"}, {"pntd3d.dll", "System32/pntd3d.dll"}, {"pntaudio.dll", "System32/pntaudio.dll"},
+            {"pntd3d64.dll", "System32/pntd3d64.dll"}, {"pntaudio64.dll", "System32/pntaudio64.dll"},
+            {"pntsxs.dll", "System32/pntsxs.dll"}, {"pntsxs64.dll", "System32/pntsxs64.dll"},
+            // Where 32-bit programs look for the same names.
+            {"pntshell.exe", "SysWOW64/pntshell.exe"}, {"pntd3d32.dll", "SysWOW64/pntd3d.dll"}, {"pntaudio32.dll", "SysWOW64/pntaudio.dll"},
+            {"pntsxs32.dll", "SysWOW64/pntsxs.dll"},
+        };
+        for (String[] one : ours) {
+            String name = one[0];
+            File to = new File(root(), "Windows/" + one[1]), part = new File(to.getPath() + ".new");
+            if (!to.getParentFile().isDirectory()) continue;
             try (InputStream in = ctx.getAssets().open(name)) {
-                byte[] ours = readAll(in);
-                if (to.isFile() && Arrays.equals(ours, Files.readAllBytes(to.toPath()))) continue;
-                Files.write(part.toPath(), ours);
+                byte[] now = readAll(in);
+                if (to.isFile() && Arrays.equals(now, Files.readAllBytes(to.toPath()))) continue;
+                Files.write(part.toPath(), now);
                 if (!part.renameTo(to)) throw new IOException("rename " + part);
                 Log.i(TAG, "updated " + name);
             } catch (IOException e) {
@@ -191,7 +203,7 @@ final class Kernel {
         cmd.add(binary().getAbsolutePath());
         cmd.add("--root");
         cmd.add(root().getAbsolutePath());
-        driveD = Environment.isExternalStorageManager();
+        driveD = Older.mayUseFiles(ctx);
         if (driveD) {
             cmd.add("--drive");
             cmd.add("D=" + WindowsFiles.storage() + "=" + ctx.getString(R.string.phone));
@@ -210,8 +222,16 @@ final class Kernel {
         pb.environment().put("POCKETNT_SCREEN_SIZE", width + "x" + height);
         pb.environment().put("POCKETNT_DPI", String.valueOf(dpi));
         pb.environment().put("POCKETNT_LOG_LIMIT", "2000000");
+        pb.environment().put("POCKETNT_SERVICES", Services.setting(ctx));
         pb.environment().put("POCKETNT_LOGTIME", "1");
         if (Gpu.unfit()) pb.environment().put("POCKETNT_GPU", "0");
+        if (Gpu.old()) pb.environment().put("POCKETNT_GPU_OLD", "1");
+        if ((ctx.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0) {  // files/environment: NAME=value lines, for tests
+            File more = new File(ctx.getFilesDir(), "environment");
+            if (more.exists())
+                for (String line : new String(Files.readAllBytes(more.toPath()), StandardCharsets.UTF_8).split("\n"))
+                    if (line.indexOf('=') > 0) pb.environment().put(line.substring(0, line.indexOf('=')), line.substring(line.indexOf('=') + 1).trim());
+        }
         exit = null;
         seen = 0;
         began = SystemClock.elapsedRealtime();
@@ -253,6 +273,12 @@ final class Kernel {
         } catch (InterruptedException ignored) {
             Thread.currentThread().interrupt();
         }
+    }
+
+    /** Whether Android ended the last session, or whoever else may. */
+    boolean wasKilled() {
+        Integer code = exit;
+        return code != null && code == 128 + OsConstants.SIGKILL && root().getUsableSpace() >= 100_000_000;
     }
 
     /** Why the last session ended when nobody wanted it to, in words that help. */

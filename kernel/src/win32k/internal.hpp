@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "../image.hpp"
 #include "../thread.hpp"
 #include "session.hpp"
 #include "win32k.hpp"
@@ -31,6 +32,9 @@ constexpr u64 Size = 0x240;
 // SERVERINFO.
 namespace srv {
 constexpr u64 cHandleEntries = 0x08;  // u64: entries of the handle table in use
+// user32's window procedures, by PFN_*: u64[24] ANSI, as many Unicode, u64[11]; and those of ntdll.dll, u64[18]. For
+// wow64win.dll alone, which finds a 32-bit program's in its own table and takes what is here in the same place.
+constexpr u64 apfnClientA = 0x188, apfnClientW = 0x248, apfnClientWorker = 0x308, apfnClientNtdll = 0x1d50;
 constexpr u64 atomSysClass = 0x364;  // u16[25]: the controls' class atoms
 constexpr u64 MBStrings = 0x3a4;      // {WCHAR[16]; u32 id; u32 string}[11]: message box buttons
 constexpr u64 cOemToAnsi = 0x564;     // u8[256]: OemToCharA
@@ -42,6 +46,7 @@ constexpr u64 dpiMetrics = 30;
 constexpr u64 argbSystem = 0x11d8;    // COLORREF[31]: GetSysColor
 constexpr u64 ahbrSystem = 0x1258;    // HBRUSH[31]: GetSysColorBrush
 constexpr u64 hbrGray = 0x1350;       // the brush WM_CTLCOLORSCROLLBAR gets by default
+constexpr u64 dwLastInput = 0x1368;   // u32: GetLastInputInfo, which asks nobody
 constexpr u64 dwKeyCache = 0x1b48;    // u32: a thread's copies of the keys count while theirs is the same
 constexpr u64 dwAsyncKeyCache = 0x1b4c;  // u32: the same for GetAsyncKeyState
 constexpr u64 cCaptures = 0x1b50;     // u32: GetCapture asks only if there are any
@@ -88,6 +93,7 @@ constexpr u64 phkCurrent = 0x30;   // not zero while a hook runs
 constexpr u64 fsHooks = 0x38;      // u32: 1 << (type + 1) for each kind of hook the thread has
 constexpr u64 hookResult = 0x68;   // for WH_CALLWNDPROCRET
 constexpr u64 CallbackWnd = 0x40;  // {HWND, WND*}: the window of the message in flight
+constexpr u64 dpiContext = 0xe8;   // u32: the thread's own; 0: the process's
 }  // namespace ci
 
 // DESKTOPINFO, at the start of the desktop heap.
@@ -138,6 +144,8 @@ constexpr u64 dpiContext = 0x120;  // u32: awareness | DPI << 8
 
 u64 heap_alloc(u64 size);  // zeroed
 void heap_free(u64 p);
+constexpr u64 kClassNameA = 0x30;  // in CLS
+u64 ansi_name(const std::u16string& name);
 u64 heap_base();
 struct HeapBlock {  // for the time of a call
     u64 p = 0;
@@ -167,6 +175,7 @@ struct W32Thread {
     u32 hooks = 0, hooks_seen = 0;  // the kinds there are, as of which version
     u32 hook = 0;                   // the one that runs
     u64 hook_lp = 0;                // what it was called with, if it got a converted copy
+    u8 ll_key_depth = 0;            // nesting inside WH_KEYBOARD_LL callbacks
 };
 
 // The calling thread's win32k state; the thread becomes a GUI thread on its first call.
@@ -176,9 +185,11 @@ void thread_attach(Call& c);
 // Calls user32 (PEB->KernelCallbackTable) from a system call.
 enum Callback : u32 {
     CB_fnDWORD = 2,
+    CB_fnHkINDWORD = 40,
     CB_ClientGetMessageMPH = 73,
     CB_ClientLoadLibrary = 75,
     CB_ClientLoadMenu = 76,
+    CB_ClientMonitorEnumProc = 87,
     CB_ClientWinEventProc = 88,
     CB_ClientThreadSetup = 84,
     CB_ClientWaitMessageExMPH = 89,
@@ -189,6 +200,7 @@ i32 sys_metric(int index);
 i32 sys_metric(int index, u32 dpi);
 u32 sys_color(int index);  // COLORREF
 void fill_server_metrics(u64 psi);
+void fill_dpi_metrics(u64 psi);  // only what depends on the size and the DPI of the screen
 // SHAREDINFO's DefWindowMsgs / DefWindowSpecMsgs (defwnd.cpp).
 void fill_default_message_maps(u64 shared_info);
 // user32's own resources, in the installed language (resource.cpp). A menu is {id, text}, id 0 a separator.
@@ -200,6 +212,9 @@ void fill_message_box_strings(u64 psi);
 void fill_server_brushes(u64 psi, const std::function<u64(u32)>& make_brush);
 
 // The Win32 error of the calling thread (TEB->LastErrorValue), as win32k sets it.
-inline void set_last_error(Call& c, u32 e) { *gp<u32>(c.th->teb + 0x68) = e; }
+inline void set_last_error(Call& c, u32 e) {
+    *gp<u32>(c.th->teb + 0x68) = e;
+    if (g_wow) *gp<u32>(c.th->teb + kWowTeb + 0x34) = e;  // where a 32-bit program looks
+}
 
 }  // namespace pn::win32k

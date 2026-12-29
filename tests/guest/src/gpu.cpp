@@ -510,6 +510,8 @@ static void copies(Dev& v, Out&) {
         for (int x = 0; x < 32; ++x) ((u8*)m.pData)[y * m.RowPitch + x * 4 + 2] ^= 0xFF;
     v.c->Unmap(st, 0);
     v.c->CopySubresourceRegion(v.target, 0, 90, 10, 0, st, 0, 0);
+    D3D11_BOX within = {8, 12, 0, 40, 36, 1};  // from one place of a picture to another
+    v.c->CopySubresourceRegion(v.target, 0, 20, 90, 0, v.target, 0, &within);
 }
 static void cube(Dev& v, Out&) {
     static u8 p[6][16 * 16 * 4];
@@ -590,7 +592,26 @@ static void buffers(Dev& v, Out&) {  // the three kinds of buffer in a pixel sha
     CK(v.d->CreateShaderResourceView(c, &d, &s[2]));
     v.c->PSSetShaderResources(0, 3, s);
     shaders(v, "Buffer<float4> a : register(t0); StructuredBuffer<uint4> b : register(t1); ByteAddressBuffer c : register(t2);\n"
-        "float4 x(V i) : SV_Target { uint n = (uint)i.p.x / 2; uint l, m; b.GetDimensions(l, m); if (i.p.y < 40) return a[n]; if (i.p.y < 80) return float4((b[n / 4][n % 4] >> uint3(0, 8, 16) & 255) / 255.0, l / 16.0); return float4((c.Load(n * 4) >> uint3(16, 8, 0) & 255) / 255.0, m / 16.0); }", "full", "x");
+        "float4 x(V i) : SV_Target { uint n = (uint)i.p.x / 2; uint l, m; b.GetDimensions(l, m); if (i.p.y < 40) { uint len; a.GetDimensions(len); if (len != 56) return 1; return a[n]; } if (i.p.y < 80) return float4((b[n / 4][n % 4] >> uint3(0, 8, 16) & 255) / 255.0, l / 16.0); return float4((c.Load(n * 4) >> uint3(16, 8, 0) & 255) / 255.0, m / 16.0); }", "full", "x");
+    constants(v);
+    v.c->Draw(3, 0);
+}
+static void large_buffer(Dev& v, Out&) {  // more texels than a phone's GPU may see at once: Direct2D's glyphs come from such
+    const UINT count = 240000;
+    u8* p = (u8*)malloc(count);
+    for (UINT i = 0; i < count; ++i) p[i] = u8(i * 7 + (i >> 12) * 31);
+    ID3D11Buffer* b = buffer(v, p, count, D3D11_BIND_SHADER_RESOURCE);
+    free(p);
+    ID3D11ShaderResourceView* s[2] = {};
+    D3D11_SHADER_RESOURCE_VIEW_DESC d = {DXGI_FORMAT_R8_UNORM, D3D11_SRV_DIMENSION_BUFFER};
+    d.Buffer.NumElements = count;
+    CK(v.d->CreateShaderResourceView(b, &d, &s[0]));
+    d.Buffer.FirstElement = 9, d.Buffer.NumElements = 150000;
+    CK(v.d->CreateShaderResourceView(b, &d, &s[1]));
+    v.c->PSSetShaderResources(0, 2, s);
+    shaders(v, "Buffer<float> a : register(t0); Buffer<float> b : register(t1);\n"
+        "float4 x(V i) : SV_Target { uint2 q = (uint2)i.p.xy; uint n = q.y * 2000 + q.x, l, m; a.GetDimensions(l); b.GetDimensions(m);\n"
+        " float near = 0; [loop] for (uint k = 0; k < 3; ++k) near += b[65530 + q.x / 8 + k * 65536] / 3; return float4(a[n], b[n], near, l == 240000 && m == 150000); }", "full", "x");
     constants(v);
     v.c->Draw(3, 0);
 }
@@ -662,7 +683,7 @@ static const struct {
     {"depth", depth, 2, 60}, {"stencil", stencil, 2, 60}, {"depth read", depth_read, 2, 60}, {"alpha", alpha, 2, 60}, {"factor", factor, 2, 60}, {"subtract", subtract, 2, 60}, {"mask", mask, 2, 60}, {"dual source", dual, 2, 0},
     {"multisample", multisample, 6, 200}, {"instances", instances, 1, 0}, {"raster", raster, 2, 60}, {"strip", strip, 2, 60}, {"geometry", geometry, 1, 60}, {"tessellation", tessellation, 4, 200},
     {"compute", compute, 1, 0}, {"append", append, 1, 0}, {"indirect", indirect, 2, 60}, {"stream output", stream, 2, 60}, {"queries", queries, 1, 0}, {"dynamic", dynamic, 1, 60}, {"copies", copies, 1, 0},
-    {"cube", cube, 1, 60}, {"volume", volume, 3, 0}, {"layers", layers, 1, 0}, {"targets", targets, 1, 0}, {"buffers", buffers, 1, 0}, {"arithmetic", arithmetic, 2, 40}, {"deferred", deferred, 2, 60}, {"video", video, 1, 0},
+    {"cube", cube, 1, 60}, {"volume", volume, 3, 0}, {"layers", layers, 1, 0}, {"targets", targets, 1, 0}, {"buffers", buffers, 1, 0}, {"large buffer", large_buffer, 1, 0}, {"arithmetic", arithmetic, 2, 40}, {"deferred", deferred, 2, 60}, {"video", video, 1, 0},
 };
 
 static void run(Dev& v, void (*draw)(Dev&, Out&), Out& o) {

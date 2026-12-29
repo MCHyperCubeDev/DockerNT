@@ -10,8 +10,10 @@ on:
       - 'shell/**'
       - 'driver/**'
       - 'web/desktop/**'
+      - 'web/native/**'
       - 'tests/x64/desktop/**'
       - 'tests/guest/src/sound*.cpp'
+      - 'tests/guest/src/touch.cpp'
       - 'launch/fetch.py'
       - 'web/ui/**'
       - 'tests/x64/browser_*.mjs'
@@ -40,7 +42,7 @@ jobs:
       - name: Tools
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q ninja-build gcc-mingw-w64-x86-64 ccache gdb
+          sudo apt-get install -y -q ninja-build gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 ccache gdb libjpeg-turbo8-dev libdeflate-dev
           pip install --break-system-packages ziglang==0.17.0
           printf '#!/bin/sh\nexec python3 -m ziglang "$@"\n' | sudo tee /usr/local/bin/zig >/dev/null
           sudo chmod +x /usr/local/bin/zig
@@ -62,7 +64,7 @@ jobs:
           CMAKE_CXX_COMPILER_LAUNCHER: ccache
         run: ./scripts/test_x64_kernel.sh
       - name: Shell and drivers
-        run: ./scripts/build_shell.sh x86_64 && ./scripts/build_driver.sh && ./scripts/build_pages.sh
+        run: ./scripts/build_shell.sh x86_64 && ./scripts/build_driver.sh && ./scripts/build_udp.sh && ./scripts/build_pages.sh
       - name: Get Windows from Microsoft
         run: |
           wait_for=$(cat /tmp/fetch.pid)
@@ -88,6 +90,11 @@ jobs:
           echo "::add-mask::$WEBNT_PASSWORD"
           echo "WEBNT_PASSWORD=$WEBNT_PASSWORD" >> "$GITHUB_ENV"
           ./scripts/test_x64_desktop.sh pnt
+      - name: What drawing commands save
+        if: (success() || failure()) && matrix.language == 'en-us'
+        run: |
+          pip install --break-system-packages -q numpy pillow
+          python3 tests/x64/desktop/commands_windows.py test pnt/out
       - name: Chrome
         if: (success() || failure()) && matrix.language == 'en-us'
         run: ./scripts/test_x64_chrome.sh pnt
@@ -97,6 +104,16 @@ jobs:
           npm --prefix build/browser-tool install --no-save --ignore-scripts --no-audit --no-fund playwright@1.66.1
           build/browser-tool/node_modules/.bin/playwright install --with-deps chromium >/dev/null
           node tests/x64/desktop/windows.mjs http://127.0.0.1:8080/ pnt/out build/browser-tool test
+      - name: Each program in a tab of the browser
+        if: success() || failure()
+        run: node tests/x64/desktop/apps_windows.mjs http://127.0.0.1:8080/ pnt/out build/browser-tool
+      - name: Fingers
+        if: (success() || failure()) && matrix.language == 'en-us'
+        run: |
+          failed=0
+          ./scripts/test_x64_touch.sh pnt || failed=1
+          node tests/x64/desktop/touch_windows.mjs http://127.0.0.1:8080/ pnt test build/browser-tool || failed=1
+          exit $failed
       - name: The About dialog, shown with WebGPU and closed with a click in the browser
         if: (success() || failure()) && matrix.language == 'en-us'
         run: |

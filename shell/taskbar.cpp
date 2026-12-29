@@ -1,9 +1,11 @@
 // The taskbar: Start, the task switcher, the app's menu, a button for each window, the notification area, and the
 // clock. It also has the shell's keys.
 #include "taskbar.hpp"
-
+#include "files.hpp"
+#include "programs.hpp"
 #include "start.hpp"
 #include "switcher.hpp"
+#include "texts.hpp"
 #include "tray.hpp"
 #include "wallpaper.hpp"
 
@@ -21,11 +23,13 @@ using ui::px;
 
 namespace taskbar {
 
-static constexpr UINT_PTR kClock = 1;
+static constexpr UINT_PTR kClock = 1, kTell = 2;
+static constexpr int kTall = kPage ? 48 : 44;
 
 struct Button {
     HWND window;
     bool alert;  // it wants to be looked at
+    LONG_PTR place = 0;
 };
 static HWND g_window, g_desktop, g_active, g_tip;
 static std::vector<Button> g_buttons;
@@ -88,13 +92,19 @@ static Place place_at(int x) {
     return {};
 }
 
-RECT tray_rect(int i) {
-    RECT r = rect_of({Part::Tray, i});
+static RECT on_screen(Place p) {
+    RECT r = rect_of(p);
+    if (Canvas::from_right) r = {bar().right - r.right, r.top, bar().right - r.left, r.bottom};
     MapWindowPoints(g_window, nullptr, reinterpret_cast<POINT *>(&r), 2);
     return r;
 }
 
-void changed() { InvalidateRect(g_window, nullptr, FALSE); }
+RECT tray_rect(int i) { return on_screen({Part::Tray, i}); }
+
+void changed() {
+    if (kPage) SetTimer(g_window, kTell, 100, nullptr);  // several things change at once
+    else InvalidateRect(g_window, nullptr, FALSE);
+}
 
 bool on_taskbar(HWND w) {
     if (!IsWindowVisible(w) || w == g_window || w == g_desktop) return false;
@@ -130,8 +140,24 @@ static void refresh() {
     else if (process != GetCurrentProcessId() || front == g_desktop) g_active = nullptr;
     for (Button &b : g_buttons)
         if (b.window == g_active) b.alert = false;
+    if (kPage) return;  // the page sees that itself
     const bool away = whole_screen(front ? GetAncestor(front, GA_ROOT) : nullptr);
     if (away == static_cast<bool>(IsWindowVisible(g_window))) ShowWindow(g_window, away ? SW_HIDE : SW_SHOWNOACTIVATE);
+}
+
+// The app has a handle at the edge for the same menu as our button. It shows it only while the button cannot be reached: under a
+// program with the whole screen, or another taskbar. What is told is where the button is, in thousandths of the screen's width.
+static void tell_reach() {
+    static int told = -1;
+    int at = 0;
+    if (IsWindowVisible(g_window)) {
+        const RECT r = on_screen({Part::Menu});
+        const POINT middle{(r.left + r.right) / 2, (r.top + r.bottom) / 2};
+        DWORD process = 0;
+        if (HWND there = WindowFromPoint(middle)) GetWindowThreadProcessId(there, &process);
+        if (process == GetCurrentProcessId()) at = std::max(1, static_cast<int>(middle.x * 1000 / std::max(1, GetSystemMetrics(SM_CXSCREEN))));
+    }
+    if (at != told && ui::to_android(L"taskbar", std::to_wstring(at).c_str())) told = at;
 }
 
 HICON icon_of(HWND w) {
@@ -178,7 +204,19 @@ static void look_again() {
     }
     if (now == last) return;
     last = now;
-    changed();
+    if (!kPage) changed();
+}
+
+// Tells the kernel where each window's button is, for a display that shows the window before we do (kernel/src/win32k/host.cpp: plan).
+static void tell_places() {
+    POINT corner{};
+    ClientToScreen(g_window, &corner);
+    for (int i = 0; i < static_cast<int>(g_buttons.size()); i++) {
+        const RECT r = rect_of({Part::Window, i});
+        LONG_PTR place = 0;
+        for (LONG n : {r.bottom + corner.y, r.right + corner.x, r.top + corner.y, r.left + corner.x}) place = place << 16 | (n & 0xFFFF);
+        if (place != g_buttons[i].place && SetPropW(g_buttons[i].window, L"PntButton", reinterpret_cast<HANDLE>(place))) g_buttons[i].place = place;
+    }
 }
 
 // ---- drawing ------------------------------------------------------------------------------------
@@ -186,6 +224,7 @@ static void look_again() {
 static void draw(HDC to) {
     RECT all = bar();
     if (all.right <= 0) return;
+    tell_places();
     Canvas c(all.right, all.bottom);
     c.fill(all, ui::kBar);
     c.fill({0, 0, all.right, 1}, ui::kBorder);
@@ -280,7 +319,7 @@ static void hide_tip() { ShowWindow(g_tip, SW_HIDE); }
 
 // Along the bottom of the screen; maximized windows stay above it, and off the round corners.
 static void place() {
-    int w = GetSystemMetrics(SM_CXSCREEN), h = GetSystemMetrics(SM_CYSCREEN), tall = px(44);
+    int w = GetSystemMetrics(SM_CXSCREEN), h = GetSystemMetrics(SM_CYSCREEN), tall = px(kTall);
     RECT work{g_edge, 0, w - g_edge, h - tall};
     SystemParametersInfoW(SPI_SETWORKAREA, 0, &work, SPIF_SENDCHANGE);
     SetWindowPos(g_window, HWND_TOPMOST, 0, h - tall, w, tall, SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -288,8 +327,8 @@ static void place() {
 
 void set_edge(int edge) { g_edge = edge; }
 
-UINT edge_message() {
-    static const UINT message = RegisterWindowMessageW(L"PntEdge");
+UINT look_message() {
+    static const UINT message = RegisterWindowMessageW(L"PntLook");
     return message;
 }
 
@@ -351,7 +390,7 @@ static void menu(POINT at) {
     AppendMenuW(m, MF_STRING, kOff, ui::word(ui::Word::ShutDown));
     AppendMenuW(m, MF_STRING, kRestart, ui::word(ui::Word::Restart));
     SetForegroundWindow(g_window);
-    UINT command = TrackPopupMenu(m, TPM_RETURNCMD | TPM_BOTTOMALIGN, at.x, at.y, 0, g_window, nullptr);
+    UINT command = TrackPopupMenu(m, Canvas::menu(TPM_RETURNCMD | TPM_BOTTOMALIGN), at.x, at.y, 0, g_window, nullptr);
     DestroyMenu(m);
     switch (command) {
         case kExplorer: explorer(); break;
@@ -361,6 +400,76 @@ static void menu(POINT at) {
         case kOff: ui::end_session(false); break;
         case kRestart: ui::end_session(true); break;
     }
+}
+
+// ---- the page's taskbar -------------------------------------------------------------------------
+
+static std::string g_told;
+
+// For the page: a line for each program that is pinned, `pin` and its path; for each icon of the notification area, `tray`, its tip
+// and its picture as in programs::write(); and `unread`, how many notifications are new.
+void tell_page() {
+    if (!kPage) return;
+    std::string all;
+    for (const std::wstring &p : programs::pins()) all += "pin\t" + programs::utf8(p) + "\n";
+    for (int i = 0; i < tray::count(); i++) {
+        std::wstring tip = tray::tip(i);
+        for (wchar_t &c : tip)
+            if (c < L' ') c = L' ';
+        all += "tray\t" + programs::utf8(tip) + "\t" + programs::pixels(tray::icon(i)) + "\n";
+    }
+    all += "unread\t" + std::to_string(tray::unread()) + "\n";
+    if (all == g_told) return;
+    if (programs::to_page(L"shell", all)) g_told = all;
+}
+
+static constexpr UINT kCommand = WM_APP + 0x50;  // from the kernel: host.cpp, "U"
+
+// What the user did there. web/desktop/bar.py has the same numbers.
+static void command(WPARAM what, LPARAM number) {
+    enum { kTellAll = 1, kBring, kMinimize, kDesktop, kExplorer, kTaskManager, kRun, kOff, kRestart, kStart, kPin, kUnpin, kLeft, kRight, kNotes, kTasks };
+    const HWND w = reinterpret_cast<HWND>(number);
+    switch (what) {
+        case kTellAll:  // it has just come
+            start::tell_page();
+            g_told.clear();
+            changed();
+            break;
+        case kBring:
+            if (IsWindow(w)) bring(w);
+            break;
+        case kMinimize:
+            if (IsWindow(w)) ShowWindowAsync(w, SW_MINIMIZE);
+            break;
+        case kDesktop: show_desktop(); break;
+        case kExplorer: explorer(); break;
+        case kTaskManager: ui::open(L"taskmgr.exe"); break;
+        case kRun: ui::run_dialog(g_window); break;
+        case kOff: ui::end_session(false); break;
+        case kRestart: ui::end_session(true); break;
+        case kStart: start::launch(static_cast<UINT>(number)); break;
+        case kPin:
+        case kUnpin:
+            start::pin(static_cast<UINT>(number), what == kPin);
+            changed();
+            break;
+        case kLeft:
+        case kRight: {  // which icon, and where on the screen
+            const POINT at{static_cast<short>(LOWORD(number)), static_cast<short>(HIWORD(number))};
+            const int i = static_cast<int>(number >> 32);
+            tray::mouse(i, what == kLeft ? WM_LBUTTONDOWN : WM_RBUTTONDOWN, at);
+            tray::mouse(i, what == kLeft ? WM_LBUTTONUP : WM_RBUTTONUP, at);
+            break;
+        }
+        case kNotes: tray::toggle_list(); break;
+        case kTasks: switcher::toggle(); break;
+    }
+}
+
+// The page has Start, too.
+static void toggle_start() {
+    if (kPage) ui::to_android(L"menu", L"");
+    else start::toggle();
 }
 
 struct Key { UINT modifiers, vk; };
@@ -377,7 +486,7 @@ static void key(const Key &k) {
         case 'R': ui::run_dialog(g_window); break;
         case 'D':
         case 'M': show_desktop(); break;
-        case 'S': start::toggle(); break;
+        case 'S': toggle_start(); break;
         case 'N': tray::toggle_list(); break;
         case VK_ESCAPE: ui::open(L"taskmgr.exe"); break;
         default: snap(k.vk);
@@ -442,7 +551,7 @@ static LRESULT app_bar(const COPYDATASTRUCT &data) {
 static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == g_shell_hook && msg) {
         if (wp == HSHELL_TASKMAN) {
-            start::toggle();
+            toggle_start();
         } else if (wp == HSHELL_FLASH) {
             for (Button &b : g_buttons)
                 if (b.window == reinterpret_cast<HWND>(lp) && b.window != g_active) b.alert = true;
@@ -451,13 +560,27 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         changed();
         return 0;
     }
-    if (msg == edge_message()) {
-        g_edge = static_cast<int>(wp);
-        place();
+    if (msg == look_message()) {
+        ui::load_theme();
+        // Start and the other popups are drawn as they open. One that is open closes, as when another window comes to the front.
+        HWND front = GetForegroundWindow();
+        if (GetWindowThreadProcessId(front, nullptr) == GetCurrentThreadId()) SendMessageW(front, WM_ACTIVATE, WA_INACTIVE, 0);
+        if (g_edge != static_cast<int>(wp)) {  // all programs hear of another work area
+            g_edge = static_cast<int>(wp);
+            place();
+        }
         changed();
         return 0;
     }
-    POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+    if (msg == WM_COPYDATA) {
+        const auto *c = reinterpret_cast<const COPYDATASTRUCT *>(lp);
+        if (!c || c->dwData != kStartProgram || !c->lpData) return FALSE;
+        programs::Program p{};
+        p.path.assign(static_cast<const wchar_t *>(c->lpData), c->cbData / sizeof(wchar_t));
+        programs::start(p);  // does not wait for it
+        return TRUE;
+    }
+    POINT p = Canvas::pointer(w, lp);
     switch (msg) {
         case WM_PAINT: {
             PAINTSTRUCT ps;
@@ -467,9 +590,17 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         }
         case WM_ERASEBKGND: return 1;
         case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+        case kCommand: command(wp, lp); return 0;
         case WM_TIMER:
-            tray::tidy();
+            if (wp == kTell) {
+                KillTimer(w, kTell);
+                tell_page();
+                return 0;
+            }
+            if (tray::tidy() && kPage) changed();
             look_again();
+            tell_reach();
+            files::look_at_drives();
             return 0;
         case WM_DISPLAYCHANGE:
             place();
@@ -490,6 +621,12 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_COPYDATA: {
             const auto &data = *reinterpret_cast<COPYDATASTRUCT *>(lp);
+            if (data.dwData == kStartProgram && data.lpData) {  // from the list in Android; does not wait for it
+                programs::Program chosen{};
+                chosen.path.assign(static_cast<const wchar_t *>(data.lpData), data.cbData / sizeof(wchar_t));
+                programs::start(chosen);
+                return TRUE;
+            }
             return data.dwData == 0 ? app_bar(data) : tray::message(data);
         }
         case WM_LBUTTONDOWN:
@@ -498,19 +635,19 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             hide_tip();
             g_clicked = true;
             Place at = place_at(p.x);
-            ClientToScreen(w, &p);
+            p = Canvas::on_screen(w, p);
             if (at.part == Part::Tray) tray::mouse(at.index, msg, p);
             return 0;
         }
         case WM_LBUTTONUP: {
             Place at = place_at(p.x);
-            ClientToScreen(w, &p);
+            p = Canvas::on_screen(w, p);
             click(at, p);
             return 0;
         }
         case WM_RBUTTONUP: {
             Place at = place_at(p.x);
-            ClientToScreen(w, &p);
+            p = Canvas::on_screen(w, p);
             if (at.part == Part::Tray) tray::mouse(at.index, msg, p);
             else if (at.part == Part::Window) PostMessageW(g_buttons[at.index].window, 0x313, 0, MAKELPARAM(p.x, p.y));  // its own menu
             else menu(p);
@@ -519,9 +656,7 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_MOUSEMOVE: {
             Place at = place_at(p.x);
             if (at.part == Part::Tray) {
-                POINT s = p;
-                ClientToScreen(w, &s);
-                tray::mouse(at.index, msg, s);
+                tray::mouse(at.index, msg, Canvas::on_screen(w, p));
             }
             if (!(at == g_hover)) {
                 g_hover = at;
@@ -547,6 +682,7 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
 static DWORD WINAPI run(void *) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     ui::init();
+    Canvas::from_right = right_to_left();
 
     // Programs look for the taskbar by this class name.
     WNDCLASSEXW cls{};
@@ -557,9 +693,10 @@ static DWORD WINAPI run(void *) {
     cls.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     cls.lpszClassName = L"Shell_TrayWnd";
     RegisterClassExW(&cls);
-    g_window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, cls.lpszClassName, L"", WS_POPUP | WS_CLIPCHILDREN, 0,
+    g_window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | (kPage ? WS_EX_LAYERED | WS_EX_TRANSPARENT : 0), cls.lpszClassName, L"", WS_POPUP | WS_CLIPCHILDREN, 0,
                                0, 0, 0, nullptr, nullptr, cls.hInstance, nullptr);
     if (g_window) {
+        if (kPage) SetLayeredWindowAttributes(g_window, 0, 0, LWA_ALPHA);
         g_tip = ui::popup(L"PntTip", DefWindowProcW, WS_EX_NOACTIVATE | WS_EX_TRANSPARENT);
         place();
         tray::init();

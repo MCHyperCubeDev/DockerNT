@@ -110,7 +110,7 @@ void socket_thread() {
     for (;;) {
         ArenaRequest q;
         ssize_t n;
-        do n = recv(0, &q, sizeof q, 0);
+        do n = recv(kSocketFd, &q, sizeof q, 0);
         while (n < 0 && errno == EINTR);
         if (n != sizeof q) _exit(0);  // the process has ended
         int fd = new_memory(q.size);
@@ -134,7 +134,7 @@ void socket_thread() {
                 record(RArena, u32(q.size >> 32), u32(q.size), &kind, sizeof kind);
             }
         }
-        if (sendmsg(0, &m, MSG_NOSIGNAL) < 0) _exit(0);
+        if (sendmsg(kSocketFd, &m, MSG_NOSIGNAL) < 0) _exit(0);
         if (fd >= 0) close(fd);
     }
 }
@@ -250,6 +250,12 @@ void done(u32 serial) {
     if (g_header->waiting || g_replay) wake(&g_header->completed);
 }
 
+void behind(u32 ms) {
+    if (g_header->behind == ms) return;
+    g_header->behind = ms;
+    wake(&g_header->behind);
+}
+
 void die(const char* why) {
     log("[gpu] %s", why);
     if (g_header) {
@@ -277,7 +283,7 @@ int main(int argc, char** argv) {
     signal(SIGPIPE, SIG_IGN);
     g_verbose = getenv("POCKETNT_GPU_LOG") != nullptr;
     g_replay = argc > 2 && !strcmp(argv[1], "--replay");
-    void* m = mmap(nullptr, kHeader + kRingSize, PROT_READ | PROT_WRITE, g_replay ? MAP_SHARED | MAP_ANONYMOUS : MAP_SHARED, g_replay ? -1 : 1, 0);
+    void* m = mmap(nullptr, kHeader + kRingSize, PROT_READ | PROT_WRITE, g_replay ? MAP_SHARED | MAP_ANONYMOUS : MAP_SHARED, g_replay ? -1 : kRingFd, 0);
     if (m == MAP_FAILED) return 1;
     g_header = static_cast<Header*>(m);
     g_ring = static_cast<u8*>(m) + kHeader;

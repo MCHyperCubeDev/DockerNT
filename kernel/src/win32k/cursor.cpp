@@ -125,7 +125,7 @@ i32 icon_pixels(u64 h, std::vector<u32>& out) {
     return f.cx;
 }
 
-bool draw_icon(Dc& d, u64 h, i32 x, i32 y, i32 cx, i32 cy, u32 flags) {
+bool draw_icon(Dc& d, u64 h, i32 x, i32 y, i32 cx, i32 cy, u32 flags, bool flip) {
     CurIcon* ci = find(h);
     if (!ci || ci->frame.color.empty() || !d.surface) return false;
     const Frame& f = ci->frame;
@@ -143,14 +143,15 @@ bool draw_icon(Dc& d, u64 h, i32 x, i32 y, i32 cx, i32 cy, u32 flags) {
             i32 y0 = (py - y) * f.cy / cy, y1 = std::max(y0 + 1, (py - y + 1) * f.cy / cy);
             for (i32 px = r.left; px < r.right; ++px) {
                 i32 x0 = (px - x) * f.cx / cx, x1 = std::max(x0 + 1, (px - x + 1) * f.cx / cx);
-                u32 sa = 0, sr = 0, sg = 0, sb = 0, n = 0;
+                u32 sa = 0, sr = 0, sg = 0, sb = 0, n = 0, alpha = 0;
                 bool invert = false;
                 for (i32 j = y0; j < y1; ++j)
                     for (i32 i = x0; i < x1; ++i, ++n) {
-                        size_t at = size_t(j) * f.cx + i;
+                        size_t at = size_t(j) * f.cx + (flip ? f.cx - 1 - i : i);
                         u32 v = f.color[at], a;
                         if (f.has_alpha) {
                             a = v >> 24;
+                            alpha += a;
                         } else {
                             a = (f.mask[at] & 1) ? 0 : 255;
                             if (!f.has_color) {
@@ -167,6 +168,10 @@ bool draw_icon(Dc& d, u64 h, i32 x, i32 y, i32 cx, i32 cy, u32 flags) {
                     }
                 if (invert && !sa) {
                     row[px] ^= 0xFFFFFF;
+                    continue;
+                }
+                if (!(flags & 1) && f.has_alpha) {  // DI_IMAGE only: the picture as it is, for who keeps the transparency too
+                    row[px] = alpha / n << 24 | (sr / sa) << 16 | (sg / sa) << 8 | sb / sa;
                     continue;
                 }
                 if (!sa) continue;
@@ -254,6 +259,9 @@ static u64 set_icon_data(Call& c) {
     ci->hot_y = *gp<i16>(p + 0x1e);
     if (ci->shared && !ci->res_id && ci->res_name.empty()) ci->shared = false;
     take_bitmaps(ci->frame, *gp<u64>(p + 0x20), *gp<u64>(p + 0x28));
+    // They are the icon's from now on, user32 does not delete them.
+    for (u64 at : {0x20, 0x28, 0x30})
+        if (const u64 h = *gp<u64>(p + at); gdi_get_as<Bitmap>(h, GDI_BITMAP)) gdi_delete(h);
     return 1;
 }
 NTSYS(NtUserSetCursorIconData) { return set_icon_data(c); }
@@ -284,7 +292,9 @@ NTSYS(NtUserGetIconInfo) {
         i32 cx = f.cx ? f.cx : 32, cy = f.cy ? f.cy : 32;
         bool color = f.has_color;
         mask->width = cx;
-        mask->height = color ? cy : 2 * cy;
+        // Inside of user32 the mask is as tall as when the icon was made, with room for both halves: it takes half of that for
+        // the height as it copies an icon.
+        mask->height = color && !c.arg32(5) ? cy : 2 * cy;
         mask->bpp = 1;
         mask->pixels.assign(size_t(cx) * mask->height, 0);
         for (size_t i = 0; i < f.mask.size(); ++i) {
@@ -361,9 +371,16 @@ NTSYS(NtUserDrawIconEx) {
         if (!cx) cx = 32;
         if (!cy) cy = 32;
     }
-    i32 x = d->org_x + static_cast<i32>(c.arg32(1)), y = d->org_y + static_cast<i32>(c.arg32(2));
-    if (c.arg(7)) fill_brush(*d, Rect{x, y, x + cx, y + cy}, c.arg(7));
-    draw_icon(*d, c.arg(3), x, y, cx, cy, flags & 3 ? flags & 3 : 3);
+    const i32 x = static_cast<i32>(c.arg32(1)), y = static_cast<i32>(c.arg32(2));
+    if (d->mirrored() && (!cx || !cy)) {  // its place depends on its size
+        std::vector<u32> any;
+        const i32 n = icon_pixels(c.arg(3), any);
+        if (!cx) cx = n;
+        if (!cy) cy = n;
+    }
+    const Rect at = on_surface(*d, Rect{x, y, x + cx, y + cy});
+    if (c.arg(7)) fill_brush(*d, at, c.arg(7));
+    draw_icon(*d, c.arg(3), at.left, at.top, cx, cy, flags & 3 ? flags & 3 : 3, d->mirrored() && !(flags & 0x10 /*DI_NOMIRROR*/));
     return 1;
 }
 
@@ -403,12 +420,27 @@ NTSYS(NtUserShowCursor) {
     return static_cast<u64>(static_cast<i64>(c.arg32(0) ? ++q.cursor_count : --q.cursor_count));
 }
 
-NTSYS(NtUserClipCursor) { return 1; }
-NTSYS(NtUserGetClipCursor) {
-    if (!c.arg(0)) return 0;
-    *gp<Rect>(c.arg(0)) = desktop()->rect();
+// NtUserClipCursor(RECT*), none for the whole screen
+NTSYS(NtUserClipCursor) {
+    Input& in = input_state();
+    in.clip_tid = 0;
+    if (!c.arg(0)) return 1;
+    in.clip = *gp<Rect>(c.arg(0));
+    in.clip_tid = w32(c).tid;
+    i32 x = in.x, y = in.y;
+    keep_in_clip(x, y);
+    set_cursor_pos(x, y);
     return 1;
 }
+NTSYS(NtUserGetClipCursor) {
+    if (!c.arg(0)) return 0;
+    *gp<Rect>(c.arg(0)) = cursor_clip();
+    return 1;
+}
+// NtUserGetRequiredCursorSizes(cursor, ...): the sizes in which a cursor is wanted besides its own, for other displays. There
+// is one display, so none; what the other parameters are is not known, and nothing is written there.
+NTSYS(NtUserGetRequiredCursorSizes) { return 0; }
+
 // Typing hides the pointer until it moves; there is none drawn.
 NTSYS(NtUserHideCursorNoCapture) { return 0; }
 

@@ -18,6 +18,7 @@ using u64 = uint64_t;
 constexpr u32 kRingSize = 16u << 20;   // a power of two; the ring follows the header's page
 constexpr u32 kHeader = 4096;
 constexpr u32 kGpuAdapter = 0x40000080;  // the kernel's handle of the adapter
+constexpr int kSocketFd = 3, kRingFd = 4;  // what the Vulkan process gets from the kernel; 0 to 2 are the usual ones
 constexpr u32 kArenaTail = 65536;        // the end of an arena stays free: constants are bound 64 KB at a time
 
 struct Header {
@@ -28,19 +29,25 @@ struct Header {
     volatile u32 waiting;    // somebody waits for `completed`
     volatile u32 lost;       // the reader is gone, or could not start
     volatile u32 ready;
+    volatile u32 submitted;  // the last submission that was given to the GPU
     u32 max_samples;         // bits: 2, 4, 8
     u64 timestamp_frequency;
     u8 formats[192];         // Features of each DXGI format
     volatile u32 left;       // it is or will be lost only because who looked at the desktop has left
+    u32 decodes;             // the kinds of compressed video that the reader takes: a bit for each Codec
+    volatile u32 behind;     // more is on its way to be seen than is good: the next picture had better begin so many milliseconds later
+    volatile u32 beats;      // how often the program has waited for the display. Who does that can be held back there
+    volatile u32 hertz;      // pictures a second of the display; 0: not known, 60
 };
 enum Features : u8 { Sampled = 1, Target = 2, Blendable = 4, Depth = 8, Vertex = 16, Storage = 32, Decoded = 64, Filtered = 128 };
 
 // D3DKMTEscape on the GPU adapter: driver-private data for the kernel.
 struct Escape {
     static constexpr u32 kMagic = 0x47544E50;  // "PNTG"
-    enum : u32 { Connect = 1, AddArena, Wake, Wait };
+    enum : u32 { Connect = 1, AddArena, Wake, Wait, Known };
     u32 magic, op;
-    u32 a, b;   // AddArena: kind, and out its number. Wait: the submission, milliseconds
+    u32 a, b;   // AddArena: kind, and out its number. Wait: the submission, milliseconds. Known: a shared allocation, and out
+                // whether a device or a handle still holds it
     u64 p;      // Connect: out the ring's address. AddArena: size, and out its address
 };
 
@@ -67,6 +74,7 @@ enum class Op : u32 {
     DepthState, Raster, StreamTargets,
     ClearTarget, ClearDepth, ClearUav, ClearRects, Draw, DrawIndexed, DrawIndirect, Dispatch, DispatchIndirect, DrawAuto, BeginQuery, EndQuery, Predicate,
     CreateQuery, DestroyQuery, CopyCount,
+    Decode, DestroyDecoder, ConvertVideo,
 };
 
 struct Command {
@@ -136,12 +144,48 @@ struct IndirectCmd : Command { u32 buffer, offset, indexed, pad; };
 struct DispatchCmd : Command { u32 x, y, z, pad; };
 struct QueryCmd : Command { u32 id, type; Place result; };  // CreateQuery and EndQuery say where the result goes
 struct CopyCountCmd : Command { u32 to, offset; Place counter; };
+// A compressed picture, for one layer of two images: brightness, and color. What DXVA has for it, one after the other: the
+// parameters (at their end are H.264's matrices, or the number of AV1's tiles and the size of each), and the bytes of the video.
+enum class Codec : u32 { Vp9, H264, Av1 };
+struct DecodeCmd : Command { u32 decoder; Codec codec; u32 image[2], layer, width, height, params, bytes; Place at; u32 pad; };
+// Video to RGB: a part of a picture, stretched to a part of an image. Within `area`, what is not covered is black.
+struct ConvertVideoCmd : Command { u32 from[2], from_layer, to, to_layer, bt601, full_range, pad; int32_t source[4], dest[4], area[4]; };
 
 enum class QueryType : u32 { Occlusion, OcclusionAny, Timestamp, Statistics, StreamOut };
 
 // A query's result in its arena.
 struct QueryResult {
     volatile u64 value[11];
+};
+
+// What the Vulkan backend says of the phone's GPU, for Windows programs that ask which
+// graphics hardware is there (DXGI, D3DKMT, SMBIOS consumers). `pntgpu --info` sends this
+// over its output socket; it holds no pointers and is shared between Android and the kernel.
+struct DeviceInfo {
+    static constexpr u32 kMagic = 0x494E4650;  // "PNFI"
+    static constexpr u32 kVersion = 1;
+    static constexpr u32 kMaxHeaps = 8;
+    static constexpr u32 kHeapDeviceLocal = 1;  // VkMemoryHeap::flags
+    static constexpr u32 kHeapMultiInstance = 2;
+    static constexpr u32 kHeapHostVisible = 0x100;  // set here: some memory type in the heap is host visible
+
+    u32 magic = kMagic;
+    u32 version = kVersion;
+    u32 valid = 0;  // 1: the fields below came from a Vulkan physical device
+    char deviceName[128] = {};
+    u32 vendorId = 0, deviceId = 0, deviceType = 0;
+    u32 apiVersion = 0, driverVersion = 0;
+    u32 driverId = 0;
+    char driverName[64] = {}, driverInfo[64] = {};
+    u8 deviceUuid[16] = {}, driverUuid[16] = {};
+    u32 maxImageDimension2D = 0, maxComputeWorkGroupInvocations = 0, maxVertexInputBindings = 0;
+    u32 featureFlags = 0;  // Vulkan features, in the order of the bits set by --info
+    u32 heapCount = 0, hasMemoryBudget = 0;
+    struct Heap {
+        u64 size = 0, budget = 0, usage = 0;
+        u32 flags = 0;
+        u32 reserved = 0;
+    } heaps[kMaxHeaps] = {};
 };
 
 }  // namespace gpu

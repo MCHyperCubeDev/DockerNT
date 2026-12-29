@@ -11,7 +11,7 @@ export default defineConfig({
     cssCodeSplit: false,
     chunkSizeWarningLimit: 5000,
     rollupOptions: {
-      input: {login: 'login.js', setup: 'setup.js', desktop: 'desktop.js'},
+      input: {login: 'login.js', setup: 'setup.js', desktop: 'desktop.js', apps: 'apps.js', settings: 'settings.js'},
       output: {entryFileNames: '[name].js', chunkFileNames: '[name]-[hash].js', assetFileNames: '[name][extname]'},
     },
   },

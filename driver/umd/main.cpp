@@ -12,7 +12,7 @@ using namespace gpu;
 
 namespace {
 
-enum Table { Images, Buffers, Views, Shaders, Layouts, Blends, Depths, Rasters, Samplers, Queries, Contexts };
+enum Table { Images, Buffers, Views, Shaders, Layouts, Blends, Depths, Rasters, Samplers, Queries, Contexts, Decoders };
 
 constexpr HRESULT kStillDrawing = HRESULT(0x887B0001);  // DXGI_DDI_ERR_WASSTILLDRAWING, not DXGI's own
 
@@ -36,7 +36,6 @@ u32 min_u(u32 a, u32 b) { return a < b ? a : b; }
 
 struct Surface {  // of a resource that is shown: a copy the kernel can read
     Slice memory;
-    HANDLE resource = nullptr;  // the runtime's, when the kernel knows it as a resource
     UINT allocation = 0;
     u32 pitch = 0;
 };
@@ -53,6 +52,7 @@ struct Resource {
     u32 busy;         // the last submission that uses a staging resource
     u32 mapped;       // which part of a dynamic texture
     Surface* surface;
+    UINT opened;      // the kernel's handle, of a texture that another device has made
 
     struct Part { u32 offset, w, h, d, row, slice; };
     Part part(u32 mip) const {
@@ -119,13 +119,13 @@ struct Device {
     Resource* vertices;      // in slot 0, for DrawAuto
     UINT vertex_stride, vertex_offset;
 
-    void error(HRESULT e) { reinterpret_cast<void (*)(Handle, HRESULT)>(callbacks[0])(core, e); }
+    void error(HRESULT e) { reinterpret_cast<void (WINAPI*)(Handle, HRESULT)>(callbacks[0])(core, e); }
 };
 
 Device& dev(Handle h) { return *static_cast<Device*>(h.p); }
 
 template <typename R, typename... A>
-void* fn(R (*f)(A...)) { return reinterpret_cast<void*>(f); }
+void* fn(R (WINAPI* f)(A...)) { return reinterpret_cast<void*>(f); }
 
 // The lock, with this device's commands.
 struct Use : Locked {
@@ -222,22 +222,64 @@ void move_buffer(Use& u, Resource& r) {
 
 struct AllocationInfo { UINT handle; const void* memory; void* data; UINT size, source, flags; };
 struct AllocateArgs { const void* data; UINT size; HANDLE resource; UINT kernel_resource, count; AllocationInfo* infos; };
+// Images that several devices use: how many do, and which of those that had this number it is. One that no device uses is
+// kept for as long as the kernel knows its allocation: a handle to it can still be opened. Under the client's lock.
+struct Shares {
+    struct One { u32 image, serial, users, allocation; };
+    std::vector<One> all;
+    u32 serial = 0;
+    u32 add(u32 image) {
+        all.push_back({image, ++serial, 1, 0});
+        return serial;
+    }
+    One* find(u32 image) {
+        for (auto& o : all)
+            if (o.image == image) return &o;
+        return nullptr;
+    }
+    bool open(u32 image, u32 which) {
+        One* o = find(image);
+        if (!o || o->serial != which) return false;
+        ++o->users;
+        return true;
+    }
+    void sweep(Use& u) {
+        for (size_t i = 0; i < all.size();)
+            if (One o = all[i]; !o.users && !(o.allocation && u.c.known(o.allocation))) {
+                u.object(Op::DestroyImage, o.image);
+                u.c.free_id(Images, o.image);
+                all.erase(all.begin() + long(i));
+            } else {
+                ++i;
+            }
+    }
+} g_shares;
+struct SharedTexture {
+    UINT what[8];
+    UINT process, image, serial, dimension, depth, mips, layers, samples, bind;
+};
+
 // Memory the kernel can show, and the kernel's object for it.
 HRESULT make_surface(Device& d, Resource& r, HANDLE runtime) {
     auto* s = new Surface;
-    s->pitch = r.width * 4;
-    s->resource = runtime;
+    u32 share = 0;
+    auto part = r.part(0);
+    s->pitch = part.row;
     {
         Use u(d);
-        s->memory = u.c.take(s->pitch * r.height, Readback);
+        s->memory = u.c.take(part.slice, Readback);
+        if (runtime && s->memory) g_shares.sweep(u), share = g_shares.add(r.id);
     }
     HRESULT e = E_OUTOFMEMORY;
     if (s->memory) {
-        UINT what[8] = {0, r.width, r.height, 1, r.format, s->pitch, s->pitch * r.height, 1};  // as the kernel's Object::what
-        AllocationInfo info{0, d.client->at(s->memory), what, sizeof what, 0, 0};
+        // First as the kernel's Object::what, then what another device needs that opens it.
+        SharedTexture what{{0, r.width, r.height, 1, r.format, s->pitch, part.slice, 1},
+                           GetCurrentProcessId(), r.id, share, r.dimension, r.depth, r.mips, r.layers, r.samples, r.bind};
+        AllocationInfo info{0, d.client->at(s->memory), &what, sizeof what, 0, 0};
         AllocateArgs al{nullptr, 0, runtime, 0, 1, &info};
-        e = reinterpret_cast<HRESULT (*)(HANDLE, AllocateArgs*)>(d.kernel[0])(d.runtime.p, &al);
+        e = reinterpret_cast<HRESULT (WINAPI*)(HANDLE, AllocateArgs*)>(d.kernel[0])(d.runtime.p, &al);
         s->allocation = info.handle;
+        if (Use u(d); share && e >= 0) g_shares.find(r.id)->allocation = info.handle;
         if (e < 0) Use(d).c.give(s->memory);
     }
     if (e < 0) {
@@ -249,7 +291,7 @@ HRESULT make_surface(Device& d, Resource& r, HANDLE runtime) {
     return S_OK;
 }
 
-SIZE_T size_resource(Handle, const CreateResourceArgs*) { return sizeof(Resource); }
+SIZE_T WINAPI size_resource(Handle, const CreateResourceArgs*) { return sizeof(Resource); }
 void create_resource_in(Use& u, const CreateResourceArgs* a, Handle to) {
     auto& r = *static_cast<Resource*>(to.p);
     memset(&r, 0, sizeof r);
@@ -305,26 +347,55 @@ void create_resource_in(Use& u, const CreateResourceArgs* a, Handle to) {
     if (a->data && r.samples == 1)
         for (u32 s = 0; s < r.mips * r.layers; ++s) upload(u, r, s, nullptr, a->data[s].memory, a->data[s].row, a->data[s].slice);
 }
-void create_resource(Handle h, const CreateResourceArgs* a, Handle to, Handle runtime) {
+void WINAPI create_resource(Handle h, const CreateResourceArgs* a, Handle to, Handle runtime) {
     {
         Use u(h);
         create_resource_in(u, a, to);
     }
     auto& r = *static_cast<Resource*>(to.p);
-    // What is shared (2, or one of the later kinds) or shown has to be known to the kernel.
-    if ((a->misc & 2) && !r.buffer && (format_info(r.format).bytes == 4 || r.planes() > 1)) make_surface(dev(h), r, runtime.p);
+    // What is shared (2, or one of the later kinds) or shown has to be known to the kernel. A video picture, which is two images,
+    // cannot be opened again.
+    if ((a->misc & 2) && !r.buffer && r.id && !r.color) make_surface(dev(h), r, runtime.p);
 }
-void destroy_resource(Handle h, Handle o) {
+
+struct OpenedAllocation { UINT handle; const SharedTexture* data; UINT size; };  // D3DDDI_OPENALLOCATIONINFO, and how its successor begins
+struct OpenResourceArgs {  // D3D10DDIARG_OPENRESOURCE
+    UINT count;
+    const OpenedAllocation* infos;
+    UINT kernel;
+    const void* data;
+    UINT size;
+};
+SIZE_T WINAPI size_opened(Handle, const OpenResourceArgs*) { return sizeof(Resource); }
+void WINAPI open_resource(Handle h, const OpenResourceArgs* a, Handle to, Handle runtime) {
+    Use u(h);
+    auto& r = *static_cast<Resource*>(to.p);
+    memset(&r, 0, sizeof r);
+    auto* t = a->count == 1 && a->infos[0].size >= sizeof(SharedTexture) ? a->infos[0].data : nullptr;
+    if (!t || t->process != GetCurrentProcessId() || !g_shares.open(t->image, t->serial)) {
+        say("[pntd3d] a shared texture cannot be opened");
+        return u.d.error(E_INVALIDARG);
+    }
+    r.id = t->image;
+    r.width = t->what[1], r.height = t->what[2], r.format = t->what[4];
+    r.dimension = t->dimension, r.depth = t->depth, r.mips = t->mips, r.layers = t->layers, r.samples = t->samples, r.bind = t->bind;
+    r.gpu_writes = true;
+    r.opened = a->infos[0].handle;
+}
+void WINAPI destroy_resource(Handle h, Handle o) {
     auto& r = *static_cast<Resource*>(o.p);
     UINT allocation = 0;
-    HANDLE resource = nullptr;
+    bool shared = false;
     {
         Use u(h);
         for (auto& s : u.d.streams)
             if (s == &r) s = nullptr;
         if (u.d.vertices == &r) u.d.vertices = nullptr;
         u.c.give(r.written);
-        if (r.id) {
+        if (auto* o = r.id && !r.buffer ? g_shares.find(r.id) : nullptr) {
+            shared = true;
+            --o->users;
+        } else if (r.id) {
             u.object(r.buffer ? Op::DestroyBuffer : Op::DestroyImage, r.id);
             u.c.free_id(r.buffer ? Buffers : Images, r.id);
         }
@@ -336,20 +407,24 @@ void destroy_resource(Handle h, Handle o) {
         if (r.surface) {
             u.c.give(r.surface->memory);
             allocation = r.surface->allocation;
-            resource = r.surface->resource;
             delete r.surface;
         }
+        if (r.opened) allocation = r.opened;
         r.id = r.color = 0;
     }
     if (allocation) {
-        struct { HANDLE resource; UINT count; const UINT* list; } a{resource, resource ? 0u : 1u, &allocation};
-        reinterpret_cast<HRESULT (*)(HANDLE, const void*)>(dev(h).kernel[1])(dev(h).runtime.p, &a);
+        struct { HANDLE resource; UINT count; const UINT* list; } a{nullptr, 1u, &allocation};
+        reinterpret_cast<HRESULT (WINAPI*)(HANDLE, const void*)>(dev(h).kernel[1])(dev(h).runtime.p, &a);
+    }
+    if (shared) {
+        Use u(h);
+        g_shares.sweep(u);
     }
 }
 
 struct Mapped { void* data; UINT row, slice; };
 
-void map(Handle h, Handle o, UINT sub, UINT type, UINT flags, Mapped* m) {
+void WINAPI map(Handle h, Handle o, UINT sub, UINT type, UINT flags, Mapped* m) {
     Use u(h);
     auto& r = *static_cast<Resource*>(o.p);
     if (type == 4 || (!r.staging && type != 5)) {  // WRITE_DISCARD: another piece of memory
@@ -378,7 +453,7 @@ void map(Handle h, Handle o, UINT sub, UINT type, UINT flags, Mapped* m) {
     r.mapped = sub;
     *m = {p + q.offset, q.row, q.slice};
 }
-void unmap(Handle h, Handle o, UINT sub) {
+void WINAPI unmap(Handle h, Handle o, UINT sub) {
     auto& r = *static_cast<Resource*>(o.p);
     if (r.buffer || r.staging) return;
     Use u(h);  // a dynamic texture
@@ -386,7 +461,7 @@ void unmap(Handle h, Handle o, UINT sub) {
     for (u32 i = 0; i < r.planes(); ++i)
         transfer(u, Op::ImageUpload, r.plane(i), sub, 0, 0, 0, p.w >> i, p.h >> i, p.d, r.memory.place(p.offset + i * p.h * p.row), p.row, p.slice);
 }
-BOOL staging_busy(Handle h, Handle o) {
+BOOL WINAPI staging_busy(Handle h, Handle o) {
     Use u(h);
     auto& r = *static_cast<Resource*>(o.p);
     return r.busy == u.c.serial() || !u.c.done(r.busy);
@@ -401,7 +476,7 @@ void copy_buffer(Use& u, Resource& to, u32 at, const Resource* from, u32 from_at
     if (from) const_cast<Resource*>(from)->busy = u.c.serial();
 }
 
-void update(Handle h, Handle o, UINT sub, const Box* box, const void* data, UINT row, UINT slice) {
+void WINAPI update(Handle h, Handle o, UINT sub, const Box* box, const void* data, UINT row, UINT slice) {
     Use u(h);
     auto& r = *static_cast<Resource*>(o.p);
     if (!r.buffer) return upload(u, r, sub, box, data, row, slice);
@@ -474,16 +549,21 @@ void copy_part(Use& u, Resource& to, u32 to_sub, u32 x, u32 y, u32 z, Resource& 
     for (u32 i = 0; i < min_u(to.planes(), from.planes()); ++i)
         copy_plane(u, to, to_sub, x >> i, y >> i, z, from, from_sub, Box{b.left >> i, b.top >> i, b.front, b.right >> i, b.bottom >> i, b.back}, i);
 }
-void copy_region(Handle h, Handle to, UINT to_sub, UINT x, UINT y, UINT z, Handle from, UINT from_sub, const Box* box) {
+void WINAPI copy_region(Handle h, Handle to, UINT to_sub, UINT x, UINT y, UINT z, Handle from, UINT from_sub, const Box* box) {
     Use u(h);
     copy_part(u, *static_cast<Resource*>(to.p), to_sub, x, y, z, *static_cast<Resource*>(from.p), from_sub, box);
 }
-void copy(Handle h, Handle to, Handle from) {
+// Direct3D 11.1 has flags after the parameters of some functions.
+void WINAPI update1(Handle h, Handle o, UINT sub, const Box* box, const void* data, UINT row, UINT slice, UINT) { update(h, o, sub, box, data, row, slice); }
+void WINAPI copy_region1(Handle h, Handle to, UINT to_sub, UINT x, UINT y, UINT z, Handle from, UINT from_sub, const Box* box, UINT) {
+    copy_region(h, to, to_sub, x, y, z, from, from_sub, box);
+}
+void WINAPI copy(Handle h, Handle to, Handle from) {
     Use u(h);
     auto &t = *static_cast<Resource*>(to.p), &f = *static_cast<Resource*>(from.p);
     for (u32 s = 0, n = t.buffer ? 1 : t.mips * t.layers; s < n; ++s) copy_part(u, t, s, 0, 0, 0, f, s, nullptr);
 }
-void resolve(Handle h, Handle to, UINT to_sub, Handle from, UINT from_sub, UINT format) {
+void WINAPI resolve(Handle h, Handle to, UINT to_sub, Handle from, UINT from_sub, UINT format) {
     Use u(h);
     auto &t = *static_cast<Resource*>(to.p), &f = *static_cast<Resource*>(from.p);
     auto& k = u.add<CopyImageCmd>(Op::Resolve);
@@ -501,7 +581,7 @@ struct ViewArgs {  // D3D11DDIARG_CREATESHADERRESOURCEVIEW and the others
     UINT v[4];
 };
 
-void create_view(Use& u, ViewKind kind, const ViewArgs* a, const UINT* v, void* to) {
+void WINAPI create_view(Use& u, ViewKind kind, const ViewArgs* a, const UINT* v, void* to) {
     auto& o = *static_cast<ViewObject*>(to);
     memset(static_cast<void*>(&o), 0, sizeof o);
     auto& r = *static_cast<Resource*>(a->resource.p);
@@ -551,13 +631,13 @@ void create_view(Use& u, ViewKind kind, const ViewArgs* a, const UINT* v, void* 
     c = k;
     u.c.push();
 }
-SIZE_T size_view(Handle, const void*) { return sizeof(ViewObject); }
+SIZE_T WINAPI size_view(Handle, const void*) { return sizeof(ViewObject); }
 template <ViewKind K>
-void create_view(Handle h, const ViewArgs* a, Handle to, Handle) {
+void WINAPI create_view(Handle h, const ViewArgs* a, Handle to, Handle) {
     Use u(h);
     create_view(u, K, a, a->v + (K == ViewKind::Depth ? 1 : 0), to.p);  // a depth view has flags first
 }
-void destroy_view(Handle h, Handle o) {
+void WINAPI destroy_view(Handle h, Handle o) {
     Use u(h);
     auto& v = *static_cast<ViewObject*>(o.p);
     u.object(Op::DestroyView, v.id);
@@ -567,9 +647,9 @@ void destroy_view(Handle h, Handle o) {
 
 // ---- state objects ----
 
-SIZE_T size_small(Handle, const void*) { return sizeof(Numbered); }
+SIZE_T WINAPI size_small(Handle, const void*) { return sizeof(Numbered); }
 template <Table T, Op O>
-void destroy_small(Handle h, Handle o) {
+void WINAPI destroy_small(Handle h, Handle o) {
     Use u(h);
     u32 id = static_cast<Numbered*>(o.p)->id;
     u.object(O, id);
@@ -580,7 +660,7 @@ static_assert(offsetof(ViewObject, id) == 0 && offsetof(Resource, id) == 0);
 
 struct ElementArgs { UINT slot, offset, format, per_instance, step, reg; };
 struct LayoutArgs { const ElementArgs* elements; UINT count; };
-void create_layout(Handle h, const LayoutArgs* a, Handle to, Handle) {
+void WINAPI create_layout(Handle h, const LayoutArgs* a, Handle to, Handle) {
     Use u(h);
     u32 id = static_cast<Numbered*>(to.p)->id = u.c.new_id(Layouts);
     auto& k = u.add<LayoutCmd>(Op::CreateLayout, a->count * sizeof(LayoutElement));
@@ -594,7 +674,7 @@ struct TargetBlendArgs { BOOL enable; UINT src, dst, op, src_alpha, dst_alpha, o
 template <typename T>
 struct BlendArgs { BOOL coverage, independent; T target[8]; };
 template <typename T>
-void create_blend(Handle h, const BlendArgs<T>* a, Handle to, Handle) {
+void WINAPI create_blend(Handle h, const BlendArgs<T>* a, Handle to, Handle) {
     Use u(h);
     u32 id = static_cast<Numbered*>(to.p)->id = u.c.new_id(Blends);
     auto& k = u.add<BlendCmd>(Op::CreateBlend);
@@ -606,7 +686,7 @@ void create_blend(Handle h, const BlendArgs<T>* a, Handle to, Handle) {
     u.c.push();
 }
 struct DepthArgs { BOOL enable; UINT write, func; BOOL stencil, front_on, back_on; u8 read_mask, write_mask; StencilFace front, back; };
-void create_depth(Handle h, const DepthArgs* a, Handle to, Handle) {
+void WINAPI create_depth(Handle h, const DepthArgs* a, Handle to, Handle) {
     Use u(h);
     u32 id = static_cast<Numbered*>(to.p)->id = u.c.new_id(Depths);
     auto& k = u.add<DepthCmd>(Op::CreateDepth);
@@ -615,7 +695,7 @@ void create_depth(Handle h, const DepthArgs* a, Handle to, Handle) {
     u.c.push();
 }
 struct RasterArgs { UINT fill, cull; BOOL ccw; INT bias; float clamp, slope; BOOL clip, scissor, multisample, line_aa; };
-void create_raster(Handle h, const RasterArgs* a, Handle to, Handle) {
+void WINAPI create_raster(Handle h, const RasterArgs* a, Handle to, Handle) {
     Use u(h);
     u32 id = static_cast<Numbered*>(to.p)->id = u.c.new_id(Rasters);
     auto& k = u.add<RasterCmd>(Op::CreateRaster);
@@ -624,7 +704,7 @@ void create_raster(Handle h, const RasterArgs* a, Handle to, Handle) {
     u.c.push();
 }
 struct SamplerArgs { UINT filter, address[3]; float bias; UINT anisotropy, func; float border[4], min, max; };
-void create_sampler(Handle h, const SamplerArgs* a, Handle to, Handle) {
+void WINAPI create_sampler(Handle h, const SamplerArgs* a, Handle to, Handle) {
     Use u(h);
     u32 id = static_cast<Numbered*>(to.p)->id = u.c.new_id(Samplers);
     auto& k = u.add<SamplerCmd>(Op::CreateSampler);
@@ -641,17 +721,17 @@ void send_shader(Use& u, u32 id, const UINT* code, const StreamEntry* so, u32 n,
     memcpy(reinterpret_cast<UINT*>(&k + 1) + code[1], so, n * sizeof(StreamEntry));
     u.c.push();
 }
-SIZE_T size_shader(Handle, const UINT*, const void*) { return sizeof(Numbered); }
-void create_shader(Handle h, const UINT* code, Handle to, Handle, const void*) {
+SIZE_T WINAPI size_shader(Handle, const UINT*, const void*) { return sizeof(Numbered); }
+void WINAPI create_shader(Handle h, const UINT* code, Handle to, Handle, const void*) {
     Use u(h);
     u32 id = static_cast<Numbered*>(to.p)->id = u.c.new_id(Shaders);
     send_shader(u, id, code, nullptr, 0, nullptr, 0, 0);
 }
-void create_compute_shader(Handle h, const UINT* code, Handle to, Handle) { create_shader(h, code, to, {}, nullptr); }
+void WINAPI create_compute_shader(Handle h, const UINT* code, Handle to, Handle) { create_shader(h, code, to, {}, nullptr); }
 struct StreamArgs { UINT stream, slot, reg; u8 mask; };
 struct GeometryArgs { const UINT* code; const StreamArgs* entries; UINT count; const UINT* strides; UINT stride_count, raster; };
-SIZE_T size_geometry(Handle, const GeometryArgs*, const void*) { return sizeof(Numbered); }
-void create_geometry(Handle h, const GeometryArgs* a, Handle to, Handle, const void*) {
+SIZE_T WINAPI size_geometry(Handle, const GeometryArgs*, const void*) { return sizeof(Numbered); }
+void WINAPI create_geometry(Handle h, const GeometryArgs* a, Handle to, Handle, const void*) {
     Use u(h);
     u32 id = static_cast<Numbered*>(to.p)->id = u.c.new_id(Shaders);
     std::vector<StreamEntry> e;
@@ -673,12 +753,12 @@ void create_geometry(Handle h, const GeometryArgs* a, Handle to, Handle, const v
 enum StageNumber { PS, VS, GS, HS, DS, CS };
 
 template <StageNumber S>
-void set_shader(Handle h, Handle o) { Use(h).object(Op::Shader, id_of(o), S); }
+void WINAPI set_shader(Handle h, Handle o) { Use(h).object(Op::Shader, id_of(o), S); }
 template <StageNumber S>
-void set_shader_ifaces(Handle h, Handle o, UINT, const UINT*, const void*) { set_shader<S>(h, o); }
+void WINAPI set_shader_ifaces(Handle h, Handle o, UINT, const UINT*, const void*) { set_shader<S>(h, o); }
 
 template <Op O, StageNumber S>
-void set_slots(Handle h, UINT start, UINT n, const Handle* o) {
+void WINAPI set_slots(Handle h, UINT start, UINT n, const Handle* o) {
     if (!n) return;
     Use u(h);
     auto& k = u.add<BindCmd>(O, n * 4);
@@ -690,7 +770,7 @@ void set_slots(Handle h, UINT start, UINT n, const Handle* o) {
 
 // Of each buffer the part from first[i] on, in constants of 16 bytes. What lies behind count[i] can still be read.
 template <StageNumber S>
-void set_constants(Handle h, UINT start, UINT n, const Handle* o, const UINT* first, const UINT* count) {
+void WINAPI set_constants(Handle h, UINT start, UINT n, const Handle* o, const UINT* first, const UINT* count) {
     if (!first || !count) return set_slots<Op::Constants, S>(h, start, n, o);
     if (!n) return;
     Use u(h);
@@ -705,18 +785,18 @@ void set_constants(Handle h, UINT start, UINT n, const Handle* o, const UINT* fi
     u.c.push();
 }
 
-void set_layout(Handle h, Handle o) { Use(h).object(Op::Layout, id_of(o)); }
-void set_topology(Handle h, UINT t) { Use(h).object(Op::Topology, t); }
-void set_raster(Handle h, Handle o) { Use(h).object(Op::Raster, id_of(o)); }
-void set_depth(Handle h, Handle o, UINT ref) { Use(h).object(Op::DepthState, id_of(o), ref); }
-void set_blend(Handle h, Handle o, const float* f, UINT mask) {
+void WINAPI set_layout(Handle h, Handle o) { Use(h).object(Op::Layout, id_of(o)); }
+void WINAPI set_topology(Handle h, UINT t) { Use(h).object(Op::Topology, t); }
+void WINAPI set_raster(Handle h, Handle o) { Use(h).object(Op::Raster, id_of(o)); }
+void WINAPI set_depth(Handle h, Handle o, UINT ref) { Use(h).object(Op::DepthState, id_of(o), ref); }
+void WINAPI set_blend(Handle h, Handle o, const float* f, UINT mask) {
     Use u(h);
     auto& k = u.add<BlendStateCmd>(Op::Blend);
     k.id = id_of(o), k.mask = mask;
     for (int i = 0; i < 4; ++i) k.factor[i] = f ? f[i] : 1;
     u.c.push();
 }
-void set_vertex_buffers(Handle h, UINT start, UINT n, const Handle* o, const UINT* strides, const UINT* offsets) {
+void WINAPI set_vertex_buffers(Handle h, UINT start, UINT n, const Handle* o, const UINT* strides, const UINT* offsets) {
     if (!n) return;
     Use u(h);
     auto& k = u.add<VertexBuffersCmd>(Op::VertexBuffers, n * sizeof(VertexBuffer));
@@ -726,27 +806,27 @@ void set_vertex_buffers(Handle h, UINT start, UINT n, const Handle* o, const UIN
     u.c.push();
     if (!start) u.d.vertices = static_cast<Resource*>(o[0].p), u.d.vertex_stride = strides[0], u.d.vertex_offset = offsets[0];
 }
-void set_index_buffer(Handle h, Handle o, UINT format, UINT offset) {
+void WINAPI set_index_buffer(Handle h, Handle o, UINT format, UINT offset) {
     Use u(h);
     auto& k = u.add<IndexBufferCmd>(Op::IndexBuffer);
     k.buffer = id_of(o), k.format = format, k.offset = offset;
     u.c.push();
 }
-void set_viewports(Handle h, UINT n, UINT, const float (*v)[6]) {
+void WINAPI set_viewports(Handle h, UINT n, UINT, const float (*v)[6]) {
     Use u(h);
     auto& k = u.add<ViewportsCmd>(Op::Viewports);
     k.count = min_u(n, 16);
     memcpy(k.v, v, k.count * sizeof k.v[0]);
     u.c.push();
 }
-void set_scissors(Handle h, UINT n, UINT, const RECT* r) {
+void WINAPI set_scissors(Handle h, UINT n, UINT, const RECT* r) {
     Use u(h);
     auto& k = u.add<ScissorsCmd>(Op::Scissors);
     k.count = min_u(n, 16);
     memcpy(k.r, r, k.count * sizeof k.r[0]);
     u.c.push();
 }
-void set_targets(Handle h, const Handle* t, UINT n, UINT, Handle depth, const Handle* uav, const UINT* counts, UINT uav_start, UINT uav_count, UINT, UINT) {
+void WINAPI set_targets(Handle h, const Handle* t, UINT n, UINT, Handle depth, const Handle* uav, const UINT* counts, UINT uav_start, UINT uav_count, UINT, UINT) {
     Use u(h);
     auto& k = u.add<TargetsCmd>(Op::Targets);
     memset(k.target, 0, sizeof k - sizeof(Command));
@@ -760,7 +840,7 @@ void set_targets(Handle h, const Handle* t, UINT n, UINT, Handle depth, const Ha
     }
     u.c.push();
 }
-void set_uavs(Handle h, UINT start, UINT n, const Handle* uav, const UINT* counts) {
+void WINAPI set_uavs(Handle h, UINT start, UINT n, const Handle* uav, const UINT* counts) {
     Use u(h);
     auto& k = u.add<UavsCmd>(Op::ComputeUavs);
     for (UINT i = 0; i < 64; ++i) k.counts[i] = ~0u;
@@ -773,8 +853,14 @@ void set_uavs(Handle h, UINT start, UINT n, const Handle* uav, const UINT* count
     memcpy(k.uav, u.d.cs_uav, sizeof k.uav);
     u.c.push();
 }
-void set_streams(Handle h, UINT n, UINT, const Handle* o, const UINT* offsets) {
+void WINAPI set_streams(Handle h, UINT n, UINT, const Handle* o, const UINT* offsets) {
     Use u(h);
+    for (UINT i = 0; i < n && i < 4; ++i) {  // how far stream output has come in each buffer
+        auto* r = static_cast<Resource*>(o[i].p);
+        if (!r || r->written) continue;
+        r->written = u.c.take(256, Upload);  // may submit what there is, so not in the middle of a command
+        if (r->written) memset(u.c.at(r->written), 0, 4);
+    }
     auto& k = u.add<StreamTargetsCmd>(Op::StreamTargets);
     for (UINT i = 0; i < 4; ++i) {
         auto* r = i < n ? static_cast<Resource*>(o[i].p) : nullptr;
@@ -782,10 +868,6 @@ void set_streams(Handle h, UINT n, UINT, const Handle* o, const UINT* offsets) {
         k.offset[i] = r && offsets ? offsets[i] : ~0u;
         if (r) r->gpu_writes = true;
         u.d.streams[i] = r;
-        if (r && !r->written) {  // how far stream output has come in this buffer
-            r->written = u.c.take(256, Upload);
-            if (r->written) memset(u.c.at(r->written), 0, 4);
-        }
         k.counter[i] = r ? r->written.place() : Place{};
     }
     u.c.push();
@@ -800,10 +882,10 @@ void draw_command(Handle h, Op op, u32 count, u32 instances, u32 start, int base
     k.count = count, k.instances = instances, k.start = start, k.base = base, k.first_instance = first;
     u.c.push();
 }
-void draw(Handle h, UINT n, UINT start) { draw_command(h, Op::Draw, n, 1, start, 0, 0); }
-void draw_indexed(Handle h, UINT n, UINT start, INT base) { draw_command(h, Op::DrawIndexed, n, 1, start, base, 0); }
-void draw_instanced(Handle h, UINT n, UINT instances, UINT start, UINT first) { draw_command(h, Op::Draw, n, instances, start, 0, first); }
-void draw_indexed_instanced(Handle h, UINT n, UINT instances, UINT start, INT base, UINT first) { draw_command(h, Op::DrawIndexed, n, instances, start, base, first); }
+void WINAPI draw(Handle h, UINT n, UINT start) { draw_command(h, Op::Draw, n, 1, start, 0, 0); }
+void WINAPI draw_indexed(Handle h, UINT n, UINT start, INT base) { draw_command(h, Op::DrawIndexed, n, 1, start, base, 0); }
+void WINAPI draw_instanced(Handle h, UINT n, UINT instances, UINT start, UINT first) { draw_command(h, Op::Draw, n, instances, start, 0, first); }
+void WINAPI draw_indexed_instanced(Handle h, UINT n, UINT instances, UINT start, INT base, UINT first) { draw_command(h, Op::DrawIndexed, n, instances, start, base, first); }
 void indirect(Handle h, Op op, Handle b, UINT offset, bool indexed) {
     Use u(h);
     if (u.d.skip) return;
@@ -811,17 +893,17 @@ void indirect(Handle h, Op op, Handle b, UINT offset, bool indexed) {
     k.buffer = id_of(b), k.offset = offset, k.indexed = indexed;
     u.c.push();
 }
-void draw_indexed_indirect(Handle h, Handle b, UINT offset) { indirect(h, Op::DrawIndirect, b, offset, true); }
-void draw_indirect(Handle h, Handle b, UINT offset) { indirect(h, Op::DrawIndirect, b, offset, false); }
-void dispatch(Handle h, UINT x, UINT y, UINT z) {
+void WINAPI draw_indexed_indirect(Handle h, Handle b, UINT offset) { indirect(h, Op::DrawIndirect, b, offset, true); }
+void WINAPI draw_indirect(Handle h, Handle b, UINT offset) { indirect(h, Op::DrawIndirect, b, offset, false); }
+void WINAPI dispatch(Handle h, UINT x, UINT y, UINT z) {
     Use u(h);
     if (u.d.skip) return;
     auto& k = u.add<DispatchCmd>(Op::Dispatch);
     k.x = x, k.y = y, k.z = z;
     u.c.push();
 }
-void dispatch_indirect(Handle h, Handle b, UINT offset) { indirect(h, Op::DispatchIndirect, b, offset, false); }
-void draw_auto(Handle h) {  // as many vertices as stream output has written
+void WINAPI dispatch_indirect(Handle h, Handle b, UINT offset) { indirect(h, Op::DispatchIndirect, b, offset, false); }
+void WINAPI draw_auto(Handle h) {  // as many vertices as stream output has written
     Use u(h);
     if (u.d.skip || !u.d.vertices || !u.d.vertices->written) return;
     auto& k = u.add<CopyCountCmd>(Op::DrawAuto);
@@ -829,14 +911,14 @@ void draw_auto(Handle h) {  // as many vertices as stream output has written
     u.c.push();
 }
 
-void clear_target(Handle h, Handle v, const float* f) {
+void WINAPI clear_target(Handle h, Handle v, const float* f) {
     Use u(h);
     auto& k = u.add<ClearCmd>(Op::ClearTarget);
     k.view = id_of(v), k.flags = 0;
     memcpy(k.f, f, 16);
     u.c.push();
 }
-void clear_depth(Handle h, Handle v, UINT flags, float depth, u8 stencil) {
+void WINAPI clear_depth(Handle h, Handle v, UINT flags, float depth, u8 stencil) {
     Use u(h);
     auto& k = u.add<ClearCmd>(Op::ClearDepth);
     k.view = id_of(v), k.flags = flags & 3;
@@ -845,7 +927,7 @@ void clear_depth(Handle h, Handle v, UINT flags, float depth, u8 stencil) {
     u.c.push();
 }
 template <int Numbers>
-void clear_uav(Handle h, Handle v, const UINT* x) {
+void WINAPI clear_uav(Handle h, Handle v, const UINT* x) {
     Use u(h);
     auto& k = u.add<ClearCmd>(Op::ClearUav);
     k.view = id_of(v), k.flags = Numbers;
@@ -854,7 +936,7 @@ void clear_uav(Handle h, Handle v, const UINT* x) {
 }
 enum { HtTarget = 2, HtUav = 12 };  // D3D11DDI_HANDLETYPE
 // The whole of a view, or some rectangles.
-void clear_view(Handle h, UINT type, Handle v, const float* f, const RECT* r, UINT n) {
+void WINAPI clear_view(Handle h, UINT type, Handle v, const float* f, const RECT* r, UINT n) {
     if (r && !n) return;
     if (type == HtTarget && !r) return clear_target(h, v, f);
     if (type == HtUav && !r) return clear_uav<0>(h, v, reinterpret_cast<const UINT*>(f));
@@ -867,8 +949,8 @@ void clear_view(Handle h, UINT type, Handle v, const float* f, const RECT* r, UI
     memcpy(static_cast<void*>(&k + 1), r, n * sizeof *r);
     u.c.push();
 }
-void generate_mips(Handle h, Handle v) { Use(h).object(Op::GenerateMips, id_of(v)); }
-void copy_count(Handle h, Handle to, UINT offset, Handle view) {
+void WINAPI generate_mips(Handle h, Handle v) { Use(h).object(Op::GenerateMips, id_of(v)); }
+void WINAPI copy_count(Handle h, Handle to, UINT offset, Handle view) {
     Use u(h);
     auto& v = *static_cast<ViewObject*>(view.p);
     auto& r = *static_cast<Resource*>(to.p);
@@ -878,8 +960,14 @@ void copy_count(Handle h, Handle to, UINT offset, Handle view) {
     r.gpu_writes = true;
     r.busy = u.c.serial();
 }
-BOOL flush(Handle h, UINT) {
-    Use(h).c.flush();
+void WINAPI flush(Handle h) { Use(h).c.flush(); }
+BOOL WINAPI flush1(Handle h, UINT) {
+    flush(h);
+    return TRUE;
+}
+
+BOOL WINAPI flush2(Handle h, UINT, UINT) {
+    flush(h);
     return TRUE;
 }
 
@@ -887,8 +975,8 @@ BOOL flush(Handle h, UINT) {
 
 enum { QEvent, QOcclusion, QTimestamp, QDisjoint, QStatistics, QOcclusionAny, QStreamStatistics, QStreamOverflow, QStatistics11 };
 struct QueryArgs { UINT kind, misc; };
-SIZE_T size_query(Handle, const void*) { return sizeof(Query); }
-void create_query(Handle h, const QueryArgs* a, Handle to, Handle) {
+SIZE_T WINAPI size_query(Handle, const void*) { return sizeof(Query); }
+void WINAPI create_query(Handle h, const QueryArgs* a, Handle to, Handle) {
     Use u(h);
     auto& q = *static_cast<Query*>(to.p);
     memset(static_cast<void*>(&q), 0, sizeof q);
@@ -903,19 +991,20 @@ void query_command(Use& u, Op op, const Query& q) {
     k.id = q.id, k.type = u32(type_of(q)), k.result = q.result.place();
     u.c.push();
 }
-void destroy_query(Handle h, Handle o) {
+void WINAPI destroy_query(Handle h, Handle o) {
     Use u(h);
     auto& q = *static_cast<Query*>(o.p);
+    if (measured(q)) u.object(Op::DestroyQuery, q.id);
     u.c.give(q.result);
     u.c.free_id(Queries, q.id);
 }
-void begin_query(Handle h, Handle o) {
+void WINAPI begin_query(Handle h, Handle o) {
     Use u(h);
     auto& q = *static_cast<Query*>(o.p);
     q.began = true;
     if (measured(q)) query_command(u, Op::BeginQuery, q);
 }
-void end_query(Handle h, Handle o) {
+void WINAPI end_query(Handle h, Handle o) {
     Use u(h);
     auto& q = *static_cast<Query*>(o.p);
     q.ended = true;
@@ -952,7 +1041,7 @@ bool query_result(Use& u, Query& q, void* data, UINT size, bool may_flush, bool 
     if (data) memcpy(data, v, min_u(n, size));
     return true;
 }
-void query_data(Handle h, Handle o, void* data, UINT size, UINT flags) {
+void WINAPI query_data(Handle h, Handle o, void* data, UINT size, UINT flags) {
     bool ready, lost;
     {
         Use u(h);
@@ -961,7 +1050,7 @@ void query_data(Handle h, Handle o, void* data, UINT size, UINT flags) {
     }
     if (!ready) dev(h).error(lost ? HRESULT(0x887A0005) : kStillDrawing);  // programs ask until there is an answer
 }
-void set_predicate(Handle h, Handle o, BOOL value) {
+void WINAPI set_predicate(Handle h, Handle o, BOOL value) {
     Use u(h);
     u.d.skip = false;
     if (!o.p) return;
@@ -972,7 +1061,7 @@ void set_predicate(Handle h, Handle o, BOOL value) {
 
 // ---- what there is ----
 
-void format_support(Handle h, UINT f, UINT* caps) {
+void WINAPI format_support(Handle h, UINT f, UINT* caps) {
     u32 x = f < sizeof dev(h).client->header().formats ? dev(h).client->header().formats[f] : 0, r = 0;
     u32 ms = dev(h).client->header().max_samples;
     if (x & Sampled) r |= 1 | (x & Filtered ? 0x4000 : 0);
@@ -982,20 +1071,31 @@ void format_support(Handle h, UINT f, UINT* caps) {
     if (x & Vertex) r |= 0x100;
     if (x & Storage) r |= 0x200;
     if (x & (Vertex | Sampled)) r |= 0x400;
+    if (dev(h).client->header().decodes) {  // of video: decoded to, and the video processor's input and output
+        if (f == kNv12) r |= 1 | 0x4000 | 0x400 | 0x20 | 0x80;
+        if (f == 28 || f == 87) r |= 0x40;
+    }
     *caps = r ? r : 0x80000000;
 }
-void sample_quality(Handle h, UINT f, UINT count, UINT* levels) {
+void WINAPI sample_quality(Handle h, UINT f, UINT count, UINT* levels) {
     UINT caps;
     format_support(h, f, &caps);
     bool ok = count == 1 || (count <= 8 && (dev(h).client->header().max_samples & count) && !(count & (count - 1)) && (caps & 8) && !(caps >> 31));
     *levels = ok;
 
 }
-void counter_info(Handle, UINT* info) { info[0] = info[1] = 0, *reinterpret_cast<u8*>(info + 2) = 0; }
-void check_counter(Handle h, ...) { dev(h).error(HRESULT(0x887B0002)); }
-void deferred_sizes(Handle, UINT* n, void*) { *n = 0; }
-void relocate(Handle, void*) {}
-void destroy_device(Handle h) {
+void WINAPI sample_quality2(Handle h, UINT f, UINT count, UINT flags, UINT* levels) {
+    if (flags) *levels = 0;  // of tiled resources, which there are none of
+    else sample_quality(h, f, count, levels);
+}
+// Where a texture's pieces lie in memory: for resources that say so, which there are none of.
+void WINAPI no_layout(Handle, Handle, UINT, UINT* allocation, UINT* layout, UINT* transition, void*) { *allocation = *layout = *transition = 0; }
+HRESULT WINAPI no_comment(Handle, Handle, WCHAR*, SIZE_T*) { return E_NOTIMPL; }
+void WINAPI counter_info(Handle, UINT* info) { info[0] = info[1] = 0, *reinterpret_cast<u8*>(info + 2) = 0; }
+void WINAPI check_counter(Handle h, UINT, void*, UINT*, char*, UINT*, char*, UINT*, char*, UINT*) { dev(h).error(HRESULT(0x887B0002)); }
+void WINAPI deferred_sizes(Handle, UINT* n, void*) { *n = 0; }
+void WINAPI relocate(Handle, void*) {}
+void WINAPI destroy_device(Handle h) {
     Device& d = dev(h);
     {
         Use u(d);
@@ -1006,20 +1106,25 @@ void destroy_device(Handle h) {
         u.c.free_id(Contexts, d.context);
         u.c.flush();
     }
-    if (d.present) reinterpret_cast<HRESULT (*)(HANDLE, const HANDLE*)>(d.kernel[15])(d.runtime.p, &d.present);
+    if (d.present) reinterpret_cast<HRESULT (WINAPI*)(HANDLE, const HANDLE*)>(d.kernel[15])(d.runtime.p, &d.present);
 }
-void nothing(Handle) {}
-void no_direct_flip(Handle, Handle, Handle, UINT, BOOL* yes) { *yes = FALSE; }
+// In a 32-bit program who is called takes the parameters off the stack, so that their number matters.
+template <typename... A>
+void WINAPI nothing(Handle, A...) {}
+void WINAPI no_direct_flip(Handle, Handle, Handle, UINT, BOOL* yes) { *yes = FALSE; }
 
-template <int N>
-SIZE_T missing(Handle) {
+template <int N, typename... A>
+SIZE_T WINAPI missing(Handle, A...) {
     say("[pntd3d] device function %d is not implemented", N);
     return 64;
 }
 template <int N>
 struct Fill {
     static void at(void** t) {
-        t[N] = reinterpret_cast<void*>(missing<N>);
+        if constexpr (N == AbandonCommandList) t[N] = fn(missing<N>);
+        else if constexpr (N == CalcDeferredContextHandleSize) t[N] = fn(missing<N, UINT, void*>);
+        else if constexpr (N == OpenResource || N == CreateCommandList || N == RecycleCreateCommandList) t[N] = fn(missing<N, const void*, Handle, Handle>);
+        else t[N] = fn(missing<N, const void*>);  // the rest of those that are not written over
         if constexpr (N > 0) Fill<N - 1>::at(t);
     }
 };
@@ -1048,7 +1153,7 @@ struct PresentCallbackArgs {  // DXGIDDICB_PRESENT
     UINT interval;
 };
 
-HRESULT present(PresentArgs* a) {
+HRESULT WINAPI present(PresentArgs* a) {
     Device& d = dev(a->device);
     auto& r = *static_cast<Resource*>(a->from.p);
     if (!r.surface)
@@ -1069,23 +1174,38 @@ HRESULT present(PresentArgs* a) {
     }
     p.dxgi = a->context;
     p.context = d.present;
-    return reinterpret_cast<HRESULT (*)(HANDLE, PresentCallbackArgs*)>(d.dxgi[0])(d.runtime.p, &p);
+    return reinterpret_cast<HRESULT (WINAPI*)(HANDLE, PresentCallbackArgs*)>(d.dxgi[0])(d.runtime.p, &p);
+}
+struct Surface1 { Handle resource; UINT sub; };
+struct Present1Args {  // DXGI_DDI_ARG_PRESENT1
+    Handle device;
+    const Surface1* from;
+    UINT count;
+    Handle to;
+    UINT to_sub;
+    void* context;
+    UINT flags, interval;
+};
+HRESULT WINAPI present1(Present1Args* a) {
+    const Surface1& last = a->from[a->count - 1];
+    PresentArgs p{a->device, last.resource, last.sub, a->to, a->to_sub, a->context, a->flags, a->interval};
+    return present(&p);
 }
 struct GammaCaps { BOOL scale; float max, min; UINT points; float at[1025]; };
 struct GammaArgs { Handle device; GammaCaps* caps; };
-HRESULT gamma_caps(GammaArgs* a) {
+HRESULT WINAPI gamma_caps(GammaArgs* a) {
     a->caps->scale = FALSE, a->caps->max = 1, a->caps->min = 0, a->caps->points = 17;
     for (int i = 0; i < 17; ++i) a->caps->at[i] = float(i) / 16;
     return S_OK;
 }
-HRESULT fine(void*) { return S_OK; }
+HRESULT WINAPI fine(void*) { return S_OK; }
 struct ResidencyArgs { Handle device; const Handle* resources; UINT* status; SIZE_T count; };
-HRESULT residency(ResidencyArgs* a) {
+HRESULT WINAPI residency(ResidencyArgs* a) {
     for (SIZE_T i = 0; i < a->count; ++i) a->status[i] = 1;  // fully resident
     return S_OK;
 }
 struct BltArgs { Handle device, to; UINT to_sub, left, top, right, bottom; Handle from; UINT from_sub, flags, rotate; };
-HRESULT blt(BltArgs* a) {
+HRESULT WINAPI blt(BltArgs* a) {
     Use u(a->device);
     auto &t = *static_cast<Resource*>(a->to.p), &f = *static_cast<Resource*>(a->from.p);
     if (f.samples > 1 && t.samples == 1) {
@@ -1100,50 +1220,284 @@ HRESULT blt(BltArgs* a) {
 }
 
 struct Blt1Args { Handle device, to; UINT to_sub, left, top, right, bottom; Handle from; UINT from_sub, from_left, from_top, from_right, from_bottom, flags, rotate; };
-HRESULT blt1(Blt1Args* a) {
+HRESULT WINAPI blt1(Blt1Args* a) {
     Use u(a->device);
     Box b{INT(a->from_left), INT(a->from_top), 0, INT(a->from_right), INT(a->from_bottom), 1};
     copy_part(u, *static_cast<Resource*>(a->to.p), a->to_sub, a->left, a->top, 0, *static_cast<Resource*>(a->from.p), a->from_sub, &b);
     return S_OK;
 }
 struct ReclaimArgs { Handle device; const Handle* resources; BOOL* discarded; UINT count; };
-HRESULT reclaim(ReclaimArgs* a) {  // what was offered is still there: nobody took it
+HRESULT WINAPI reclaim(ReclaimArgs* a) {  // what was offered is still there: nobody took it
     for (UINT i = 0; a->discarded && i < a->count; ++i) a->discarded[i] = FALSE;
     return S_OK;
 }
 
 // ---- video ----
 
-// The phone's GPU decodes and converts no video here, and says so: players then decode on the processor and draw the
+// The browser decodes, when it can. Where it cannot, no video is decoded here, and players do it on the processor and draw the
 // pictures as textures. All they need for that is a device.
-HRESULT no_video(Handle) { return E_NOTIMPL; }
-SIZE_T small(Handle, const void*) { return 64; }
-void no_profiles(Handle, UINT* n) { *n = 0; }
-void no_decoder_format(Handle, const GUID*, UINT, BOOL* yes) { *yes = FALSE; }
-void no_configs(Handle, const void*, UINT* n) { *n = 0; }
-void no_processor_format(Handle, Handle, UINT, UINT* what) { *what = 0; }
-void no_processor(Handle, Handle, UINT* caps) { memset(caps, 0, 9 * sizeof *caps); }
-HRESULT no_protection(Handle, const GUID*, const GUID*, void*) { return HRESULT(0x8876087A); }
+HRESULT WINAPI no_video(Handle) { return E_NOTIMPL; }
+SIZE_T WINAPI small(Handle, const void*) { return 64; }
+HRESULT WINAPI no_protection(Handle, const GUID*, const GUID*, void*) { return HRESULT(0x8876087A); }
+
+void WINAPI no_capabilities(Handle, UINT, UINT size, void* data) { memset(data, 0, size); }
+void WINAPI no_private_data(Handle, const GUID*, const GUID*, const GUID*, UINT* in, UINT* out) { *in = *out = 0; }
+
+constexpr GUID kNoEncryption = {0x1b81bed0, 0xa0c7, 0x11d3, {0xb9, 0x84, 0x00, 0xc0, 0x4f, 0x2e, 0x73, 0xc5}};  // DXVA_NoEncrypt
+constexpr GUID kProfiles[] = {{0x463707f8, 0xa1d0, 0x4585, {0x87, 0x6d, 0x83, 0xaa, 0x6d, 0x60, 0xb8, 0x9e}},
+                             {0x1b81be68, 0xa0c7, 0x11d3, {0xb9, 0x84, 0x00, 0xc0, 0x4f, 0x2e, 0x73, 0xc5}},
+                             {0xb8be4ccb, 0xcf53, 0x46ba, {0x8d, 0x59, 0xd6, 0xb8, 0xa6, 0xda, 0x5d, 0x2a}}};  // of each Codec
+enum { PictureParameters = 1, Matrices = 5, SliceControl = 6, Bitstream = 7 };
+constexpr UINT kDecoderBuffers[] = {PictureParameters, SliceControl, Bitstream, Matrices};  // the last only with H.264
+constexpr u32 kMatrices = 224;                                                              // DXVA_Qmatrix_H264
+constexpr u32 kAv1Params = 912;                                                             // DXVA_PicParams_AV1
+
+int codec_of(Handle h, const GUID& profile) {
+    for (u32 i = 0; i < ARRAYSIZE(kProfiles); ++i)
+        if (!memcmp(&kProfiles[i], &profile, sizeof profile)) return dev(h).client->header().decodes >> i & 1 ? int(i) : -1;
+    return -1;
+}
+bool can_decode(Handle h, const DecoderDesc& d) {
+    return codec_of(h, d.profile) >= 0 && d.format == kNv12 && d.width && d.height && d.width <= 8192 && d.height <= 8192 && u64(d.width) * d.height <= 4096 * 2304;
+}
+
+void WINAPI decoder_profiles(Handle h, UINT* n) {
+    *n = 0;
+    for (auto& p : kProfiles) *n += codec_of(h, p) >= 0;
+}
+void WINAPI decoder_profile(Handle h, UINT i, GUID* to) {
+    for (auto& p : kProfiles)
+        if (codec_of(h, p) >= 0 && !i--) *to = p;
+}
+void WINAPI decoder_format(Handle h, const GUID* p, UINT format, BOOL* yes) { *yes = codec_of(h, *p) >= 0 && format == kNv12; }
+void WINAPI decoder_configs(Handle h, const DecoderDesc* d, UINT* n) { *n = can_decode(h, *d); }
+void WINAPI decoder_config(Handle h, const DecoderDesc* d, UINT, DecoderConfig* c) {
+    memset(c, 0, sizeof *c);
+    for (GUID& g : c->encryption) g = kNoEncryption;
+    c->raw = codec_of(h, d->profile) == int(Codec::H264) ? 2 : 1;  // with slices told of in short
+    c->min_targets = 1;
+}
+void WINAPI decoder_buffers(Handle h, const DecoderDesc* d, UINT* n) { *n = can_decode(h, *d) ? ARRAYSIZE(kDecoderBuffers) - (codec_of(h, d->profile) != int(Codec::H264)) : 0; }
+void WINAPI decoder_buffer(Handle, const DecoderDesc* d, UINT i, DecoderBufferInfo* b) {
+    b->type = kDecoderBuffers[i];
+    b->size = b->type == Bitstream ? max_u(1 << 20, d->width * d->height * 3 / 2) : b->type == SliceControl ? 65536 : 4096;
+    b->usage = kDynamic;
+}
+
+struct Decoder {
+    u32 id, width, height;
+    Codec codec;
+    ViewObject* to;           // of the frame that is being put together
+    std::vector<u8>*params, *matrices, *bytes;
+    std::vector<u32>* tiles;  // the size of each, with AV1
+};
+SIZE_T WINAPI size_decoder(Handle, const void*) { return sizeof(Decoder); }
+HRESULT WINAPI create_decoder(Handle h, const DecoderDesc* a, Handle to, Handle) {
+    if (!can_decode(h, *a)) return E_INVALIDARG;
+    Use u(h);
+    *static_cast<Decoder*>(to.p) = {u.c.new_id(Decoders), a->width, a->height, Codec(codec_of(h, a->profile)), nullptr, new std::vector<u8>, new std::vector<u8>, new std::vector<u8>, new std::vector<u32>};
+    return S_OK;
+}
+void WINAPI destroy_decoder(Handle h, Handle o) {
+    Use u(h);
+    auto& d = *static_cast<Decoder*>(o.p);
+    u.object(Op::DestroyDecoder, d.id);
+    u.c.free_id(Decoders, d.id);
+    delete d.params;
+    delete d.matrices;
+    delete d.bytes;
+    delete d.tiles;
+}
+HRESULT WINAPI begin_frame(Handle, Handle o, const BeginFrameArgs* a) {
+    auto& d = *static_cast<Decoder*>(o.p);
+    d.to = static_cast<ViewObject*>(a->view.p);
+    d.params->clear(), d.matrices->clear(), d.bytes->clear(), d.tiles->clear();
+    return S_OK;
+}
+// A frame can come in several goes, when it is larger than the buffer.
+HRESULT WINAPI submit_buffers(Handle h, Handle o, UINT count, const DecoderBuffer* b) {
+    Use u(h);
+    auto& d = *static_cast<Decoder*>(o.p);
+    const u8 *bits = nullptr, *slices = nullptr;
+    u32 room = 0, slice_bytes = 0;
+    for (UINT i = 0; i < count; ++i) {
+        auto& r = *static_cast<Resource*>(b[i].resource.p);
+        if (b[i].offset > r.bytes || b[i].size > r.bytes - b[i].offset) return E_INVALIDARG;
+        const u8* p = u.c.at(r.memory) + b[i].offset;
+        if (b[i].type == PictureParameters) d.params->assign(p, p + b[i].size);
+        if (b[i].type == Matrices) d.matrices->assign(p, p + b[i].size);
+        if (b[i].type == SliceControl) slices = p, slice_bytes = b[i].size;
+        if (b[i].type == Bitstream) bits = p, room = b[i].size;
+    }
+    struct Piece { u32 at, bytes; };  // so begin DXVA_Slice_VPx_Short and DXVA_Slice_H264_Short, and DXVA_Tile_AV1
+    const bool tiles = d.codec == Codec::Av1;
+    const u32 each = tiles ? 16 : 10;
+    for (u32 i = 0; bits && i + each <= slice_bytes; i += each) {
+        Piece s;
+        memcpy(&s, slices + i, sizeof s);
+        if (s.at > room || (tiles && s.bytes > room - s.at)) return E_INVALIDARG;
+        if (tiles) d.tiles->push_back(s.bytes);
+        d.bytes->insert(d.bytes->end(), bits + s.at, bits + s.at + min_u(s.bytes, room - s.at));  // less than all of it when it goes on in the next
+    }
+    return S_OK;
+}
+void WINAPI end_frame(Handle h, Handle o) {
+    Use u(h);
+    auto& d = *static_cast<Decoder*>(o.p);
+    if (!d.to || d.bytes->empty()) return;
+    const Resource& r = *d.to->of;
+    if (d.codec == Codec::H264) {
+        d.matrices->resize(kMatrices, 16);  // 16 is what changes nothing
+        d.params->insert(d.params->end(), d.matrices->begin(), d.matrices->end());
+    }
+    if (d.codec == Codec::Av1) {
+        d.params->resize(kAv1Params);
+        d.tiles->insert(d.tiles->begin(), u32(d.tiles->size()));
+        const u8* t = reinterpret_cast<const u8*>(d.tiles->data());
+        d.params->insert(d.params->end(), t, t + d.tiles->size() * sizeof(u32));
+    }
+    const u32 params = u32(d.params->size()), bytes = u32(d.bytes->size());
+    Slice s = u.c.take(params + bytes, Upload);
+    if (!s) return u.d.error(E_OUTOFMEMORY);
+    memcpy(u.c.at(s), d.params->data(), params);
+    memcpy(u.c.at(s) + params, d.bytes->data(), bytes);
+    auto& k = u.add<DecodeCmd>(Op::Decode);
+    k.decoder = d.id, k.codec = d.codec, k.image[0] = r.id, k.image[1] = r.color, k.layer = d.to->id;
+    k.width = min_u(d.width, r.width), k.height = min_u(d.height, r.height), k.params = params, k.bytes = bytes, k.at = s.place();
+    u.c.push();
+    u.c.give(s);
+    d.to = nullptr;
+}
+
+// These views have no number of their own: it is the layer they show.
+HRESULT video_view(Handle resource, UINT layer, Handle to) {
+    auto& v = *static_cast<ViewObject*>(to.p);
+    memset(static_cast<void*>(&v), 0, sizeof v);
+    v.of = static_cast<Resource*>(resource.p);
+    v.id = layer;
+    return S_OK;
+}
+HRESULT WINAPI create_decoder_view(Handle, const DecoderViewArgs* a, Handle to, Handle) {
+    return static_cast<Resource*>(a->resource.p)->color ? video_view(a->resource, a->layer, to) : E_INVALIDARG;
+}
+HRESULT WINAPI create_processor_input(Handle, const ProcessorInputArgs* a, Handle to, Handle) {
+    return static_cast<Resource*>(a->resource.p)->color ? video_view(a->resource, a->layer, to) : E_INVALIDARG;
+}
+HRESULT WINAPI create_processor_output(Handle, const ProcessorOutputArgs* a, Handle to, Handle) { return video_view(a->resource, a->layer, to); }
+
+struct Processor {
+    BOOL has_area, has_source, has_dest;
+    RECT area, source, dest;
+    bool bt601, full_range;
+};
+SIZE_T WINAPI size_processor(Handle, const void*) { return sizeof(Processor); }
+HRESULT WINAPI create_processor(Handle, const void*, Handle to, Handle) {
+    memset(to.p, 0, sizeof(Processor));
+    return S_OK;
+}
+bool is_shown(u32 format) { return format == 28 || format == 87; }  // R8G8B8A8, B8G8R8A8
+void WINAPI processor_format(Handle, Handle, UINT format, UINT* what) { *what = format == kNv12 ? 1 : is_shown(format) ? 2 : 0; }
+void WINAPI processor_caps(Handle, Handle, UINT* caps) {
+    memset(caps, 0, 9 * sizeof *caps);
+    caps[0] = 0x18;                     // both matrices, and both ranges of brightness
+    caps[6] = caps[7] = caps[8] = 1;  // rates, and streams
+}
+void WINAPI processor_rates(Handle, Handle, UINT, UINT* caps) { memset(caps, 0, 5 * sizeof *caps); }
+void WINAPI set_area(Handle, Handle o, BOOL on, const RECT* r) {
+    auto& p = *static_cast<Processor*>(o.p);
+    if ((p.has_area = on)) p.area = *r;
+}
+void WINAPI set_source(Handle, Handle o, UINT stream, BOOL on, const RECT* r) {
+    auto& p = *static_cast<Processor*>(o.p);
+    if (!stream && (p.has_source = on)) p.source = *r;
+}
+void WINAPI set_dest(Handle, Handle o, UINT stream, BOOL on, const RECT* r) {
+    auto& p = *static_cast<Processor*>(o.p);
+    if (!stream && (p.has_dest = on)) p.dest = *r;
+}
+void WINAPI set_colors(Handle, Handle o, UINT stream, const UINT* space) {
+    if (stream) return;
+    auto& p = *static_cast<Processor*>(o.p);
+    p.bt601 = !(*space & 4);
+    p.full_range = (*space >> 4 & 3) == 2;
+}
+// WDDM 2.0 calls this in place of that, with a D3DDDI_COLOR_SPACE_TYPE: 5, 6 and 7 are BT.601, 8 and 9 BT.709.
+void WINAPI set_color_space(Handle, Handle o, UINT stream, UINT space) {
+    if (stream) return;
+    auto& p = *static_cast<Processor*>(o.p);
+    p.bt601 = space >= 5 && space <= 7;
+    p.full_range = space == 5 || space == 7 || space == 9 || space == 11;
+}
+struct ConversionArgs { UINT from, from_colors, to, to_colors; BOOL supported; };
+void WINAPI can_convert(Handle, Handle, ConversionArgs* a) {
+    a->supported = a->from == kNv12 && a->from_colors >= 5 && a->from_colors <= 9 && is_shown(a->to) && !a->to_colors;
+}
+HRESULT WINAPI convert_video(Handle h, Handle o, Handle view, UINT, UINT count, const ProcessorStream* s) {
+    if (!count || !s->enable || !s->view.p) return S_OK;
+    Use u(h);
+    auto& p = *static_cast<Processor*>(o.p);
+    auto &from = *static_cast<ViewObject*>(s->view.p), &to = *static_cast<ViewObject*>(view.p);
+    if (!is_shown(to.of->format)) return E_INVALIDARG;
+    const RECT whole = {0, 0, LONG(to.of->width), LONG(to.of->height)}, all = {0, 0, LONG(from.of->width), LONG(from.of->height)};
+    auto& k = u.add<ConvertVideoCmd>(Op::ConvertVideo);
+    k.from[0] = from.of->id, k.from[1] = from.of->color, k.from_layer = from.id, k.to = to.of->id, k.to_layer = to.id;
+    k.bt601 = p.bt601, k.full_range = p.full_range;
+    static_assert(sizeof(RECT) == sizeof k.source);
+    memcpy(k.source, p.has_source ? &p.source : &all, sizeof(RECT));
+    memcpy(k.area, p.has_area ? &p.area : &whole, sizeof(RECT));
+    memcpy(k.dest, p.has_dest ? &p.dest : &whole, sizeof(RECT));
+    u.c.push();
+    return S_OK;
+}
 
 struct VideoInput { BOOL relocate; void** funcs; };
-HRESULT sub_object(Handle, UINT id, SIZE_T size, void* in, SIZE_T, void*) {
-    if (id != 2 || size < sizeof(VideoInput)) {
+HRESULT WINAPI sub_object(Handle h, UINT id, SIZE_T size, void* in, SIZE_T, void*) {
+    if ((id != 2 && id != 3) || size < sizeof(VideoInput)) {
         say("[pntd3d] no part %u, asked with %u bytes", id, unsigned(size));
         return E_NOTIMPL;
     }
-    // Chrome and all that is made of it take any video device for one with a video processor. They hand it the first video,
-    // give up the GPU process when that fails, and count it as crashed. Without a video device, as with WARP, they draw
-    // videos themselves.
-    if (wcsstr(GetCommandLineW(), L"--type=gpu-process")) return E_NOTIMPL;
+    // Chrome and all that is made of it show the pictures through the video processor once there is a video device, also those
+    // they have decoded themselves. That is of use only with a browser that decodes: without one they get no video device, as
+    // with WARP, and draw videos like the rest of a page.
+    if (!dev(h).client->header().decodes && wcsstr(GetCommandLineW(), L"--type=gpu-process")) return E_NOTIMPL;
     void** t = static_cast<VideoInput*>(in)->funcs;
-    for (int i = 0; i < kVideoFunctions; ++i) t[i] = fn(no_video);
-    for (int i : {7, 14, 22, 48, 51, 54, 60, 71}) t[i] = fn(small);  // CalcPrivate...Size
-    t[VideoDecoderProfileCount] = fn(no_profiles);
-    t[CheckVideoDecoderFormat] = fn(no_decoder_format);
-    t[VideoDecoderConfigCount] = t[VideoDecoderBufferTypeCount] = fn(no_configs);
-    t[CheckVideoProcessorFormat] = fn(no_processor_format);
-    t[VideoProcessorCaps] = fn(no_processor);
+    for (int i = 0; i < (id == 3 ? kVideoFunctions2 : kVideoFunctions); ++i) t[i] = fn(no_video);
+    t[VideoDecoderProfileCount] = fn(decoder_profiles);
+    t[VideoDecoderProfile] = fn(decoder_profile);
+    t[CheckVideoDecoderFormat] = fn(decoder_format);
+    t[VideoDecoderConfigCount] = fn(decoder_configs);
+    t[VideoDecoderConfig] = fn(decoder_config);
+    t[VideoDecoderBufferTypeCount] = fn(decoder_buffers);
+    t[VideoDecoderBufferInfo] = fn(decoder_buffer);
+    t[CalcPrivateVideoDecoderSize] = fn(size_decoder);
+    t[CreateVideoDecoder] = fn(create_decoder);
+    t[DestroyVideoDecoder] = fn(destroy_decoder);
+    t[VideoDecoderBeginFrame] = fn(begin_frame);
+    t[VideoDecoderEndFrame] = fn(end_frame);
+    t[VideoDecoderSubmitBuffers] = fn(submit_buffers);
+    t[CreateVideoProcessorEnum] = fn(fine);
+    t[CheckVideoProcessorFormat] = fn(processor_format);
+    t[VideoProcessorCaps] = fn(processor_caps);
+    t[VideoProcessorRateConversionCaps] = fn(processor_rates);
+    t[CalcPrivateVideoProcessorSize] = fn(size_processor);
+    t[CreateVideoProcessor] = fn(create_processor);
+    t[VideoProcessorSetOutputTargetRect] = fn(set_area);
+    t[VideoProcessorSetStreamSourceRect] = fn(set_source);
+    t[VideoProcessorSetStreamDestRect] = fn(set_dest);
+    t[VideoProcessorSetStreamColorSpace] = fn(set_colors);
+    t[VideoProcessorBlt] = fn(convert_video);
+    t[CalcPrivateVideoDecoderOutputViewSize] = t[CalcPrivateVideoProcessorInputViewSize] = t[CalcPrivateVideoProcessorOutputViewSize] = fn(size_view);
+    t[CreateVideoDecoderOutputView] = fn(create_decoder_view);
+    t[CreateVideoProcessorInputView] = fn(create_processor_input);
+    t[CreateVideoProcessorOutputView] = fn(create_processor_output);
+    for (int i : {CalcPrivateVideoProcessorEnumSize, CalcPrivateCryptoSessionSize, CalcPrivateAuthenticatedChannelSize}) t[i] = fn(small);
     t[ContentProtectionCaps] = fn(no_protection);
+    if (id == 3) {
+        t[QueryVideoCapabilities] = fn(no_capabilities);
+        t[CheckVideoProcessorFormatConversion] = fn(can_convert);
+        t[VideoProcessorSetStreamColorSpace1] = fn(set_color_space);
+        t[GetCryptoSessionPrivateDataSize] = fn(no_private_data);
+    }
     return S_OK;
 }
 
@@ -1151,10 +1505,13 @@ HRESULT sub_object(Handle, UINT id, SIZE_T size, void* in, SIZE_T, void*) {
 
 // D3D11_1_DDI_INTERFACE_VERSION of the WDK's d3d10umddi.h: major 11, minor 15. Its build is 0.
 constexpr UINT k11_1 = 11 << 16 | 15;
+// D3DWDDM2_0_DDI_INTERFACE_VERSION: minor 32, build 9. Only drivers with it get fences that programs wait for (CreateFence),
+// which is what new programs share textures with.
+constexpr UINT k2_0 = 11 << 16 | 32;
 
-SIZE_T size_device(Handle, const UINT*) { return sizeof(Device); }
+SIZE_T WINAPI size_device(Handle, const UINT*) { return sizeof(Device); }
 
-HRESULT create_device(Handle, CreateDeviceArgs* a) {
+HRESULT WINAPI create_device(Handle, CreateDeviceArgs* a) {
     Client* client = Client::get();
     if (!client) return E_FAIL;
     auto& d = *static_cast<Device*>(a->device.p);
@@ -1176,16 +1533,19 @@ HRESULT create_device(Handle, CreateDeviceArgs* a) {
         void* commands; UINT commands_size; void* allocations; UINT allocations_size; void* patches; UINT patches_size;
         u64 address;
     } ctx = {};
-    HRESULT e = reinterpret_cast<HRESULT (*)(HANDLE, void*)>(d.kernel[14])(d.runtime.p, &ctx);
+    HRESULT e = reinterpret_cast<HRESULT (WINAPI*)(HANDLE, void*)>(d.kernel[14])(d.runtime.p, &ctx);
     if (e < 0) return e;
     d.present = ctx.context;
 
     void** t = a->funcs;
-    if (a->interface_version >= k11_1) Fill<kFunctions - 1>::at(t);
+    const bool newest = a->interface_version >= k2_0;
+    if (newest) Fill<kFunctions - 1>::at(t);
+    else if (a->interface_version >= k11_1) Fill<kFunctions11_1 - 1>::at(t);
     else Fill<Discard - 1>::at(t);
-    t[DefaultConstantBufferUpdateSubresourceUP] = t[ResourceUpdateSubresourceUP] = fn(update);
+    const bool later = a->interface_version >= k11_1;
+    t[DefaultConstantBufferUpdateSubresourceUP] = t[ResourceUpdateSubresourceUP] = later ? fn(update1) : fn(update);
 #define STAGE(p, S)                                                       \
-    t[p##SetConstantBuffers] = fn(set_constants<S>);                      \
+    t[p##SetConstantBuffers] = later ? fn(set_constants<S>) : fn(set_slots<Op::Constants, S>); \
     t[p##SetShaderResources] = fn(set_slots<Op::Textures, S>);            \
     t[p##SetSamplers] = fn(set_slots<Op::Samplers, S>);                   \
     t[p##SetShader] = fn(set_shader<S>);                                  \
@@ -1221,24 +1581,28 @@ HRESULT create_device(Handle, CreateDeviceArgs* a) {
     t[QueryEnd] = fn(end_query);
     t[QueryGetData] = fn(query_data);
     t[SetPredication] = fn(set_predicate);
-    t[ResourceCopyRegion] = t[ResourceConvertRegion] = fn(copy_region);
+    t[ResourceCopyRegion] = t[ResourceConvertRegion] = later ? fn(copy_region1) : fn(copy_region);
     t[ResourceCopy] = t[ResourceConvert] = fn(copy);
     t[ResourceResolveSubresource] = fn(resolve);
     t[ClearRenderTargetView] = fn(clear_target);
     t[ClearDepthStencilView] = fn(clear_depth);
     t[ClearUnorderedAccessViewUint] = fn(clear_uav<1>);
     t[ClearUnorderedAccessViewFloat] = fn(clear_uav<0>);
-    t[Flush] = fn(flush);
+    t[Flush] = later ? fn(flush1) : fn(flush);
     t[GenMips] = fn(generate_mips);
     t[CopyStructureCount] = fn(copy_count);
-    for (int i : {ShaderResourceViewReadAfterWriteHazard, ResourceReadAfterWriteHazard, SetTextFilterSize, SetResourceMinLOD})
-        t[i] = fn(nothing);
+    t[ResourceReadAfterWriteHazard] = fn(nothing<Handle>);
+    t[ShaderResourceViewReadAfterWriteHazard] = fn(nothing<Handle, Handle>);
+    t[SetTextFilterSize] = fn(nothing<UINT, UINT>);
+    t[SetResourceMinLOD] = fn(nothing<Handle, float>);
     t[RelocateDeviceFuncs] = fn(relocate);
     t[CalcPrivateResourceSize] = fn(size_resource);
     t[CreateResource] = fn(create_resource);
     t[DestroyResource] = fn(destroy_resource);
+    t[CalcPrivateOpenedResourceSize] = fn(size_opened);
+    t[OpenResource] = fn(open_resource);
     t[CalcPrivateShaderResourceViewSize] = t[CalcPrivateRenderTargetViewSize] = t[CalcPrivateDepthStencilViewSize] = t[CalcPrivateUnorderedAccessViewSize] = fn(size_view);
-    void (*views[])(Handle, const ViewArgs*, Handle, Handle) = {create_view<ViewKind::Texture>, create_view<ViewKind::Target>, create_view<ViewKind::Depth>, create_view<ViewKind::Uav>};
+    void (WINAPI* views[])(Handle, const ViewArgs*, Handle, Handle) = {create_view<ViewKind::Texture>, create_view<ViewKind::Target>, create_view<ViewKind::Depth>, create_view<ViewKind::Uav>};
     t[CreateShaderResourceView] = fn(views[0]);
     t[CreateRenderTargetView] = fn(views[1]);
     t[CreateDepthStencilView] = fn(views[2]);
@@ -1247,7 +1611,6 @@ HRESULT create_device(Handle, CreateDeviceArgs* a) {
     t[CalcPrivateElementLayoutSize] = t[CalcPrivateBlendStateSize] = t[CalcPrivateDepthStencilStateSize] = t[CalcPrivateRasterizerStateSize] = t[CalcPrivateSamplerSize] = fn(size_small);
     t[CreateElementLayout] = fn(create_layout);
     t[DestroyElementLayout] = fn(destroy_small<Layouts, Op::DestroyLayout>);
-    bool later = a->interface_version >= k11_1;
     t[CreateBlendState] = later ? fn(create_blend<TargetBlendArgs1>) : fn(create_blend<TargetBlendArgs>);
     t[DestroyBlendState] = fn(destroy_small<Blends, Op::DestroyBlend>);
     t[CreateDepthStencilState] = fn(create_depth);
@@ -1268,15 +1631,26 @@ HRESULT create_device(Handle, CreateDeviceArgs* a) {
     t[CheckFormatSupport] = fn(format_support);
     t[CheckMultisampleQualityLevels] = fn(sample_quality);
     t[CheckCounterInfo] = fn(counter_info);
-    t[CheckCounter] = reinterpret_cast<void*>(check_counter);
+    t[CheckCounter] = fn(check_counter);
     t[CheckDeferredContextHandleSizes] = fn(deferred_sizes);
     t[DestroyDevice] = fn(destroy_device);
     if (later) {
-        t[Discard] = t[AssignDebugBinary] = fn(nothing);
+        t[Discard] = fn(nothing<UINT, Handle, const RECT*, UINT>);
+        t[AssignDebugBinary] = fn(nothing<Handle, UINT, const void*>);
         t[DynamicConstantBufferMapNoOverwrite] = fn(map);
         t[CheckDirectFlipSupport] = fn(no_direct_flip);
         t[ClearView] = fn(clear_view);
         if (a->sub_object) *static_cast<void**>(a->sub_object) = fn(sub_object);
+    }
+    if (newest) {
+        t[CheckMultisampleQualityLevels] = fn(sample_quality2);
+        t[SetMarker] = fn(nothing<>);
+        t[SetMarkerMode] = fn(nothing<UINT, UINT>);
+        t[SetHardwareProtection] = fn(nothing<Handle, BOOL>);
+        t[SetHardwareProtectionState] = fn(nothing<BOOL>);
+        t[Flush] = fn(flush2);
+        t[GetResourceLayout] = fn(no_layout);
+        t[RetrieveShaderComment] = fn(no_comment);
     }
 
     d.dxgi = reinterpret_cast<void**>(a->dxgi.callbacks);
@@ -1295,26 +1669,35 @@ HRESULT create_device(Handle, CreateDeviceArgs* a) {
         g[10] = fn(reclaim);
         for (int i = 11; i < 15; ++i) g[i] = fn(no_video);  // planes of a screen
     }
+    if (newest) {
+        g[15] = fn(no_video);
+        g[16] = fn(present1);
+        g[17] = fn(no_video);  // CheckPresentDurationSupport
+        for (int i = 18; i < 21; ++i) g[i] = fn(no_video);  // TrimResidencySet, planes in other color spaces
+    }
     return S_OK;
 }
 
-HRESULT close_adapter(Handle) { return S_OK; }
-HRESULT versions(Handle, UINT32* n, UINT64* v) {
+HRESULT WINAPI close_adapter(Handle) { return S_OK; }
+HRESULT WINAPI versions(Handle, UINT32* n, UINT64* v) {
     if (v && *n >= 1) v[0] = 0x000B000A00020009;  // Direct3D 11.0
     if (v && *n >= 2) v[1] = u64(k11_1) << 32;
-    *n = 2;
+    if (v && *n >= 3) v[2] = u64(k2_0) << 32 | 9 << 16;
+    *n = 3;
     return S_OK;
 }
-HRESULT caps(Handle, const CapsArgs* a) {
+HRESULT WINAPI caps(Handle, const CapsArgs* a) {
     memset(a->data, 0, a->size);
     if (a->type == 130) *static_cast<UINT*>(a->data) = 0x7;  // 3DPIPELINESUPPORT: 10.0, 10.1, 11.0
+    if (a->type == 145) *static_cast<UINT*>(a->data) = 1;    // MEMORY_ARCHITECTURE: one memory for both
+    if (a->type == 153) *static_cast<UINT*>(a->data) = 40;   // GPUVA_CAPS: address bits of a resource
     if (a->type == 129) *static_cast<UINT*>(a->data) = 0x2;  // SHADER: compute shaders
     return S_OK;
 }
 
 }  // namespace
 
-extern "C" __declspec(dllexport) HRESULT OpenAdapter10_2(OpenAdapterArgs* a) {
+extern "C" HRESULT WINAPI OpenAdapter10_2(OpenAdapterArgs* a) {
     if (!Client::get()) return E_FAIL;
     *a->funcs = {size_device, create_device, close_adapter, versions, caps};
     a->adapter.p = a;

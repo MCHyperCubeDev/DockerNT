@@ -57,7 +57,8 @@ std::vector<Processor> processors() {
     for (size_t i = 0; i < cpus.size(); ++i) {
         const CpuTimes& t = cpus[i];
         Sum& s = sums[i];
-        u64 busy = t.user + t.kernel, percent = t.mhz * 100ull / t.max_mhz;
+        u64 busy = t.user + t.kernel;
+        u64 percent = t.max_mhz ? (t.mhz ? std::min<u64>(1000, t.mhz * 100ull / t.max_mhz) : 0) : 100;
         s.performance += (now - s.at) * percent;
         s.frequency += (now - s.at) * t.mhz;
         if (busy > s.busy) s.utility += (busy - s.busy) * percent;
@@ -107,7 +108,7 @@ bool matches(std::u16string_view name, std::u16string_view mask) {
 // The answer to a query: {size, offset of the first block}, then a block for every item
 // {size, offset of its first instance, number of instances, status, item, -, user data:64},
 // the instances {size, id, offset of the counters, their number, name}
-// and the counters {size, id:16, bytes:16, value}. Offsets are from the start of what has them.
+// and the counters {size, 0:16, bytes:16, value}, in the order of their numbers. Offsets are from the start of what has them.
 std::string collect(Query& q) {
     std::string out;
     auto put = [&](size_t at, u32 v) { std::memcpy(out.data() + at, &v, 4); };
@@ -127,7 +128,8 @@ std::string collect(Query& q) {
                 out.resize(at + 0x10);
                 out.append(reinterpret_cast<const char*>(p.name.c_str()), (p.name.size() + 1) * 2);
                 align();
-                put(at + 4, id - 1);
+                // The group's number in the upper half. Task Manager finds the sum of all by its number, not by its name.
+                put(at + 4, p.name == u"_Total" ? 0xFFFFFFFF : p.name == u"0,_Total" ? 0xFFFF : id - 1);
                 put(at + 8, static_cast<u32>(out.size() - at));
                 u32 counters = 0;
                 for (u32 k = 0; k <= 34; ++k) {
@@ -136,7 +138,8 @@ std::string collect(Query& q) {
                     size_t c = out.size();
                     out.resize(c + 0x10);
                     put(c, 0x10);
-                    put(c + 4, k | static_cast<u32>(bytes) << 16);
+                    // Not the counter's number: 26H2 finds a value among several instances only where this half is 0.
+                    put(c + 4, static_cast<u32>(bytes) << 16);
                     std::memcpy(out.data() + c + 8, &p.v[k], bytes);
                     ++counters;
                 }
@@ -174,7 +177,7 @@ NTSTATUS pcw_ioctl(Call& c, const std::shared_ptr<File>& f, u32 code, u64 in, u3
             auto object = make_fd_file(-1, false, Device::Pcw);
             attach_endpoint(*object, -1);
             if (code == 0x224003) object->state = std::make_shared<Query>();
-            *gp<u64>(out) = handles().insert(object, 0x1F0003);
+            put_word(out, handles().insert(object, 0x1F0003));
             info = 8;
             break;
         }

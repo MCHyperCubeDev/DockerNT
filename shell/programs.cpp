@@ -1,4 +1,5 @@
 #include "programs.hpp"
+#include "start.hpp"
 
 #include <objbase.h>
 
@@ -6,12 +7,15 @@
 #include <commctrl.h>
 #include <shlobj.h>
 #include <shlwapi.h>
+#include <commoncontrols.h>
 
 #include <algorithm>
+#include <memory>
+#include <utility>
 
 namespace programs {
 
-static constexpr wchar_t kKey[] = L"Software\\PocketNT\\Shell", kPins[] = L"Pinned";
+static constexpr wchar_t kPins[] = L"Pinned", kSince[] = L"NewSince";
 
 // Windows has no shortcuts for these: they are apps of the Store there, or found by searching.
 static const wchar_t *const kMore[] = {L"notepad.exe", L"winver.exe", L"msinfo32.exe",
@@ -63,8 +67,7 @@ static bool leads_somewhere(const std::wstring &path, std::wstring &target, std:
     return ok;
 }
 
-// What the version information of a program calls it.
-static std::wstring description(const std::wstring &path) {
+std::wstring description(const std::wstring &path) {
     DWORD none, size = GetFileVersionInfoSizeW(path.c_str(), &none);
     std::vector<BYTE> data(size);
     if (!size || !GetFileVersionInfoW(path.c_str(), 0, size, data.data())) return {};
@@ -95,7 +98,12 @@ static std::wstring stem(const std::wstring &path) {
     return name.substr(0, name.rfind(L'.'));
 }
 
-static void add(std::vector<Program> &all, const std::wstring &path, std::wstring name, const std::wstring &target, const std::wstring &place) {
+bool is(const Program &p, const std::wstring &path, int by) {
+    return by == 0 ? same(p.path, path) : by == 1 ? !p.target.empty() && same(p.target, path) : same(p.name, stem(path));
+}
+
+static void add(std::vector<Program> &all, const std::wstring &path, std::wstring name, const std::wstring &target, const std::wstring &place,
+                ULONGLONG made = 0) {
     if (name.empty()) {
         SHFILEINFOW info{};
         SHGetFileInfoW(path.c_str(), 0, &info, sizeof info, SHGFI_DISPLAYNAME);
@@ -103,7 +111,7 @@ static void add(std::vector<Program> &all, const std::wstring &path, std::wstrin
     }
     for (const Program &p : all)
         if (same(p.name, name)) return;
-    all.push_back({name, path, icon_of(path), place, stem(path) + L" " + stem(target)});
+    all.push_back({name, path, icon_of(path), place, stem(path) + L" " + stem(target), target, made});
 }
 
 static void look_in(std::vector<Program> &all, std::vector<std::wstring> &targets, const std::wstring &dir, int depth) {
@@ -115,7 +123,8 @@ static void look_in(std::vector<Program> &all, std::vector<std::wstring> &target
         if (f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
             if (name[0] != L'.' && depth < 4 && !same(name, L"Startup")) look_in(all, targets, path, depth + 1);
         } else if (name.size() > 4 && same(name.substr(name.size() - 4), L".lnk") && leads_somewhere(path, target, place)) {
-            add(all, path, translated(dir, f.cFileName), target, place);
+            add(all, path, translated(dir, f.cFileName), target, place,
+                static_cast<ULONGLONG>(f.ftCreationTime.dwHighDateTime) << 32 | f.ftCreationTime.dwLowDateTime);
             targets.push_back(target);
         }
     } while (FindNextFileW(h, &f));
@@ -135,6 +144,12 @@ std::vector<Program> *find() {
         for (const std::wstring &t : targets) have |= same(t, path);
         if (!have) add(*all, path, description(path), path, L"");
     }
+    // What was pinned from Explorer's menu may be anything.
+    for (const std::wstring &path : pins()) {
+        bool have = GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES;
+        for (const Program &p : *all) have |= is(p, path, 0) || is(p, path, 1) || is(p, path, 2);
+        if (!have) add(*all, path, L"", path, L"");
+    }
     std::sort(all->begin(), all->end(), [](const Program &a, const Program &b) {
         return CompareStringEx(LOCALE_NAME_USER_DEFAULT, NORM_IGNORECASE, a.name.c_str(), -1, b.name.c_str(), -1, nullptr,
                                nullptr, 0) == CSTR_LESS_THAN;
@@ -142,21 +157,239 @@ std::vector<Program> *find() {
     return all;
 }
 
-// Windows leaves opening these to Explorer's desktop, which does not run here. Explorer's windows do.
-void start(const Program &p) {
+static ULONGLONG now() {
+    FILETIME t;
+    GetSystemTimeAsFileTime(&t);
+    return static_cast<ULONGLONG>(t.dwHighDateTime) << 32 | t.dwLowDateTime;
+}
+
+std::vector<int> recent(const std::vector<Program> &all) {
+    // Windows' own are not new, whenever it was installed.
+    ULONGLONG since = 0, today = now();
+    DWORD size = sizeof since;
+    if (RegGetValueW(HKEY_CURRENT_USER, ui::kKey, kSince, RRF_RT_REG_QWORD, nullptr, &since, &size) != ERROR_SUCCESS)
+        RegSetKeyValueW(HKEY_CURRENT_USER, ui::kKey, kSince, REG_QWORD, &(since = today), sizeof since);
+    constexpr ULONGLONG kTwoWeeks = 14 * 24 * 3600 * 10'000'000ull;
+    std::vector<int> out;
+    for (size_t i = 0; i < all.size(); i++)
+        if (all[i].made > since && all[i].made + kTwoWeeks > today) out.push_back(static_cast<int>(i));
+    std::sort(out.begin(), out.end(), [&](int a, int b) { return all[a].made > all[b].made; });
+    if (out.size() > 6) out.resize(6);
+    return out;
+}
+
+bool to_desktop(const Program &p) {
+    wchar_t dir[MAX_PATH];
+    if (SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, 0, dir) != S_OK) return false;
+    std::wstring name = p.name;
+    std::replace_if(name.begin(), name.end(), [](wchar_t c) { return c < L' ' || wcschr(L"\\/:*?\"<>|", c); }, L' ');
+    const std::wstring to = std::wstring(dir) + L"\\" + name + L".lnk";
+    bool ok = false;
+    if (p.path.size() > 4 && same(p.path.substr(p.path.size() - 4), L".lnk")) {
+        ok = CopyFileW(p.path.c_str(), to.c_str(), FALSE);
+    } else {
+        const bool com = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
+        IShellLinkW *link = nullptr;
+        IPersistFile *file = nullptr;
+        if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_IShellLinkW, reinterpret_cast<void **>(&link)))) {
+            ok = SUCCEEDED(link->SetPath(p.path.c_str())) && SUCCEEDED(link->QueryInterface(IID_IPersistFile, reinterpret_cast<void **>(&file))) &&
+                 SUCCEEDED(file->Save(to.c_str(), TRUE));
+            if (file) file->Release();
+            link->Release();
+        }
+        if (com) CoUninitialize();
+    }
+    if (ok) SHChangeNotify(SHCNE_CREATE, SHCNF_PATHW, to.c_str(), nullptr);
+    return ok;
+}
+
+// What starts it; no file: the Run dialog. Windows leaves opening these to Explorer's desktop, which does not run here. Explorer's
+// windows do.
+static std::pair<std::wstring, std::wstring> command(const std::wstring &path, const std::wstring &place) {
     static const wchar_t kRun[] = L"::{2559A1F3-21D7-11D4-BDAF-00C04F60B9F0}", kControlPanel[] = L"::{26EE0668-A00A-44D7-9371-BEB064C98683}";
-    if (same(p.place, kRun)) return ui::run_dialog(nullptr);
-    if (same(p.place, kControlPanel)) return ui::open(L"explorer.exe", (std::wstring(L"shell:") + kControlPanel).c_str());
-    if (same(stem(p.path), L"Administrative Tools")) return ui::open(L"explorer.exe", L"\"shell:Common Administrative Tools\"");
-    ui::open(p.path.c_str());
+    if (same(place, kRun)) return {};
+    if (same(place, kControlPanel)) return {L"explorer.exe", std::wstring(L"shell:") + kControlPanel};
+    if (same(stem(path), L"Administrative Tools")) return {L"explorer.exe", L"\"shell:Common Administrative Tools\""};
+    return {path, L""};
+}
+
+void start(const Program &p) {
+    const auto [file, args] = command(p.path, p.place);
+    if (file.empty()) ui::run_dialog(nullptr);
+    else ui::open(file.c_str(), args.empty() ? nullptr : args.c_str());
+}
+
+int start(const wchar_t *path) {
+    std::wstring target, place;
+    if (PathMatchSpecW(path, L"*.lnk")) leads_somewhere(path, target, place);
+    const auto [file, args] = command(path, place);
+    if (file.empty()) return 1;  // not in what write() writes
+    SHELLEXECUTEINFOW info{};
+    info.cbSize = sizeof info;
+    info.fMask = SEE_MASK_NOASYNC;
+    info.lpFile = file.c_str();
+    info.lpParameters = args.empty() ? nullptr : args.c_str();
+    info.nShow = SW_SHOWNORMAL;
+    return ShellExecuteExW(&info) ? 0 : 1;
+}
+
+std::string utf8(const std::wstring &s) {
+    std::string out(static_cast<size_t>(WideCharToMultiByte(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0, nullptr, nullptr)), 0);
+    WideCharToMultiByte(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), static_cast<int>(out.size()), nullptr, nullptr);
+    return out;
+}
+
+// The icon, without the arrow of a shortcut: "48 " (or 256) and its pixels, or "0 ".
+static std::string pixels(const std::wstring &path, int size = SHIL_EXTRALARGE) {
+    static const IID kList = {0x46EB5926, 0x582E, 0x4017, {0x9F, 0xDF, 0xE8, 0x99, 0x8D, 0xAA, 0x09, 0x50}};  // IID_IImageList: no library has it
+    SHFILEINFOW info{};
+    IImageList *list = nullptr;
+    HICON icon = nullptr;
+    if (SHGetFileInfoW(path.c_str(), 0, &info, sizeof info, SHGFI_SYSICONINDEX) &&
+        SUCCEEDED(SHGetImageList(size, kList, reinterpret_cast<void **>(&list)))) {
+        list->GetIcon(info.iIcon, ILD_NORMAL, &icon);
+        list->Release();
+    }
+    std::string out = pixels(icon);
+    if (icon) DestroyIcon(icon);
+    return out;
+}
+
+std::string pixels(HICON icon) {
+    ICONINFO parts{};
+    std::string out = "0 ";
+    if (!icon || !GetIconInfo(icon, &parts)) return out;
+    BITMAP b{};
+    if (parts.hbmColor && GetObjectW(parts.hbmColor, sizeof b, &b) && b.bmWidth > 0 && b.bmWidth <= 256 && b.bmHeight == b.bmWidth) {
+        BITMAPINFO as{};
+        as.bmiHeader = {sizeof as.bmiHeader, b.bmWidth, -b.bmHeight, 1, 32, BI_RGB};
+        std::vector<DWORD> colour(static_cast<size_t>(b.bmWidth) * b.bmHeight), mask(colour.size());
+        HDC dc = GetDC(nullptr);
+        GetDIBits(dc, parts.hbmColor, 0, b.bmHeight, colour.data(), &as, DIB_RGB_COLORS);
+        GetDIBits(dc, parts.hbmMask, 0, b.bmHeight, mask.data(), &as, DIB_RGB_COLORS);
+        ReleaseDC(nullptr, dc);
+        // An old icon says in the mask alone what can be seen through.
+        if (std::none_of(colour.begin(), colour.end(), [](DWORD c) { return c >> 24; }))
+            for (size_t i = 0; i < colour.size(); ++i) colour[i] = mask[i] & 0xFFFFFF ? 0 : colour[i] | 0xFF000000;
+        out = std::to_string(b.bmWidth) + " ";
+        for (DWORD c : colour)
+            for (int byte : {0, 8, 16, 24})
+                for (int half : {4, 0}) out += "0123456789abcdef"[c >> (byte + half) & 15];
+    }
+    DeleteObject(parts.hbmColor);
+    DeleteObject(parts.hbmMask);
+    return out;
+}
+
+static std::string list(const std::vector<Program> &found) {
+    std::string all;
+    for (const Program &p : found) {
+        if (command(p.path, p.place).first.empty()) continue;
+        all += utf8(p.path + L"\t" + p.name + L"\t" + p.target) + "\t" + pixels(p.path) + "\n";
+    }
+    return all;
+}
+
+static bool save(const std::wstring &file, const std::string &all) {
+    HANDLE h = CreateFileW(file.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    DWORD done = 0;
+    const BOOL ok = WriteFile(h, all.data(), static_cast<DWORD>(all.size()), &done, nullptr);
+    CloseHandle(h);
+    return ok && done == all.size();
+}
+
+// "<size> <hex>" as the host sends a window's icon, eight digits a pixel; "0 " without one.
+static std::string pixels_of(HICON icon) {
+    ICONINFO info{};
+    if (!icon || !GetIconInfo(icon, &info)) return "0 ";
+    BITMAP b{};
+    std::string out = "0 ";
+    if (info.hbmColor && GetObjectW(info.hbmColor, sizeof b, &b) && b.bmWidth > 0 && b.bmWidth == b.bmHeight && b.bmWidth <= 256) {
+        const int n = b.bmWidth;
+        BITMAPINFO want{};
+        want.bmiHeader = {sizeof want.bmiHeader, n, -n, 1, 32, BI_RGB, 0, 0, 0, 0, 0};
+        std::vector<DWORD> color(size_t(n) * n), mask(size_t(n) * n);
+        HDC dc = GetDC(nullptr);
+        if (GetDIBits(dc, info.hbmColor, 0, n, color.data(), &want, DIB_RGB_COLORS)) {
+            // Old icons have no alpha, but a mask of what is not drawn.
+            if (std::none_of(color.begin(), color.end(), [](DWORD c) { return c >> 24; })) {
+                if (!GetDIBits(dc, info.hbmMask, 0, n, mask.data(), &want, DIB_RGB_COLORS)) std::fill(mask.begin(), mask.end(), 0);
+                for (size_t i = 0; i < color.size(); ++i) color[i] = mask[i] & 0xFFFFFF ? 0 : color[i] | 0xFF000000;
+            }
+            static const char kHex[] = "0123456789abcdef";
+            out = std::to_string(n) + " ";
+            for (DWORD c : color)
+                for (int shift = 28; shift >= 0; shift -= 4) out += kHex[c >> shift & 15];
+        }
+        ReleaseDC(nullptr, dc);
+    }
+    if (info.hbmColor) DeleteObject(info.hbmColor);
+    if (info.hbmMask) DeleteObject(info.hbmMask);
+    return out;
+}
+
+// A line for each: what to open, the program behind it, the name, the icon, its place among the pinned ones or 0; with tabs between. Places of the shell
+// are left out: they are no programs, and have no window of their own to wait for.
+int list_for_android() {
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    std::vector<Program> *all = find();
+    const std::vector<std::wstring> pinned = pins();
+    std::string text = "1\n";  // the format
+    for (const Program &p : *all) {
+        if (!p.place.empty() || p.target.empty()) continue;
+        std::wstring name = p.name;
+        std::replace_if(name.begin(), name.end(), [](wchar_t c) { return c < L' '; }, L' ');
+        text += utf8(p.path) + "\t" + utf8(p.target) + "\t" + utf8(name) + "\t" + pixels_of(p.icon);
+        const auto pin = std::find_if(pinned.begin(), pinned.end(), [&](const std::wstring &path) { return same(path, p.path); });
+        text += "\t" + std::to_string(pin == pinned.end() ? 0 : pin - pinned.begin() + 1) + "\n";
+    }
+    CoUninitialize();
+    wchar_t dir[MAX_PATH];
+    if (!ExpandEnvironmentStringsW(L"%ProgramData%\\PocketNT", dir, MAX_PATH)) return 1;
+    CreateDirectoryW(dir, nullptr);
+    const std::wstring to = std::wstring(dir) + L"\\programs.txt", part = to + L".new";
+    HANDLE f = CreateFileW(part.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return 1;
+    DWORD done = 0;
+    const bool ok = WriteFile(f, text.data(), static_cast<DWORD>(text.size()), &done, nullptr) && done == text.size();
+    CloseHandle(f);
+    // The app may read the old one meanwhile: it never sees half a list.
+    return ok && MoveFileExW(part.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING) ? 0 : 1;
+}
+
+bool write(const std::wstring &file) {
+    std::unique_ptr<std::vector<Program>> found(find());
+    return save(file, list(*found));
+}
+
+// Another file each time, of a few: the page may still be reading the last one.
+bool to_page(const wchar_t *what, const std::string &text) {
+    static LONG count;
+    wchar_t dir[MAX_PATH] = L"";
+    GetTempPathW(MAX_PATH, dir);
+    const std::wstring file = std::wstring(dir) + L"pnt" + what + std::to_wstring(InterlockedIncrement(&count) & 7) + L".txt";
+    return save(file, text) && ui::to_android(what, file.c_str());
+}
+
+bool icon_to_page(const std::wstring &path) { return to_page(L"icon", utf8(path) + "\t" + pixels(path, SHIL_JUMBO)); }
+bool to_page(const std::vector<Program> &found) { return to_page(L"programs", list(found)); }
+
+unsigned number_of(const std::wstring &path) {  // FNV-1a, of a to z for A to Z
+    unsigned n = 2166136261u;
+    for (wchar_t c : path) {
+        if (c >= L'A' && c <= L'Z') c += L'a' - L'A';
+        for (int byte : {0, 8}) n = (n ^ (c >> byte & 0xFF)) * 16777619u;
+    }
+    return n;
 }
 
 std::vector<std::wstring> pins() {
     std::vector<std::wstring> out;
     DWORD size = 0;
-    if (RegGetValueW(HKEY_CURRENT_USER, kKey, kPins, RRF_RT_REG_MULTI_SZ, nullptr, nullptr, &size) == ERROR_SUCCESS) {
+    if (RegGetValueW(HKEY_CURRENT_USER, ui::kKey, kPins, RRF_RT_REG_MULTI_SZ, nullptr, nullptr, &size) == ERROR_SUCCESS) {
         std::vector<wchar_t> data(size / 2 + 2);
-        RegGetValueW(HKEY_CURRENT_USER, kKey, kPins, RRF_RT_REG_MULTI_SZ, nullptr, data.data(), &size);
+        RegGetValueW(HKEY_CURRENT_USER, ui::kKey, kPins, RRF_RT_REG_MULTI_SZ, nullptr, data.data(), &size);
         for (const wchar_t *p = data.data(); *p; p += lstrlenW(p) + 1) out.push_back(p);
         return out;
     }
@@ -177,7 +410,17 @@ void set_pins(const std::vector<std::wstring> &paths) {
     std::wstring all;
     for (const std::wstring &p : paths) all += p + L'\0';
     all += L'\0';
-    RegSetKeyValueW(HKEY_CURRENT_USER, kKey, kPins, REG_MULTI_SZ, all.data(), static_cast<DWORD>(all.size() * 2));
+    RegSetKeyValueW(HKEY_CURRENT_USER, ui::kKey, kPins, REG_MULTI_SZ, all.data(), static_cast<DWORD>(all.size() * 2));
+}
+
+int pin(const wchar_t *path) {
+    std::vector<std::wstring> all = pins();
+    for (const std::wstring &p : all)
+        if (same(p, path)) return 0;
+    all.push_back(path);
+    set_pins(all);
+    if (HWND menu = FindWindowW(L"PntStart", nullptr)) PostMessageW(menu, start::kPinned, 0, 0);
+    return 0;
 }
 
 }

@@ -252,20 +252,41 @@ void Bitmap::store(i32 top, i32 bottom) {
                   pixels.data() + size_t(y) * width);
 }
 
+namespace {
+// A bitmap that has its pixels in the program's memory.
+struct DibBitmap : Bitmap {
+    u64 view = 0;  // of the program's section, if that is where the pixels are
+    ~DibBitmap() override {
+        u64 b = dib_bits, z = 0;
+        if (view) AddressSpace::get().unmap_view(view);
+        else AddressSpace::get().free(b, z, MEM_RELEASE);
+    }
+};
+}  // namespace
+
+std::shared_ptr<Bitmap> dib_like(const Bitmap& from, i32 width, i32 height) {
+    u64 stride = (u64(width) * from.bpp + 31) / 32 * 4, size = stride * height, base = 0;
+    if (!nt_success(AddressSpace::get().allocate(base, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE))) return nullptr;
+    auto b = std::make_shared<DibBitmap>();
+    b->width = width;
+    b->height = height;
+    b->bpp = from.bpp;
+    b->dib_bits = base;
+    b->dib_stride = static_cast<u32>(stride);
+    b->bottom_up = true;
+    b->colors = from.colors;
+    std::memcpy(b->masks, from.masks, sizeof b->masks);
+    b->shadow = from.shadow;
+    if (b->shadow) b->pixels.assign(size_t(width) * height, 0);
+    return b;
+}
+
 // NtGdiCreateDIBSection(hdc, hSection, offset, BITMAPINFO*, usage, cjHeader, fl, colorspace, void** bits)
 NTSYS(NtGdiCreateDIBSection) {
     Dib d;
     if (!parse(c.arg(3), c.arg32(4), d) || !d.height || (d.compression != 0 && d.compression != 3)) return 0;
     if (u64 out = c.arg(8)) *gp<u64>(out) = 0;
     u64 size = u64(d.stride) * d.height, base = 0;
-    struct DibBitmap : Bitmap {
-        u64 view = 0;  // of the program's section, if that is where the pixels are
-        ~DibBitmap() override {
-            u64 b = dib_bits, z = 0;
-            if (view) AddressSpace::get().unmap_view(view);
-            else AddressSpace::get().free(b, z, MEM_RELEASE);
-        }
-    };
     auto b = std::make_shared<DibBitmap>();
     if (c.arg(1)) {
         NTSTATUS s;
@@ -350,7 +371,9 @@ NTSYS(NtGdiCreateSessionMappedDIBSection) {
     auto sec = ref_as<Section>(c.arg(1), pn::ObjType::Section, s);
     if (!sec) return 0;
     u64 at = c.arg32(2), size = u64(d.stride) * d.height;
-    if (at + size > sec->size) return 0;
+    if (size > sec->size || at > sec->size - size) return 0;
+    auto& t = session_dibs();
+    if (t.next >= 0x10000) return 0;
     u64 bits;
     if (sec->cell && sec->cell->mem) {
         bits = sec->cell->mem + at;
@@ -358,10 +381,11 @@ NTSYS(NtGdiCreateSessionMappedDIBSection) {
         ++sec->cell->in_flight;  // for as long as the session lives
     } else {
         bits = shm_alloc(size);
-        if (pread(sec->fd, gp<void>(bits), size, static_cast<off_t>(sec->fd_base + at)) != static_cast<ssize_t>(size)) return 0;
+        if (pread(sec->fd, gp<void>(bits), size, static_cast<off_t>(sec->fd_base + at)) != static_cast<ssize_t>(size)) {
+            shm_free(bits);
+            return 0;
+        }
     }
-    auto& t = session_dibs();
-    if (t.next >= 0x10000) return 0;
     u32 i = t.next++;
     SessionDib e{};
     e.handle = i | u64(0x100 | GDI_BITMAP) << 16;

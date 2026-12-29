@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <atomic>
 #include <linux/audit.h>
 #include <linux/filter.h>
 #include <linux/seccomp.h>
@@ -17,6 +18,7 @@
 #include <utility>
 
 #include "arch/cpu.hpp"
+#include "boot.hpp"
 #include "debug.hpp"
 #include "console.hpp"
 #include "image.hpp"
@@ -24,6 +26,9 @@
 #include "nt/power.hpp"
 #include "ke.hpp"
 #include "log.hpp"
+#include "oldcpu.hpp"
+#include "oldlinux.hpp"
+#include "unaligned.hpp"
 #include "syscall.hpp"
 #include "vm.hpp"
 #include "win32k/session.hpp"
@@ -144,14 +149,88 @@ void dump_state(ucontext_t* uc, u64 addr) {
     if (g_verbose >= 2) arch::log_pointed_at(uc);
 }
 
+// A write to a page whose code Windows' translator has translated. It handles this exception, and the write is done again.
+static void raise_code_written(ucontext_t* uc, u64 addr) {
+    ExceptionRecord rec{};
+    rec.ExceptionCode = 0xC0000006;  // STATUS_IN_PAGE_ERROR
+    rec.ExceptionAddress = arch::pc(uc);
+    rec.NumberParameters = 3;
+    rec.ExceptionInformation[0] = 1;
+    rec.ExceptionInformation[1] = addr;
+    rec.ExceptionInformation[2] = 0xFFFFFFFFC0000723ull;  // STATUS_EXECUTABLE_MEMORY_WRITE, a signed number
+    if (g_verbose >= 2) logf("[exception] translated code written at %llx, pc=%llx", (unsigned long long)addr, (unsigned long long)rec.ExceptionAddress);
+    raise_exception(uc, rec);
+}
+
+void about_to_write(u64 addr, u64 len) {
+    auto pages = AddressSpace::get().open_clean(addr, len);
+    if (t_self) t_self->wrote_code.insert(t_self->wrote_code.end(), pages.begin(), pages.end());
+}
+
+// Of what the kernel wrote to for the program the translator hears afterwards, one page after the other.
+static void tell_translator(ucontext_t* uc) {
+    if (!t_self || t_self->wrote_code.empty()) return;
+    const u64 page = t_self->wrote_code.back();
+    t_self->wrote_code.pop_back();
+    raise_code_written(uc, page);
+}
+
+StackGrowth grow_stack(u64 addr) {
+    if (!t_self || !t_self->teb) return StackGrowth::None;
+    auto& as = AddressSpace::get();
+    const u64 page = align_down(addr, kPage);
+    for (int wow = 0; wow <= int(g_wow); ++wow) {  // a 32-bit thread has two stacks
+        const u64 teb = t_self->teb + (wow ? 0x2000 : 0);
+        auto get = [&](u32 at, u32 at32) { return wow ? u64(*gp<u32>(teb + at32)) : *gp<u64>(teb + at); };
+        const u64 base = get(0x08, 0x04), limit = get(0x10, 0x08);
+        const u64 guaranteed = wow ? *gp<u32>(teb + 0xF78) : *gp<u32>(teb + 0x1748);  // SetThreadStackGuarantee
+        MemInfo m;
+        if (page >= limit || limit > base || !as.query(page, m)) continue;
+        const u64 lowest = m.AllocationBase;  // the TEB's DeallocationStack is 0 in a fiber
+        if (!as.query(limit, m) || m.AllocationBase != lowest || !as.clear_guard(page)) continue;
+        auto commit = [&](u64 from, u64 to, u32 prot) {
+            u64 size = to - from;
+            return from >= to || nt_success(as.allocate(from, size, MEM_COMMIT, prot));
+        };
+        auto set_limit = [&](u64 v) { wow ? void(*gp<u32>(teb + 0x08) = u32(v)) : void(*gp<u64>(teb + 0x10) = v); };
+        if (!commit(page + kPage, limit, PAGE_READWRITE)) return StackGrowth::None;  // guard pages that it jumped over
+        const u64 guard = std::max<u64>(3 * kPage, align_up(guaranteed, kPage) + kPage), floor = lowest + kPage;
+        if (page < floor + guard) {  // the rest is for the program to handle that
+            commit(floor, page, PAGE_READWRITE);
+            set_limit(std::min(floor, page));
+            return StackGrowth::Overflow;
+        }
+        if (!commit(page - guard, page, PAGE_READWRITE | PAGE_GUARD)) return StackGrowth::None;
+        set_limit(page);
+        return StackGrowth::Done;
+    }
+    return StackGrowth::None;
+}
+
 static void on_fault(int sig, siginfo_t* si, void* ucv) {
     ENTER_HOST();
     auto* uc = static_cast<ucontext_t*>(ucv);
     u64 pc = arch::pc(uc);
     arch::Fault f{sig, si->si_code, reinterpret_cast<u64>(si->si_addr)};
+    const bool refused = sig == SIGSEGV && f.code == SEGV_ACCERR;
+    const StackGrowth grown = refused ? grow_stack(f.addr) : StackGrowth::None;
+    if (grown == StackGrowth::Done || (grown == StackGrowth::Overflow && host_pc(pc))) return;
+    const bool write_stopped = (g_ec || g_wow) && refused && arch::access_kind(uc, f) == 1;
+    if (const auto why = write_stopped ? AddressSpace::get().stopped(f.addr) : AddressSpace::Stopped::Other; why != AddressSpace::Stopped::Other) {
+        if (why == AddressSpace::Stopped::Before) return;
+        if (host_pc(pc)) return about_to_write(f.addr, 1);
+        if (t_self && t_self->writes_code) return AddressSpace::get().mark(f.addr, 1, false);
+        leave_piece(uc);
+        leave_detour(uc, true);
+        return raise_code_written(uc, f.addr);
+    }
     arch::resume_stand(f);
+    if (sig == SIGSEGV && host_pc(pc) && arch::pass_over(uc, f.addr)) return;
     if (host_pc(pc) || !g_ntdll.KiUserExceptionDispatcher) dump_and_die(strsignal(sig), si, uc);
-    if (arch::take_over(uc, f)) return;
+    leave_piece(uc);
+    leave_detour(uc, true);
+    pc = arch::pc(uc);
+    if (arch::take_over(uc, f)) return tell_translator(uc);
     sig = f.sig;
     const int code = f.code;
     const u64 addr = f.addr;
@@ -161,7 +240,9 @@ static void on_fault(int sig, siginfo_t* si, void* ucv) {
     switch (sig) {
         case SIGSEGV:
         case SIGBUS: {
-            if (sig == SIGSEGV && AddressSpace::get().clear_guard(addr)) {
+            if (grown == StackGrowth::Overflow) {
+                rec.ExceptionCode = st::STACK_OVERFLOW;
+            } else if (sig == SIGSEGV && AddressSpace::get().clear_guard(addr)) {
                 rec.ExceptionCode = st::GUARD_PAGE_VIOLATION;
             } else if (sig == SIGBUS && code == BUS_ADRALN) {
                 rec.ExceptionCode = st::DATATYPE_MISALIGNMENT;
@@ -193,7 +274,7 @@ static void on_fault(int sig, siginfo_t* si, void* ucv) {
             break;
         case SIGTRAP: {
             if (debug_breakpoint(uc)) return;
-            if (arch::trap(uc, f, rec)) return;
+            if (arch::trap(uc, f, rec)) return tell_translator(uc);
             break;
         }
     }
@@ -208,14 +289,53 @@ struct Thread::Callout {
     NTSTATUS status = 0;
 };
 
-constexpr size_t kAltStack = 512 * 1024;
+constexpr size_t kAltStack = 512 * 1024;  // enter_regs.S knows it, too
 
-static void set_signal_stack(void* p) {
+#if defined(__aarch64__)
+// Linux before 4.7 has no SS_AUTODISARM, and does not let a handler change the stack that it runs on. All it looks at for
+// that is the stack pointer, so this has it point elsewhere for the call: to where no stack ever is. Nothing is written
+// there, as no signal can come meanwhile.
+static int set_signal_stack_old(const stack_t& ss) {
+    sigset_t all, before;
+    sigfillset(&all);
+    pthread_sigmask(SIG_SETMASK, &all, &before);
+    register long x0 __asm__("x0") = reinterpret_cast<long>(&ss);
+    register long x1 __asm__("x1") = 0;
+    register long x8 __asm__("x8") = SYS_sigaltstack;
+    register u64 nowhere __asm__("x9") = 16;
+    __asm__ volatile("mov x10, sp\n mov sp, x9\n svc #0\n mov sp, x10"
+                     : "+r"(x0) : "r"(x1), "r"(x8), "r"(nowhere) : "x10", "memory", "cc");
+    const long r = x0;
+    pthread_sigmask(SIG_SETMASK, &before, nullptr);
+    if (r < 0) errno = static_cast<int>(-r);
+    return r < 0 ? -1 : 0;
+}
+#else
+static int set_signal_stack_old(const stack_t&) { return -1; }  // no such old Linux here
+#endif
+
+// Aligned to its size, so that code running on it finds where it begins.
+static void* new_signal_stack() {
+    void* p = mmap(nullptr, 2 * kAltStack, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (p == MAP_FAILED) return nullptr;
+    const u64 from = reinterpret_cast<u64>(p), at = align_up(from, kAltStack);
+    if (at != from) munmap(p, at - from);
+    munmap(reinterpret_cast<void*>(at + kAltStack), from + kAltStack - at);
+    return reinterpret_cast<void*>(at);
+}
+
+static void set_signal_stack(void* p, u64 teb) {
+    *static_cast<u64*>(p) = teb;  // for pn_signal
+    static std::atomic<bool> old{pretend_old_linux()};
     stack_t ss{};
     ss.ss_sp = p;
     ss.ss_size = kAltStack;
     ss.ss_flags = SS_AUTODISARM;
-    if (sigaltstack(&ss, nullptr) != 0) fatal("sigaltstack: %s", strerror(errno));
+    if (!old && sigaltstack(&ss, nullptr) == 0) return;
+    if (!old && errno != EINVAL) fatal("sigaltstack: %s", strerror(errno));
+    old = true;
+    ss.ss_flags = 0;
+    if (set_signal_stack_old(ss) != 0) fatal("sigaltstack: %s", strerror(errno));
 }
 
 NTSTATUS user_callback(Call& c, u32 api, const void* in, u32 len, std::vector<u8>* out) {
@@ -227,8 +347,8 @@ NTSTATUS user_callback(Call& c, u32 api, const void* in, u32 len, std::vector<u8
     // that is running now was entered with its stack disarmed (SS_AUTODISARM), which is
     // what lets us register another; its sigreturn brings its own back.
     while (th->callout_stacks.size() <= depth) {
-        void* p = mmap(nullptr, kAltStack, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (p == MAP_FAILED) return st::NO_MEMORY;
+        void* p = new_signal_stack();
+        if (!p) return st::NO_MEMORY;
         th->callout_stacks.push_back(p);
     }
     arch::Start start;
@@ -241,7 +361,7 @@ NTSTATUS user_callback(Call& c, u32 api, const void* in, u32 len, std::vector<u8
     u32 locked = win32k::user_unlock_all();  // user code runs without the user lock
     ucontext_t* call = th->in_call.exchange(nullptr);  // it is in its program for as long
     if (sigsetjmp(co.back, 1) == 0) {
-        set_signal_stack(th->callout_stacks[depth]);
+        set_signal_stack(th->callout_stacks[depth], th->teb);
         arch::enter(start);
     }
     ENTER_HOST();
@@ -258,8 +378,8 @@ u64 guest_call(Call& c, u64 fn, std::initializer_list<u64> args) {
     size_t depth = th->callouts.size();
     if (depth >= 64) return 0;
     while (th->callout_stacks.size() <= depth) {
-        void* p = mmap(nullptr, kAltStack, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (p == MAP_FAILED) return 0;
+        void* p = new_signal_stack();
+        if (!p) return 0;
         th->callout_stacks.push_back(p);
     }
     arch::Start start;
@@ -270,7 +390,7 @@ u64 guest_call(Call& c, u64 fn, std::initializer_list<u64> args) {
     th->callouts.push_back(&co);
     u32 locked = win32k::user_unlock_all();  // user code runs without the user lock
     if (sigsetjmp(co.back, 1) == 0) {
-        set_signal_stack(th->callout_stacks[depth]);
+        set_signal_stack(th->callout_stacks[depth], th->teb);
         arch::enter(start);
     }
     ENTER_HOST();
@@ -509,6 +629,7 @@ static void on_sigsys(int, siginfo_t* si, void* ucv) {
         // Whoever suspends it takes in_call for a sign that it will look here.
         th->in_call.store(nullptr);
         if (th->control.load()) obey(th, uc);
+        tell_translator(uc);
         to_emulator(uc);
     }
 }
@@ -519,6 +640,8 @@ static void on_stop(int, siginfo_t*, void* ucv) {
     bool in_program = !host_pc(arch::pc(uc));
     if (process().exiting.load(std::memory_order_relaxed)) g_stop_seen.fetch_add(1);
     if (!in_program) return;
+    leave_piece(uc);
+    leave_detour(uc, false);
     if (stopped()) park();
     if (t_self && t_self->control.load()) obey(t_self, uc), to_emulator(uc);
 }
@@ -574,37 +697,26 @@ static void install_seccomp() {
 
 // Without the handler the question where a thread is would end its process.
 void trap_report_init() {
-    struct sigaction sa{};
-    sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER | SA_RESTART;
-    sigemptyset(&sa.sa_mask);
-    sa.sa_sigaction = [](int, siginfo_t*, void* uc) {
+    arch::on_signal(SIGUSR2, [](int, siginfo_t*, void* uc) {
         int e = errno;
         log_own_stack(static_cast<ucontext_t*>(uc));
         errno = e;
-    };
-    sigaction(SIGUSR2, &sa, nullptr);
+    }, SA_ONSTACK | SA_NODEFER | SA_RESTART);
 }
 
 void trap_init() {
-    struct sigaction sa{};
-    sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER;
-    sigemptyset(&sa.sa_mask);
-    sa.sa_sigaction = on_sigsys;
-    sigaction(SIGSYS, &sa, nullptr);
+    constexpr int kFlags = SA_ONSTACK | SA_NODEFER;
+    arch::on_signal(SIGSYS, on_sigsys, kFlags);
     trap_report_init();
-    sa.sa_sigaction = on_stop;
-    sa.sa_flags |= SA_RESTART;
-    sigaction(SIGUSR1, &sa, nullptr);
-    sa.sa_flags &= ~SA_RESTART;
-    sa.sa_sigaction = on_fault;
-    for (int s : {SIGSEGV, SIGBUS, SIGILL, SIGTRAP, SIGFPE}) sigaction(s, &sa, nullptr);
+    arch::on_signal(SIGUSR1, on_stop, kFlags | SA_RESTART);
+    for (int s : {SIGSEGV, SIGBUS, SIGILL, SIGTRAP, SIGFPE}) arch::on_signal(s, on_fault, kFlags);
     install_seccomp();
 }
 
 void trap_thread_init(Thread* th) {
-    void* p = mmap(nullptr, kAltStack, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (p == MAP_FAILED) fatal("no memory for a signal stack");
-    set_signal_stack(p);
+    void* p = new_signal_stack();
+    if (!p) fatal("no memory for a signal stack");
+    set_signal_stack(p, th->teb);
     th->altstack = p;
     sigset_t all;
     sigemptyset(&all);
@@ -671,6 +783,7 @@ u64 next_client_id() {
     arch::go_to_initial(start, ctx);
     if (sigsetjmp(th->exit_jmp, 1) == 0) arch::enter(start);
     // NtTerminateThread jumped back here.
+    arch::leave_teb(th->teb);
     if (th->win32) win32k::thread_gone(static_cast<u32>(th->tid));
     power_thread_gone(*th);
     unregister_thread(th);
@@ -750,6 +863,7 @@ static void* host_thread_main(void* p) {
     th->tid = static_cast<u64>(gettid()) * 8 + 4;
     *gp<u64>(th->teb + 0x48) = th->tid;   // ClientId.UniqueThread
     *gp<u64>(th->teb + 0x7E0) = th->tid;  // RealClientId.UniqueThread
+    if (g_wow) for (u32 at : {0x24, 0x6B8}) *gp<u32>(th->teb + kWowTeb + at) = static_cast<u32>(th->tid);  // the same two
     register_thread(th);
     sem_post(&si->started);
     if (suspended) {

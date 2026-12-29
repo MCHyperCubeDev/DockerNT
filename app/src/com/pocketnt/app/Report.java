@@ -3,7 +3,6 @@ package com.pocketnt.app;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.AlertDialog;
-import android.app.ApplicationExitInfo;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ContentValues;
@@ -14,11 +13,16 @@ import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.MediaStore;
+import android.text.InputFilter;
+import android.text.InputType;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
+import android.view.inputmethod.EditorInfo;
+import android.widget.CheckBox;
+import android.widget.EditText;
+import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
-import android.widget.Toast;
 
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
@@ -65,21 +69,17 @@ final class Report {
         t.setText(report);
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         t.setTypeface(Typeface.MONOSPACE);
-        t.setTextColor(0xFFCFD8DC);
+        t.setTextColor(a.getColor(R.color.log_ink));
         t.setTextIsSelectable(true);
         int pad = Math.round(16 * a.getResources().getDisplayMetrics().density);
         t.setPadding(pad, pad / 2, pad, pad / 2);
         ScrollView s = new ScrollView(a);
-        s.setBackgroundColor(0xFF0A1530);
+        s.setBackgroundColor(a.getColor(R.color.back));
         s.addView(t);
         new AlertDialog.Builder(a).setTitle(R.string.report_title).setView(s)
                 .setPositiveButton(R.string.report_github, (d, w) -> save(a, report, (file, name) -> {
                     a.getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("PocketNT", "```\n" + report + "\n```"));
-                    if (file == null) Toast.makeText(a, R.string.report_copied, Toast.LENGTH_LONG).show();
-                    if (file == null) Help.open(a, form(a));
-                    else new AlertDialog.Builder(a).setTitle(R.string.report_saved).setMessage(a.getString(R.string.report_attach, FOLDER + "/" + name))
-                            .setPositiveButton(R.string.report_open, (e, x) -> Help.open(a, form(a)))
-                            .setNegativeButton(R.string.close, null).show();
+                    title(a, file == null ? a.getString(R.string.report_copied) : a.getString(R.string.report_attach, FOLDER + "/" + name));
                 }))
                 .setNeutralButton(R.string.report_share, (d, w) -> save(a, report, (file, name) -> {
                     Intent i = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_SUBJECT, "PocketNT");
@@ -89,6 +89,35 @@ final class Report {
                     a.startActivity(Intent.createChooser(i, null));
                 }))
                 .setNegativeButton(R.string.close, null).show();
+    }
+
+    /** Asks for the title of the report, since most came without one, and opens the form that fits. */
+    private static void title(Activity a, String message) {
+        int pad = Math.round(24 * a.getResources().getDisplayMetrics().density);
+        EditText what = new EditText(a);
+        what.setHint(R.string.report_example);
+        what.setContentDescription(a.getString(R.string.report_what));
+        what.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        what.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        what.setFilters(new InputFilter[]{new InputFilter.LengthFilter(100)});
+        CheckBox program = new CheckBox(a);
+        program.setText(R.string.report_program);
+        TextView about = new TextView(a);
+        about.setText(message);
+        about.setPadding(0, pad / 2, 0, 0);
+        LinearLayout all = new LinearLayout(a);
+        all.setOrientation(LinearLayout.VERTICAL);
+        all.setPadding(pad, pad / 4, pad, 0);
+        all.addView(what);
+        all.addView(program);
+        all.addView(about);
+        ScrollView s = new ScrollView(a);
+        s.addView(all);
+        AlertDialog d = new AlertDialog.Builder(a).setTitle(R.string.report_what).setView(s)
+                .setPositiveButton(R.string.report_open, (e, x) -> Help.open(a, form(a, what.getText().toString().trim(), program.isChecked())))
+                .setNegativeButton(R.string.close, null).create();
+        d.setCanceledOnTouchOutside(false);
+        d.show();
     }
 
     // ---- The file ----
@@ -163,12 +192,16 @@ final class Report {
         }
     }
 
-    /** The project's form for a phone, with the lines about the phone filled in. */
-    private static String form(Context ctx) {
-        return Uri.parse(NEW_ISSUE).buildUpon().appendQueryParameter("template", "device.yml")
-                .appendQueryParameter("phone", phone() + ", Android " + Build.VERSION.RELEASE)
-                .appendQueryParameter("chip", chip() + ", " + Gpu.name())
-                .appendQueryParameter("version", Updates.version(ctx)).build().toString();
+    /** The project's form for a program or for the phone, with the title and the lines about the phone filled in. */
+    private static String form(Context ctx, String title, boolean program) {
+        SharedPreferences prefs = ctx.getSharedPreferences("app", Context.MODE_PRIVATE);
+        String phone = phone() + ", Android " + Build.VERSION.RELEASE, language = prefs.getString("windows language", "");
+        String version = Updates.version(ctx) + (language.isEmpty() ? "" : ", Windows " + prefs.getString("windows version", "24H2") + " " + language);
+        Uri.Builder b = Uri.parse(NEW_ISSUE).buildUpon().appendQueryParameter("template", program ? "program.yml" : "device.yml");
+        if (!title.isEmpty()) b.appendQueryParameter("title", title);
+        if (program) b.appendQueryParameter("version", version + ", " + phone);
+        else b.appendQueryParameter("phone", phone).appendQueryParameter("chip", chip() + ", " + Gpu.name()).appendQueryParameter("version", version);
+        return b.build().toString();
     }
 
     private static String phone() {
@@ -177,7 +210,7 @@ final class Report {
     }
 
     private static String chip() {
-        return Build.SOC_MANUFACTURER + " " + Build.SOC_MODEL;
+        return Older.chip();
     }
 
     private static String text(Activity a) {
@@ -199,9 +232,11 @@ final class Report {
         line(b, "Windows", !kernel.installed() ? "not installed" : prefs.getString("windows version", "24H2") + ", "
                 + prefs.getString("windows language", "?")
                 + (kernel.hasDriveD() ? ", with drive D:" : ""));
+        String setup = prefs.getString("setup story", "");
+        if (!setup.isEmpty() && !setup.equals("done")) line(b, "Setup", setup);
         line(b, "Session", kernel.story());
         b.append("\nGraphics\n").append(Gpu.text()).append('\n');
-        String ends = ends(a, am);
+        String ends = ends(a);
         if (!ends.isEmpty()) b.append("\nThe app ended before\n").append(ends);
         String log = log(kernel.log());
         if (!log.isEmpty()) b.append("\nLog\n").append(log);
@@ -217,18 +252,9 @@ final class Report {
     }
 
     /** How the app's own processes ended, but for those the user closed. */
-    private static String ends(Context ctx, ActivityManager am) {
+    private static String ends(Context ctx) {
         StringBuilder b = new StringBuilder();
-        for (ApplicationExitInfo e : am.getHistoricalProcessExitReasons(ctx.getPackageName(), 0, 8)) {
-            switch (e.getReason()) {
-                case ApplicationExitInfo.REASON_USER_REQUESTED: case ApplicationExitInfo.REASON_USER_STOPPED:
-                case ApplicationExitInfo.REASON_EXIT_SELF: case ApplicationExitInfo.REASON_PERMISSION_CHANGE:
-                    continue;
-                default:
-            }
-            b.append(new java.util.Date(e.getTimestamp()).toInstant()).append(" reason ").append(e.getReason())
-                    .append(", status ").append(e.getStatus()).append(", ").append(e.getDescription()).append('\n');
-        }
+        Older.ends(ctx, b);
         try {
             b.append(new String(Files.readAllBytes(crashFile(ctx).toPath()), StandardCharsets.UTF_8));
         } catch (IOException ignored) {
@@ -316,6 +342,7 @@ final class Report {
     static boolean isKeyLine(String line) {
         if (line.isEmpty()) return false;
         if (line.contains("[exception]") || line.contains("[crash]") || line.contains("[fastfail]")
+                || line.contains("[hard error]") || line.contains("[display]")
                 || line.contains("terminating with") || line.contains("[gpu]")
                 || line.contains("[log] detail limit reached")
                 || line.contains("is not implemented") || line.contains("not supported")
@@ -365,7 +392,7 @@ final class Report {
         if (lineLen > 0) {
             String line = new String(lineBuf, 0, lineLen, StandardCharsets.UTF_8);
             if (isKeyLine(line)) {
-                String norm = plain(line);
+                String norm = normalizeKey(line);
                 Integer prev = counts.get(norm);
                 if (prev != null) counts.put(norm, prev + 1);
                 else if (counts.size() < MAX_KEY_ENTRIES) counts.put(norm, 1);

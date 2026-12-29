@@ -10,7 +10,7 @@ endif()
 file(GLOB POCKETNT_SOURCES CONFIGURE_DEPENDS src/*.cpp src/nt/*.cpp src/win32k/*.cpp)
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
   # What works on ARM64 code: tracing it, and doing the work of instructions old processors lack.
-  list(FILTER POCKETNT_SOURCES EXCLUDE REGEX "/src/(debug|oldcpu)\\.cpp$")
+  list(FILTER POCKETNT_SOURCES EXCLUDE REGEX "/src/(debug|oldcpu|unaligned)\\.cpp$")
   list(APPEND POCKETNT_SOURCES src/arch/x64/cpu.cpp src/arch/x64/enter_regs.S)
 else()
   list(APPEND POCKETNT_SOURCES src/arch/arm64/cpu.cpp src/enter.S)
@@ -38,6 +38,13 @@ if(ANDROID)
   target_link_options(pntsetup PRIVATE -static)
 endif()
 
+# Shared Vulkan ICD bridge components (ring dispatcher, daemon control loop, portable ICD client).
+add_library(pntvk_bridge STATIC
+  ../driver/vulkan/server_dispatch.cpp
+  ../driver/vulkan/daemon_loop.cpp
+  ../driver/vulkan/icd_client.cpp)
+target_compile_options(pntvk_bridge PRIVATE -Wall -Wextra -Wno-unused-parameter -fno-rtti)
+
 # The process with the phone's Vulkan driver: an ordinary Android program, for Android 13 (Vulkan
 # 1.3) and later. On older versions it does not start, and there is only the software adapter.
 if(ANDROID)
@@ -46,7 +53,19 @@ if(ANDROID)
   target_compile_options(pntgpu PRIVATE --target=aarch64-linux-android33
     -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
   target_link_options(pntgpu PRIVATE --target=aarch64-linux-android33 -static-libstdc++)
-  target_link_libraries(pntgpu PRIVATE vulkan)
+  target_link_libraries(pntgpu PRIVATE vulkan nativewindow)
+  # The standalone Vulkan ICD daemon for Windows Vulkan programs (driver/vulkan).
+  add_executable(pntvk ../driver/vulkan/main.cpp ../driver/vulkan/triangle.cpp)
+  target_compile_options(pntvk PRIVATE --target=aarch64-linux-android33
+    -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -fno-rtti)
+  target_link_options(pntvk PRIVATE --target=aarch64-linux-android33 -static-libstdc++)
+  target_link_libraries(pntvk PRIVATE pntvk_bridge vulkan)
+  # The standalone OpenGL ES 3.x daemon (probe + triangle self-test) for future OpenGL 3+ support.
+  add_executable(pntgl ../driver/gl/main.cpp ../driver/gl/glsl_es.cpp)
+  target_compile_options(pntgl PRIVATE --target=aarch64-linux-android29
+    -Wall -Wextra -Wno-unused-parameter -fno-rtti)
+  target_link_options(pntgl PRIVATE --target=aarch64-linux-android29 -static-libstdc++)
+  target_link_libraries(pntgl PRIVATE EGL GLESv3)
 endif()
 
 # The process that mixes what programs play; on a phone it has the audio, too.
@@ -71,5 +90,25 @@ if(NOT ANDROID AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
   if(ZLIB_STATIC)
     target_compile_definitions(pntgpu PRIVATE WEBNT_ZLIB)
     target_link_libraries(pntgpu PRIVATE ${ZLIB_STATIC})
+  endif()
+
+  # Packs the desktop's pictures for the browser: only what is new. Without these two the gateway sends them as they are.
+  find_library(JPEG_STATIC libjpeg.a)        # libjpeg-turbo8-dev
+  find_library(DEFLATE_STATIC libdeflate.a)  # libdeflate-dev
+  if(JPEG_STATIC AND DEFLATE_STATIC)
+    add_executable(pntpicture ../web/native/pictures.cpp)
+    target_compile_options(pntpicture PRIVATE -O2 -Wall -Wextra)
+    target_link_options(pntpicture PRIVATE -static)
+    target_link_libraries(pntpicture PRIVATE ${JPEG_STATIC} ${DEFLATE_STATIC})
+  endif()
+
+  # Packs sound for the browser. Without it the gateway sends it as it is, 16 times as much.
+  find_library(OPUS_STATIC libopus.a)  # libopus-dev
+  if(OPUS_STATIC)
+    add_executable(pntopus ../web/native/sounds.cpp)
+    target_include_directories(pntopus PRIVATE /usr/include/opus)
+    target_compile_options(pntopus PRIVATE -O2 -Wall -Wextra)
+    target_link_options(pntopus PRIVATE -static)
+    target_link_libraries(pntopus PRIVATE ${OPUS_STATIC} m)
   endif()
 endif()

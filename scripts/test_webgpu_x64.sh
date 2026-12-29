@@ -2,7 +2,9 @@
 # Draws the scenes of tests/guest/src/gpu.cpp with WARP and with WebGPU, and compares them.
 #   scripts/test_webgpu_x64.sh --build         builds the program
 #   scripts/test_webgpu_x64.sh --live DIR TOOLS   draws them in a browser, and windows on the desktop. TOOLS has node_modules/playwright
+#   scripts/test_webgpu_x64.sh --tabs DIR TOOLS   Edge and Chrome with each window in a tab of the browser; needs ffmpeg
 #   scripts/test_webgpu_x64.sh --traffic DIR TOOLS   how much Chrome and Edge make the server send, and whether they show; needs ffmpeg
+#   scripts/test_webgpu_x64.sh --video DIR TOOLS   how videos are seen from far away, of a small server; needs ffmpeg and sudo
 #   scripts/test_webgpu_x64.sh --record DIR    writes down what it asks the GPU for, into the output as base64, for
 #                                              pntgpu --replay (driver/webgpu/main.cpp). DIR is what scripts/install_x64.sh made
 set -euo pipefail
@@ -12,18 +14,25 @@ case $1 in
     mkdir -p build/guest/x64
     zig c++ -target x86_64-windows-gnu -O1 -s -w -fno-exceptions -fno-rtti -o build/guest/x64/gpu.exe tests/guest/src/gpu.cpp -ld3d11 -ld3dcompiler_47 -ldxguid
     zig c++ -target x86_64-windows-gnu -O1 -s -w -fno-exceptions -fno-rtti -o build/guest/x64/layers.exe tests/guest/src/layers.cpp -ld3d11 -ldxgi -ldcomp -luser32 -lgdi32 -ldxguid
+    zig c++ -target x86_64-windows-gnu -O1 -s -w -fno-exceptions -fno-rtti -o build/guest/x64/pieces.exe tests/guest/src/pieces.cpp -ld3d11 -ldcomp -luser32 -ldxguid
+    zig c++ -target x86_64-windows-gnu -O1 -s -w -fno-exceptions -fno-rtti -o build/guest/x64/decode.exe tests/guest/src/decode.cpp -ld3d11 -ldxguid
     ;;
---live | --traffic)
+--live | --tabs | --traffic | --video)
     dir=$(realpath "$2") tools=$(realpath "$3") work=tests/x64/webgpu
     mkdir -p "$dir/rootfs/t" "$dir/out"
-    cp build/guest/x64/{gpu,layers}.exe "$dir/rootfs/t/"
+    cp build/guest/x64/{gpu,layers,pieces,decode}.exe "$dir/rootfs/t/"
     export WEBNT_COOKIE=for-this-test WEBNT_SESSION=test WEBNT_LOG=-v WEBNT_GPU_TRAFFIC=1
-    setsid scripts/run_desktop_x64.sh "$dir" --port 8123 > "$dir/out/gateway.txt" 2>&1 &
+    if [ "$1" = --video ]; then  # a group for the processor's time, which video.mjs limits
+        export CGROUP=/sys/fs/cgroup/webnt
+        echo +cpu | sudo tee /sys/fs/cgroup/cgroup.subtree_control > /dev/null
+        sudo mkdir -p $CGROUP
+    fi
+    setsid bash -c '[ -z "${CGROUP:-}" ] || echo $$ | sudo tee $CGROUP/cgroup.procs > /dev/null; exec scripts/run_desktop_x64.sh "$1" --port 8123' - "$dir" > "$dir/out/gateway.txt" 2>&1 &
     desktop=$!
     # All of it, the programs and the gateway too: a session lives as long as any of its processes.
     trap 'kill -KILL -- -$desktop 2>/dev/null || true; wait $desktop 2>/dev/null || true; for _ in $(seq 50); do grep -q "@test\$" /proc/net/unix || break; sleep 0.1; done' EXIT
     for _ in $(seq 100); do grep -q 8123/ "$dir/out/gateway.txt" && break; sleep 0.2; done
-    [ "$1" = --traffic ] || timeout 60 python3 $work/away.py "$dir/pntgpu"
+    [ "$1" != --live ] || timeout 60 python3 $work/away.py "$dir/pntgpu"
     # What /login would have given: Gateway.pass_until.
     cookie=$(python3 -c 'import hmac, sys, time; end = str(int(time.time()) + 7200); print(end + "." + hmac.new(sys.argv[1].encode(), end.encode(), "sha256").hexdigest())' "$WEBNT_COOKIE")
     code=0

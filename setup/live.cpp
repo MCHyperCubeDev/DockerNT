@@ -128,6 +128,7 @@ void read_live(const std::string& host, const std::vector<std::string>& parts, L
     live.tree.attributes = kDirectory;
     Reader r{live};
     r.part(host, "Windows/System32", 1);
+    r.part(host, "Windows/SysWOW64", 1);
     for (const std::string& p : parts) r.part(host, p, 100);
     r.part(host, "Windows/WinSxS", 0);
     for (auto& w : live.tree.children) {
@@ -137,7 +138,7 @@ void read_live(const std::string& host, const std::vector<std::string>& parts, L
             const std::string path = host + "/" + w->name + "/" + s->name;  // a link in it is followed here too
             for (const std::string& name : r.names(path)) {
                 const std::string n = lower(name);
-                if (n.rfind("amd64_microsoft.windows.c", 0) == 0 && n.find("controls") != std::string::npos &&
+                if ((n.rfind("amd64_microsoft.windows.c", 0) == 0 || n.rfind("x86_microsoft.windows.c", 0) == 0) && n.find("controls") != std::string::npos &&
                     n.find("_6595b64144ccf1df_6.0.") != std::string::npos)
                     r.add(*s, name, path + "/" + name, 1);
             }

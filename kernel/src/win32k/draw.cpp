@@ -9,6 +9,7 @@
 #include "../log.hpp"
 #include "../nls.hpp"
 #include "../syscall.hpp"
+#include "commands.hpp"
 #include "window.hpp"
 
 namespace pn::win32k {
@@ -85,6 +86,7 @@ void fill(Dc& d, const Rect& r0, u32 pixel, u32 rop) {
             if (code == 0xF0) std::fill(row + r.left, row + r.right, pixel);
             else for (i32 x = r.left; x < r.right; ++x) row[x] = rop3(code, pixel, 0, row[x]);
         }
+        if (code == 0xF0) drew_fill(d, r, pixel);
     }
     touched(d, done);
 }
@@ -204,6 +206,8 @@ i32 draw_text(Dc& d, FontInstance& f, i32 x, i32 baseline, const char16_t* s, si
     bool mono = bm.bpp == 1;  // no smoothing: a point is on or off
     if (mono) pixel = (pixel >> 16 & 0xFF) + (pixel >> 8 & 0xFF) + (pixel & 0xFF) > 382 ? 0xFFFFFF : 0;
     u32 sr = pixel >> 16 & 0xFF, sg = pixel >> 8 & 0xFF, sb = pixel & 0xFF;
+    std::vector<DrawnLetter> letters;
+    const bool tells = !mono && commands_wanted();
     for (size_t i = 0; i < n; ++i) {
         u32 cp = s[i];
         size_t at = i;
@@ -212,6 +216,7 @@ i32 draw_text(Dc& d, FontInstance& f, i32 x, i32 baseline, const char16_t* s, si
         i32 gx = pen + g.left, gy = baseline - g.top;
         Rect box = intersect(Rect{gx, gy, gx + g.width, gy + g.height}, all);
         done = unite(done, box);
+        if (tells && !box.empty()) letters.push_back({&g, pen, baseline});
         if (!box.empty()) for (const Rect& b : d.clips) for (i32 yy = 0; yy < g.height; ++yy) {
             i32 py = gy + yy;
             if (py < b.top || py >= b.bottom) continue;
@@ -238,6 +243,7 @@ i32 draw_text(Dc& d, FontInstance& f, i32 x, i32 baseline, const char16_t* s, si
         if (dy) baseline -= dy[at];
     }
     touched(d, done);
+    drew_text(d, letters, pixel);
     if (f.underline) fill(d, Rect{x, baseline + 1, pen, baseline + 2}, pixel);
     if (f.strikeout) fill(d, Rect{x, baseline - f.ascent / 3, pen, baseline - f.ascent / 3 + 1}, pixel);
     return pen - x;
@@ -254,8 +260,10 @@ Painter::Painter(Window* w, bool whole) {
     d.hwnd = w->hwnd;
     d.top_x = t->rect().left;
     d.top_y = t->rect().top;
+    if (t->own_picture) return;
     d.clips = intersect_with(shifted(visible_region(w, whole, false), -d.top_x, -d.top_y),
                              Rect{0, 0, t->surf_w, t->surf_h});
+    if (mirrored(w)) mirror(w->rect());
 }
 
 Painter::Painter(u32* pixels, i32 width, i32 height, const Rect& clip) {
@@ -266,18 +274,25 @@ Painter::Painter(u32* pixels, i32 width, i32 height, const Rect& clip) {
     d.clips.push_back(clip);
 }
 
-void Painter::fill(const Rect& r, u32 pixel) { win32k::fill(d, offset(r, -d.top_x, -d.top_y), pixel); }
+void Painter::fill(const Rect& r, u32 pixel) { win32k::fill(d, offset(place(r), -d.top_x, -d.top_y), pixel); }
 void Painter::fill(const Rect& r, u32 pixel, const Rect& clip) { fill(intersect(r, clip), pixel); }
 void Painter::text(const Rect& clip, i32 x, i32 y, const std::u16string& s, u32 pixel, bool bold) {
+    const std::u16string line = as_drawn(s, flip);
     auto f = font_instance(u"Segoe UI", dp(-12), bold ? 700 : 400, false, false, false, 1);
     if (!f || !d.surface) return;
     Rects saved = d.clips;
-    d.clips = intersect_with(d.clips, offset(clip, -d.top_x, -d.top_y));
-    draw_text(d, *f, x - d.top_x, y - d.top_y + f->ascent, s.data(), s.size(), pixel);
+    d.clips = intersect_with(d.clips, offset(place(clip), -d.top_x, -d.top_y));
+    if (flip) x = axis - x - text_width(*f, line.data(), line.size());
+    draw_text(d, *f, x - d.top_x, y - d.top_y + f->ascent, line.data(), line.size(), pixel);
     d.clips = std::move(saved);
 }
+Rect Painter::letter(const std::u16string& s, i32 mark, bool bold) {
+    auto f = font_instance(u"Segoe UI", dp(-12), bold ? 700 : 400, false, false, false, 1);
+    return f ? letter_at(*f, s, mark, flip) : Rect{};
+}
 void Painter::line(i32 x0, i32 y0, i32 x1, i32 y1, u32 pixel) {
-    draw_line(d, x0 - d.top_x, y0 - d.top_y, x1 - d.top_x, y1 - d.top_y, pixel);
+    const i32 a = flip ? axis - 1 - x0 : x0, b = flip ? axis - 1 - x1 : x1;
+    draw_line(d, a - d.top_x, y0 - d.top_y, b - d.top_x, y1 - d.top_y, pixel);
     fill(Rect{x1, y1, x1 + 1, y1 + 1}, pixel);
 }
 
@@ -294,7 +309,7 @@ NTSYS(NtGdiPatBlt) {
     u32 rop = c.arg32(5);
     if (cx < 0) { x += cx; cx = -cx; }
     if (cy < 0) { y += cy; cy = -cy; }
-    Rect r{d->org_x + x, d->org_y + y, d->org_x + x + cx, d->org_y + y + cy};
+    Rect r = on_surface(*d, Rect{x, y, x + cx, y + cy});
     u32 code = rop >> 16 & 0xFF;
     if (code == 0x00) fill(*d, r, 0, 0xF00021);
     else if (code == 0xFF) fill(*d, r, 0xFFFFFF, 0xF00021);
@@ -314,7 +329,7 @@ NTSYS(NtGdiPolyPatBlt) {
         u64 hbr = *gp<u64>(p + 16);
         if (cx < 0) { x += cx; cx = -cx; }
         if (cy < 0) { y += cy; cy = -cy; }
-        Rect r{d->org_x + x, d->org_y + y, d->org_x + x + cx, d->org_y + y + cy};
+        Rect r = on_surface(*d, Rect{x, y, x + cx, y + cy});
         fill_brush(*d, r, hbr ? hbr : *gp<u64>(d->user + dca::hbrush), rop);
     }
     return 1;
@@ -385,7 +400,9 @@ void blit(Dc& dst, i32 x, i32 y, i32 cx, i32 cy, Dc* src, i32 xs, i32 ys, i32 cx
     if (cxs < 0) { xs += cxs; cxs = -cxs; }
     if (cys < 0) { ys += cys; cys = -cys; }
     if (src && (!cxs || !cys)) return;
-    Rect to{dst.org_x + x, dst.org_y + y, dst.org_x + x + cx, dst.org_y + y + cy};
+    const Rect to = on_surface(dst, Rect{x, y, x + cx, y + cy});
+    const Rect part = src ? on_surface(*src, Rect{xs, ys, xs + cxs, ys + cys}) : Rect{};
+    if (src && dst.mirrored() != src->mirrored() && !(dst.dir & 8 /*LAYOUT_BITMAPORIENTATIONPRESERVED*/)) mx = !mx;
     Bitmap* sb = src ? src->surface.get() : nullptr;
     // Monochrome sources map 0 to the destination's text colour and 1 to its background.
     u32 fg = to_pixel(*gp<u32>(dst.user + dca::crForeground) & 0xFFFFFF);
@@ -397,16 +414,18 @@ void blit(Dc& dst, i32 x, i32 y, i32 cx, i32 cy, Dc* src, i32 xs, i32 ys, i32 cx
     u32 src_bg = to_mono && src->user ? to_pixel(*gp<u32>(src->user + dca::crBackground) & 0xFFFFFF) : 0;
     if (sb && code == 0xCC && !mono && !to_mono && !op && !mx && !my && *gp<u8>(dst.user + dca::jStretchBltMode) == 4 &&
         cxs >= cx && cys >= cy && (cxs > cx || cys > cy)) {
-        const Rect part{src->org_x + xs, src->org_y + ys, src->org_x + xs + cxs, src->org_y + ys + cys};
         if (part.left >= 0 && part.top >= 0 && part.right <= sb->width && part.bottom <= sb->height) {
             Dc small;
+            small.dir = dst.dir;
+            small.wide = cx;
             small.surface = shrink(*sb, part, cx, cy);
             return blit(dst, x, y, cx, cy, &small, 0, 0, cx, cy, rop);
         }
     }
     // A copy within one bitmap may overlap: read from a copy of the source.
     std::vector<u32> copy;
-    i32 sx0 = sb ? src->org_x + xs : 0, sy0 = sb ? src->org_y + ys : 0;
+    i32 sx0 = part.left, sy0 = part.top;
+    const bool as_it_is = sb && code == 0xCC && !mono && !to_mono && !op && !mx && !my && cxs == cx && cys == cy;
     if (sb && sb->row(0) == db.row(0)) {
         copy.assign(size_t(cxs) * cys, 0);
         for (i32 j = 0; j < cys; ++j)
@@ -449,6 +468,8 @@ void blit(Dc& dst, i32 x, i32 y, i32 cx, i32 cy, Dc* src, i32 xs, i32 ys, i32 cx
         }
     }
     touched(dst, done);
+    if (as_it_is && !copy.empty()) drew_copy(dst, to, to.left - sx0, to.top - sy0);
+    else if (as_it_is) drew_bitmap(dst, to, *sb, sx0, sy0);
 }
 
 // NtGdiBitBlt(hdcDst, x, y, cx, cy, hdcSrc, xSrc, ySrc, rop, crBack, fl)
@@ -570,16 +591,17 @@ NTSYS(NtGdiExtTextOutW) {
     if (prc) {
         Rect r = *gp<Rect>(prc);
         r = {to_x(r.left), to_y(r.top), to_x(r.right), to_y(r.bottom)};
-        Rect dr = offset(r, d->org_x, d->org_y);
+        Rect dr = on_surface(*d, r);
         if (flags & 2) fill(*d, dr, bg);  // ETO_OPAQUE
         if (flags & 4) {                   // ETO_CLIPPED
             d->clips = intersect_with(d->clips, dr);
         }
     }
     if (n) {
+        const Rect box = on_surface(*d, Rect{left, top, left + width, top + h});  // from the right or not, text reads as ever
         if (*gp<u32>(d->user + dca::lBkMode) == 2 && !(flags & 2))
-            fill(*d, Rect{d->org_x + left, d->org_y + top, d->org_x + left + width, d->org_y + top + h}, bg);
-        draw_text(*d, *f, d->org_x + left, d->org_y + baseline, s, n, fg, dx.empty() ? nullptr : dx.data(),
+            fill(*d, box, bg);
+        draw_text(*d, *f, box.left, d->org_y + baseline, s, n, fg, dx.empty() ? nullptr : dx.data(),
                   glyphs, dy.empty() ? nullptr : dy.data());
     }
     d->clips = std::move(saved);
@@ -763,7 +785,7 @@ static u64 rounded(Dc& d, Rect r, i32 w, i32 h) {
     u32 px = pen_pixel(d, null);
     if (r.left > r.right) std::swap(r.left, r.right);
     if (r.top > r.bottom) std::swap(r.top, r.bottom);
-    r = offset(r, d.org_x, d.org_y);
+    r = on_surface(d, r);
     if (w < 0) w = r.width();
     if (h < 0) h = r.height();
     fill_polygon(d, ellipse_points(r, w, h), *gp<u64>(d.user + dca::hbrush));
@@ -815,7 +837,7 @@ NTSYS(NtGdiGradientFill) {
                         double q = (double(x - a.x) * (e.y - a.y) - double(e.x - a.x) * (y - a.y)) / area;
                         double s = (double(b.x - a.x) * (y - a.y) - double(x - a.x) * (b.y - a.y)) / area;
                         auto ch = [&](u16 i, u16 j, u16 k) { return u32(std::clamp(i + (j - i) * q + (k - i) * s, 0.0, 65535.0)) >> 8; };
-                        fill(*d, Rect{x + d->org_x, y + d->org_y, x + d->org_x + 1, y + d->org_y + 1},
+                        fill(*d, Rect{pixel_x(*d, x), y + d->org_y, pixel_x(*d, x) + 1, y + d->org_y + 1},
                              ch(a.r, b.r, e.r) << 16 | ch(a.g, b.g, e.g) << 8 | ch(a.b, b.b, e.b));
                     }
             continue;
@@ -824,7 +846,8 @@ NTSYS(NtGdiGradientFill) {
         if (g[0] >= nv || g[1] >= nv) return 0;
         V a = v[g[0]], b = v[g[1]];
         if (mode == 0 ? a.x > b.x : a.y > b.y) std::swap(a, b);
-        Rect r = offset(Rect{std::min(a.x, b.x), std::min(a.y, b.y), std::max(a.x, b.x), std::max(a.y, b.y)}, d->org_x, d->org_y);
+        Rect r = on_surface(*d, Rect{std::min(a.x, b.x), std::min(a.y, b.y), std::max(a.x, b.x), std::max(a.y, b.y)});
+        if (mode == 0 && d->mirrored()) std::swap(a, b);
         i32 n = mode == 0 ? r.width() : r.height();
         for (i32 i = 0; i < n; ++i)
             fill(*d, mode == 0 ? Rect{r.left + i, r.top, r.left + i + 1, r.bottom} : Rect{r.left, r.top + i, r.right, r.top + i + 1},
@@ -839,7 +862,7 @@ NTSYS(NtGdiRectangle) {
     if (!d) return 0;
     Rect r{static_cast<i32>(c.arg32(1)), static_cast<i32>(c.arg32(2)), static_cast<i32>(c.arg32(3)),
            static_cast<i32>(c.arg32(4))};
-    r = offset(r, d->org_x, d->org_y);
+    r = on_surface(*d, r);
     bool pnull = false;
     u32 pen = pen_pixel(*d, pnull);
     i32 w = pnull ? 0 : pen_width(*d);
@@ -861,7 +884,7 @@ NTSYS(NtGdiLineTo) {
     i32 x0 = *gp<i32>(d->user + dca::ptlCurrent), y0 = *gp<i32>(d->user + dca::ptlCurrent + 4);
     bool null = false;
     u32 px = pen_pixel(*d, null);
-    if (!null) draw_line(*d, d->org_x + x0, d->org_y + y0, d->org_x + x, d->org_y + y, px);
+    if (!null) draw_line(*d, pixel_x(*d, x0), d->org_y + y0, pixel_x(*d, x), d->org_y + y, px);
     *gp<i32>(d->user + dca::ptlCurrent) = x;
     *gp<i32>(d->user + dca::ptlCurrent + 4) = y;
     return 1;
@@ -879,7 +902,7 @@ NTSYS(NtGdiPolyPolyDraw) {
     for (u32 k = 0; k < nc; ++k) {
         u32 n = gp<u32>(counts)[k];
         std::vector<Point> v;
-        for (u32 i = 0; i < n; ++i) v.push_back({gp<i32>(p)[2 * i] + d->org_x, gp<i32>(p)[2 * i + 1] + d->org_y});
+        for (u32 i = 0; i < n; ++i) v.push_back({pixel_x(*d, gp<i32>(p)[2 * i]), gp<i32>(p)[2 * i + 1] + d->org_y});
         if (type == 3) v = flatten_bezier(v);
         if (type == 1) fill_polygon(*d, v, *gp<u64>(d->user + dca::hbrush));
         if (!null) stroke(*d, v, type == 1, px, pen_width(*d));
@@ -896,7 +919,7 @@ NTSYS(NtGdiPolyPolyDraw) {
 NTSYS(NtGdiGetPixel) {
     auto d = dc_of(c.arg(0));
     if (!d || !d->surface) return 0xFFFFFFFF;
-    i32 x = d->org_x + static_cast<i32>(c.arg32(1)), y = d->org_y + static_cast<i32>(c.arg32(2));
+    i32 x = pixel_x(*d, static_cast<i32>(c.arg32(1))), y = d->org_y + static_cast<i32>(c.arg32(2));
     if (clipped_out(*d, x, y)) return 0xFFFFFFFF;
     Bitmap* from = d->surface == screen() ? shown_screen() : d->surface.get();
     return to_colorref(from->row(y)[x]);
@@ -905,7 +928,7 @@ NTSYS(NtGdiGetPixel) {
 NTSYS(NtGdiSetPixel) {
     auto d = dc_of(c.arg(0));
     if (!d) return 0xFFFFFFFF;
-    i32 x = d->org_x + static_cast<i32>(c.arg32(1)), y = d->org_y + static_cast<i32>(c.arg32(2));
+    i32 x = pixel_x(*d, static_cast<i32>(c.arg32(1))), y = d->org_y + static_cast<i32>(c.arg32(2));
     fill(*d, Rect{x, y, x + 1, y + 1}, to_pixel(c.arg32(3) & 0xFFFFFF));
     return c.arg32(3) & 0xFFFFFF;
 }
@@ -918,6 +941,11 @@ NTSYS(NtGdiCreateCompatibleBitmap) {
     }
     if (w > 16384 || h > 16384) return 0;
     auto d = dc_of(c.arg(0));
+    // Compatible with a DIB section is another one, which programs count on to get at the pixels.
+    if (d && d->memory && d->surface && d->surface->dib_bits) {
+        auto dib = dib_like(*d->surface, w, h);
+        return dib ? gdi_insert(dib) : 0;
+    }
     auto b = std::make_shared<Bitmap>();
     b->width = w;
     b->height = h;

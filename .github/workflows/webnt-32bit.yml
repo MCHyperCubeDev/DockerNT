@@ -1,0 +1,100 @@
+# Runs 32-bit Windows programs under the x64 kernel, with the official Windows. As in webnt-windows-run.yml the image and the
+# files from it are never cached or uploaded.
+name: WebNT 32-bit programs
+on:
+  push:
+    branches: [main, 'claude/**']
+    paths:
+      - 'kernel/**'
+      - 'setup/**'
+      - 'driver/audio/**'
+      - 'driver/umd/**'
+      - 'tests/x64/kernel/**'
+      - 'tests/guest/**'
+      - 'scripts/test_x64_x86.sh'
+      - 'scripts/test_x64_kernel.sh'
+      - 'scripts/install_x64.sh'
+      - 'launch/entry.sh'
+      - '.github/workflows/webnt-32bit.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: webnt-32bit-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  programs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update -q
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -y -q ninja-build gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 ccache
+          pip install --break-system-packages -q ziglang==0.17.0 pillow
+          printf '#!/bin/sh\nexec python3 -m ziglang "$@"\n' | sudo tee /usr/local/bin/zig >/dev/null
+          sudo chmod +x /usr/local/bin/zig
+          sudo sysctl kernel.yama.ptrace_scope=0  # Windows' processes read each other's memory
+          sudo scripts/local/tzdata.py /system/usr/share/zoneinfo/tzdata
+      - uses: actions/cache@v4  # what the compilers made of our own sources
+        with:
+          path: |
+            ~/.cache/zig
+            ~/.cache/ccache
+          key: webnt-compilers-32-${{ github.sha }}
+          restore-keys: |
+            webnt-compilers-32-
+            webnt-compilers-
+      - name: Begin to download Windows from Microsoft
+        run: |
+          nohup python3 launch/fetch.py en-us /tmp/windows.esd > /tmp/fetch.txt 2>&1 &
+          echo $! > /tmp/fetch.pid
+      - name: Kernel, and programs of our own
+        env:
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+        run: ./scripts/test_x64_kernel.sh
+      - name: Shell and drivers
+        run: ./scripts/build_shell.sh x86_64 && ./scripts/build_driver.sh
+      - name: Get Windows from Microsoft
+        run: |
+          wait_for=$(cat /tmp/fetch.pid)
+          while kill -0 "$wait_for" 2>/dev/null; do sleep 1; done
+          python3 launch/fetch.py en-us /tmp/windows.esd > /tmp/again.txt || { cat /tmp/again.txt; exit 1; }
+      - name: Install it
+        run: |
+          ./scripts/install_x64.sh /tmp/windows.esd pnt
+          du -sm pnt/rootfs pnt/rootfs/Windows/SysWOW64 pnt/rootfs/Windows/Microsoft.NET/Framework
+      - name: The same part, added to a Windows that was installed without
+        run: |
+          (cd pnt/rootfs && rm -rf Windows/SysWOW64 Windows/Microsoft.NET/Framework && find . -type f | sort > /tmp/without.txt)
+          cp launch/entry.sh pnt/
+          WEBNT_DATA=$PWD/pnt WEBNT_HOST=/nonexistent WEBNT_IMAGE=/tmp/windows.esd pnt/entry.sh x86
+          (cd pnt/rootfs && find . -type f | sort | comm -13 /tmp/without.txt - | cut -d/ -f2-4 | uniq -c)
+          ./scripts/install_x64.sh --drivers-only pnt
+          rm /tmp/windows.esd
+      - name: Console programs
+        run: ./scripts/test_x64_x86.sh pnt console
+      - name: The kernel's tests as 32-bit programs
+        if: success() || failure()
+        run: |
+          sudo prlimit --pid $$ --nice=40
+          ./scripts/test_x64_x86.sh pnt guest
+      - name: On the desktop
+        if: success() || failure()
+        run: |
+          export WEBNT_PASSWORD=$(openssl rand -hex 12)
+          echo "::add-mask::$WEBNT_PASSWORD"
+          WEBNT_SESSION=test nohup ./scripts/run_desktop_x64.sh pnt --port 8080 > pnt/out/gateway.txt 2>&1 &
+          for _ in $(seq 60); do curl -sfo /dev/null http://127.0.0.1:8080/ && break; sleep 0.5; done
+          ./scripts/desktop_picture.py test pnt/out/desktop.png --wait 90
+          ./scripts/test_x64_x86.sh pnt desktop || { ./scripts/crashes_x64.sh pnt/out/desktop.log; tail -150 pnt/out/desktop.log | cut -c1-300; exit 1; }
+          ./scripts/crashes_x64.sh pnt/out/desktop.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: webnt-32bit-logs
+          path: pnt/out/
+          if-no-files-found: warn
+          retention-days: 7

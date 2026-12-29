@@ -6,24 +6,36 @@
 
 dockerNT는 사용자 모드 NT 커널입니다. Windows 자체 DLL의 시스템 호출에 응답하며, 수정하지 않은 x64 프로그램을 프로세서에서 직접 실행합니다.
 
-![데스크톱의 작업 관리자와 파일 탐색기](../images/desktop.jpg)
+![작업 표시줄과 시작](../images/desktop.jpg)
 
 ## 특징
 
-- **가상 머신이 필요 없습니다.** KVM, `--privileged`, root 권한 없이 일반 컨테이너에서 실행됩니다.
-- **세 가지 실행 방법.** Docker, Linux 또는 WSL 2에서 직접 실행, 컨테이너 이미지를 받는 클라우드 플랫폼.
-- **모든 것을 브라우저에서.** 설치, 데스크톱, 소리, 전체 화면까지 지원하며 데스크톱 크기는 창에 맞춰집니다.
-- **내 그래픽 카드로 그립니다.** Edge, Chrome처럼 Direct3D 11을 쓰는 프로그램은 페이지를 연 기기의 그래픽 카드로 WebGPU를 통해 그릴 수 있습니다. WebGPU가 없으면 프로세서가 그립니다.
-- **세 가지 Windows 원본.** Microsoft 다운로드, 내 컴퓨터의 Windows(읽기만 함), 직접 준비한 ISO, ESD, WIM 파일.
-- **Microsoft 파일은 들어 있지 않습니다.** Windows 11 라이선스가 필요합니다.
+- **가상 머신 없음.** KVM, `--privileged`, root 없이 일반 컨테이너로 실행됩니다. 64비트와 32비트 프로그램이 실행됩니다.
+- **세 가지 실행 방법.** Docker, Linux 또는 WSL 2에서 직접, 또는 컨테이너 이미지를 받는 클라우드.
+- **Windows 11 작업 표시줄과 시작 메뉴** 를 페이지에서 제공합니다. 창 미리 보기, 소리, 전체 화면을 지원하고 화면 크기와 선명도를 따릅니다.
+- **프로그램마다 탭.** 각 프로그램을 별도의 브라우저 탭으로 열고 앱으로 설치할 수 있습니다.
+- **휴대폰과 태블릿.** 최대 10손가락 멀티터치. 플로팅 볼에서 터치 키보드, 연결, GPU, 데이터 사용량을 확인합니다.
+- **느린 회선 대응.** 동영상 디코딩과 드래그 중인 창 합성은 브라우저가 맡고, 소리와 입력은 별도 연결을 쓰며 가능하면 UDP입니다.
+- **내 그래픽 카드로 그리기.** Edge, Chrome 같은 Direct3D 11 프로그램은 WebGPU로 브라우저를 연 기기의 GPU를 쓸 수 있습니다.
+- **공용 모드.** 기본은 꺼짐. 모두 떠나면 Windows가 원래 상태로 돌아갑니다.
+- **Windows 원본 세 가지.** Microsoft 다운로드, 내 컴퓨터의 Windows(읽기만), 또는 ISO·ESD·WIM 파일.
+- **Microsoft 파일은 포함되지 않습니다.** Windows 11 라이선스가 필요합니다.
 
-| Edge | |
+**개발 버전에 있고 다음 릴리스에 포함:** 설정 페이지, TURN 중계와 UDP/TCP 선택, 약한 회선에서 프레임보다 화질을 먼저 낮추기, 실험 기능인 그리기 명령 전송.
+
+| 프로그램마다 탭 | 설정(다음 릴리스) |
 | --- | --- |
-| ![페이지를 표시하는 Microsoft Edge](../images/edge.jpg) | 지금까지 시험한 프로그램: Edge, Chrome, 파일 탐색기, 메모장, 작업 관리자, `cmd.exe` |
+| ![프로그램마다 탭](../images/programs.jpg) | ![설정(다음 릴리스)](../images/settings.jpg) |
+
+| Edge | 플로팅 볼 |
+| --- | --- |
+| ![Edge](../images/edge.jpg) | <img src="../images/ball.jpg" alt="플로팅 볼" width="220"> |
+
+지금까지 확인: Edge, Chrome, 탐색기, 메모장, 작업 관리자, `cmd.exe`
 
 ## 설치
 
-x64 프로세서, 메모리 4 GB, 약 15 GB의 여유 공간이 필요합니다. [릴리스](https://github.com/MCHyperCubeDev/DockerNT/releases)에서 `dockernt-1.0.0-x64.zip`을 받아 압축을 풉니다.
+x64 프로세서, 메모리 4 GB, 약 15 GB의 여유 공간이 필요합니다. [릴리스](https://github.com/MCHyperCubeDev/DockerNT/releases)에서 `dockernt-1.0.1-x64.zip`을 받아 압축을 풉니다.
 
 ### Windows
 
@@ -43,7 +55,7 @@ bash dockernt.sh --direct   # Docker 없이 실행
 ```sh
 docker run -d --name dockernt -p 127.0.0.1:8080:8080 -v dockernt:/data \
   --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges \
-  -e DOCKERNT_PASSWORD='...' ghcr.io/mchypercubedev/dockernt:1.0.0
+  -e DOCKERNT_PASSWORD='...' ghcr.io/mchypercubedev/dockernt:1.0.1
 ```
 
 그런 다음 <http://127.0.0.1:8080>을 엽니다.
@@ -52,7 +64,7 @@ docker run -d --name dockernt -p 127.0.0.1:8080:8080 -v dockernt:/data \
 
 | 항목 | 값 |
 | --- | --- |
-| 이미지 | `ghcr.io/mchypercubedev/dockernt:1.0.0` |
+| 이미지 | `ghcr.io/mchypercubedev/dockernt:1.0.1` |
 | 포트 | `8080` (HTTP와 WebSocket) |
 | 데이터 폴더 | `/data`, 15 GB |
 | 메모리 | 4 GB |
@@ -66,15 +78,20 @@ docker run -d --name dockernt -p 127.0.0.1:8080:8080 -v dockernt:/data \
 
 - 다른 명령은 `stop`(중지), `reinstall`(재설치), `uninstall`(삭제)입니다. 예: `dockernt.cmd stop`
 - **업데이트:** 시작 창을 닫고 새 버전을 기존 폴더에 덮어쓴 뒤 다시 시작합니다. 클라우드에서는 이미지 태그를 바꿉니다. 설치된 Windows는 유지됩니다.
-- **GPU 사용 확인:** 포인터를 페이지 위쪽 가운데로 옮기면 막대에 표시됩니다. 또는 데스크톱의 Edge에서 `edge://gpu`를 엽니다. `PocketNT Graphics`는 내 그래픽 카드, `Microsoft Basic Render Driver`나 “Software only”는 프로세서입니다. 변경한 뒤에는 Edge를 다시 여세요. 주소 끝에 `?gpu=0`을 붙이면 꺼집니다.
+- **GPU 사용 확인:** 페이지 가장자리의 볼을 클릭하면 열리는 창에 표시됩니다. 또는 데스크톱의 Edge에서 `edge://gpu`를 엽니다. `dockerNT Graphics`는 내 그래픽 카드, `Microsoft Basic Render Driver`나 “Software only”는 프로세서입니다. 변경한 뒤에는 Edge를 다시 여세요. 주소 끝에 `?gpu=0`을 붙이면 꺼집니다.
 
 [자세한 설명(영어)](../run-x64.md)
 
 ## 제한 사항
 
-- 32비트 프로그램과 스토어 앱은 실행되지 않고, Direct3D 12는 그래픽 카드를 쓰지 못합니다. 녹음은 무음입니다.
-- WebGPU 그리기는 소프트웨어 어댑터로만 시험했으며 실제 그래픽 카드에서는 아직 확인하지 않았습니다.
+- 스토어 앱은 실행되지 않고, Direct3D 12는 그래픽 카드를 쓰지 못합니다. 녹음은 무음입니다.
+- WebGPU 그리기는 주로 소프트웨어 어댑터로 시험했으며 실제 GPU와 휴대폰에서는 거의 시험하지 않았습니다.
+- 1.0.1에서는 UDP 연결 중 동영상이 끊길 수 있습니다. 주소에 `?udp=0`을 붙이세요.
 - 파일 권한 같은 Windows 자체의 보안 경계는 내부에서 강제되지 않습니다. 신뢰할 수 없는 것은 열지 마세요. 직접 실행하면 프로그램이 내 파일에 접근할 수 있고, Docker에서는 컨테이너 안만 접근합니다.
+
+## 추천: WinUIonWeb
+
+dockerNT의 웹 페이지(로그인, 설치, 설정, 플로팅 볼)는 Furry-Xiyi의 [WinUIonWeb](https://github.com/Furry-Xiyi/WinUIonWeb)으로 만들었습니다. Vue용 WinUI 3 컨트롤(아크릴 지원, MIT 라이선스)입니다. 웹 앱에 Windows 11 느낌을 주고 싶다면 사용해 보고 별을 눌러 주세요.
 
 ## 더 보기
 

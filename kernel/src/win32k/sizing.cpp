@@ -14,16 +14,45 @@ static u64 send_rect(Call& c, Window* w, u32 msg, u64 wp, Rect& r) {
     return res;
 }
 
+// Tells the display which window is dragged (host.cpp: Lift), until this ends, however it does.
+struct Dragged {
+    u64 hwnd;
+    void at(bool follows, i32 grab_x, i32 grab_y) {
+        Display& d = display();
+        d.moving = hwnd;
+        d.follows = follows;
+        d.grab_x = grab_x;
+        d.grab_y = grab_y;
+        d.ev.notify_all();
+    }
+    ~Dragged() {
+        if (display().moving != hwnd) return;
+        display().moving = 0;
+        display().ev.notify_all();
+    }
+};
+
 // hit: HTCAPTION 2 moves; HTLEFT 10 ... HTBOTTOMRIGHT 17 size.
 void move_size_loop(Call& c, Window* w, u32 hit, bool keyboard, u64 from) {
     u64 h = w->hwnd;
     Queue& q = queue_of(w->tid);
+    // A program may ask for it when the button is up again, after a tap on the title bar that it draws. Windows does nothing
+    // then. Here the window would go along with the pointer, and have the mouse to itself, with no button to end it.
+    if (!keyboard && !(q.keys[1] & 0x80)) return;
     i32 sx, sy;
     if (keyboard) set_cursor_pos((w->rect().left + w->rect().right) / 2, w->rect().top + dp(12));
     cursor_pos(sx, sy);
-    if (!keyboard) {  // where the button went down; the pointer may be further by now
-        sx = static_cast<i16>(from);
-        sy = static_cast<i16>(from >> 16);
+    // Where the button went down; the pointer may be further by now. That is the place in the command, unless a program that draws
+    // its own title bar has given the command: Qt with 0 for it and LINE with -1. Then it is where the message that the program
+    // handles found the pointer. Chrome may have got the next one by now, but its command says the right place.
+    const i32 at_x = static_cast<i16>(from), at_y = static_cast<i16>(from >> 16);
+    const Rect& in = w->rect();
+    if (!keyboard && static_cast<u32>(from) && static_cast<u32>(from) != ~0u && at_x >= in.left && at_x < in.right && at_y >= in.top && at_y < in.bottom) {
+        sx = at_x;
+        sy = at_y;
+    } else if (!keyboard && (q.last.x || q.last.y)) {
+        sx = q.last.x;
+        sy = q.last.y;
     }
     bool move = hit == 2;
     if (move && (w->style() & WS_MINIMIZE)) return;
@@ -38,6 +67,7 @@ void move_size_loop(Call& c, Window* w, u32 hit, bool keyboard, u64 from) {
     q.move_size = h;
     send_message(c, w, 0x231 /*WM_ENTERSIZEMOVE*/, 0, 0);
     bool moved = false, cancelled = false;
+    Dragged dragged{h};
     while (window(h) && q.capture == h) {
         Msg m;
         if (!next_message(c, q, 0, 0, 0, true, m)) {
@@ -100,14 +130,23 @@ void move_size_loop(Call& c, Window* w, u32 hit, bool keyboard, u64 from) {
                 if (bottom) r.bottom = std::clamp(r.bottom + dy, r.top + mm.min_track[1], r.top + mm.max_track[1]);
             }
             if (r.left != now.left || r.top != now.top || r.right != now.right || r.bottom != now.bottom) {
+                const Rect wanted = r;
                 static const u8 edge[] = {1, 2, 3, 4, 5, 6, 7, 8};  // WMSZ_* for HTLEFT..HTBOTTOMRIGHT
                 send_rect(c, w, move ? 0x216 /*WM_MOVING*/ : 0x214 /*WM_SIZING*/, move ? 9 : edge[(hit - 10) & 7], r);
                 if (w->dead) return;
                 now = r;
-                Rect pc = w->child() && w->parent() ? w->parent()->client() : Rect{};
-                set_window_pos(c, w, 0, r.left - pc.left, r.top - pc.top, r.width(), r.height(), 0x14 | (move ? 1 : 0));
+                const Rect at = to_parent(w, r);
+                // Nobody is to see it between two sizes, with a part that is still blank. A program that is slow does not
+                // stop the picture for long.
+                if (!move) display().not_before = now_ms() + 100;
+                set_window_pos(c, w, 0, at.left, at.top, r.width(), r.height(), 0x14 | (move ? 1 : 0));
+                if (!move && !w->dead) update_now(c, w);
+                if (!move) {
+                    display().not_before = 0;
+                    display().ev.notify_all();
+                }
                 if (w->dead) return;
-                if (!move) update_now(c, w);
+                if (move && w->top_level()) dragged.at(!keyboard && m.message != 0x100 && w->rect().left == wanted.left && w->rect().top == wanted.top, start.left - sx, start.top - sy);
             }
             if (done) break;
             continue;
@@ -120,8 +159,8 @@ void move_size_loop(Call& c, Window* w, u32 hit, bool keyboard, u64 from) {
     if (!again) return;
     if (q.capture == h) set_capture(q, 0);
     if (cancelled && moved) {
-        Rect pc = w->child() && w->parent() ? w->parent()->client() : Rect{};
-        set_window_pos(c, w, 0, start.left - pc.left, start.top - pc.top, start.width(), start.height(), 0x14);
+        const Rect at = to_parent(w, start);
+        set_window_pos(c, w, 0, at.left, at.top, start.width(), start.height(), 0x14);
     }
     if (!w->dead) send_message(c, w, 0x232 /*WM_EXITSIZEMOVE*/, 0, 0);
 }

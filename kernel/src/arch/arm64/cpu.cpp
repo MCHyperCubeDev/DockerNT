@@ -13,7 +13,10 @@
 #include "../../image.hpp"
 #include "../../log.hpp"
 #include "../../oldcpu.hpp"
+#include "../../syscall.hpp"
+#include "../../boot.hpp"
 #include "../../thread.hpp"
+#include "../../unaligned.hpp"
 #include "../../vm.hpp"
 #include "../syscall_stubs.hpp"
 
@@ -109,6 +112,18 @@ void hide_service(u64, u32) {}  // the number is in the instruction, where Linux
 std::optional<u32> service_of_trap(const ucontext_t* uc) { return arm64_service(*gp<u32>(pc(uc) - 4)); }
 
 void own_teb(u64) {}  // it is in x18, which enter() sets
+void leave_teb(u64) {}
+
+void on_signal(int sig, void (*handler)(int, siginfo_t*, void*), int flags) {
+    struct sigaction sa{};
+    sa.sa_flags = SA_SIGINFO | flags;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_sigaction = handler;
+    sigaction(sig, &sa, nullptr);
+}
+
+bool to_x86(const Context&, u8*) { return false; }  // the translator has them
+bool from_x86(const u8*, Context&) { return false; }
 
 void enter(const Start& s) {
     u64 regs[33] = {};
@@ -187,8 +202,6 @@ NTSTATUS go_to_callback(Start& s, u64 below, u32 api, const void* in, u32 len) {
 // The return address of a guest_call: hands x0 back through NtCallbackReturn.
 static u64 guest_return_stub() {
     static u64 stub = [] {
-        u64 svc = pe_export(g_ntdll.base, "NtCallbackReturn");
-        if (!svc) fatal("ntdll has no NtCallbackReturn");
         u64 base = 0, size = kPage;
         auto& as = AddressSpace::get();
         if (!nt_success(as.allocate(base, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)))
@@ -198,8 +211,7 @@ static u64 guest_return_stub() {
         p[1] = 0x910003E0;  // mov x0, sp
         p[2] = 0xD2800101;  // mov x1, #8
         p[3] = 0xD2800002;  // mov x2, #0
-        while ((*gp<u32>(svc) & 0xFFE0001F) != 0xD4000001) svc += 4;  // in an x64 program the stub makes a frame first
-        p[4] = *gp<u32>(svc);  // svc #NtCallbackReturn
+        p[4] = 0xD4000001 | syscall_number("NtCallbackReturn") << 5;  // svc. Not read from ntdll: programs put hooks there
         p[5] = 0xD4200000;  // brk #0
         // An x64 function returns to p[7], with its result in rax. The translator only goes back to what follows a call.
         p[6] = 0xD63F0200;  // blr x16
@@ -243,8 +255,9 @@ void go_to_function(Start& s, u64 below, u64 fn, std::initializer_list<u64> args
 
 // ---- faults ---------------------------------------------------------------------------------
 
-// The translator keeps x64's memory order with ARM64's ordered loads and stores, which need aligned addresses where x64
-// does not. Done here, such an access costs one signal, and not a round through the program's exception handling.
+// The translator keeps x64's memory order with ARM64's ordered loads and stores, and does x64's exchanges with ARM64's atomic
+// instructions. Both need aligned addresses where x64 does not. Done here, such an access costs one signal, and not a round
+// through the program's exception handling.
 static bool run_unaligned(ucontext_t* uc) {
     auto& m = uc->uc_mcontext;
     const u32 w = *gp<u32>(m.pc), size = w >> 30, n = w >> 5 & 31, t = w & 31;
@@ -261,7 +274,7 @@ static bool run_unaligned(ucontext_t* uc) {
         load = opc != 0, is_signed = opc > 1, wide = opc != 3;
         off = static_cast<i64>(static_cast<u64>(w >> 12 & 0x1FF) << 55) >> 55;
     } else {
-        return false;
+        return has_detour(m.pc) || run_unaligned_atomic(uc);
     }
     const u64 at = (n == 31 ? m.sp : m.regs[n]) + static_cast<u64>(off), bytes = 1ull << size;
     auto& as = AddressSpace::get();
@@ -278,6 +291,7 @@ static bool run_unaligned(ucontext_t* uc) {
         std::atomic_thread_fence(std::memory_order_release);
         std::memcpy(gp<void>(at), &v, bytes);
     }
+    if (g_ec) unaligned_again(m.pc);
     m.pc += 4;
     return true;
 }
@@ -285,22 +299,18 @@ static bool run_unaligned(ucontext_t* uc) {
 // x64's locked instructions work at any address, ARM64's atomic ones only within 16 bytes. Where one would reach beyond, the
 // translator asks the kernel, with brk #0xF800 + log2 of the size: x0 is the address, and the new value is
 // ((old & ~x4) ^ x3) + x2, or with x1 = 1, x2 if the old one is x3. The old value goes back in x0, or the new one with
-// x1 = 2. (Seen by running each of them.) They exclude each other; other instructions see the two halves change one after
-// the other.
+// x1 = 2. (Seen by running each of them.)
 static bool run_split_lock(ucontext_t* uc, u32 size) {
-    static std::atomic_flag busy;
     auto& r = uc->uc_mcontext.regs;
     const u64 at = r[0], bytes = 1ull << size;
     if (!AddressSpace::get().writable(at, bytes)) return false;
     u64 old = 0;
-    while (busy.test_and_set(std::memory_order_acquire)) sched_yield();
+    SplitLock lock;
     std::memcpy(&old, gp<void>(at), bytes);
     const u64 mask = ~0ull >> (64 - 8 * bytes);
     const bool differs = r[1] == 1 && old != (r[3] & mask);
     const u64 now = r[1] == 1 ? r[2] : ((old & ~r[4]) ^ r[3]) + r[2];
     if (!differs) std::memcpy(gp<void>(at), &now, bytes);
-    std::atomic_thread_fence(std::memory_order_seq_cst);
-    busy.clear(std::memory_order_release);
     r[0] = r[1] == 2 ? now & mask : old;
     uc->uc_mcontext.pc += 4;
     return true;
@@ -338,7 +348,9 @@ static bool emulate_sysreg(ucontext_t* uc) {
     if (op != 0xD5300000) return false;  // MRS
     u64 value;
     switch (sysreg) {
-        case 0x5CE8:  // PMCCNTR_EL0 (S3_3_C9_C13_0): virtual count stands in for the cycle counter
+        case 0x5CE8:  // PMCCNTR_EL0 (S3_3_C9_C13_0), the cycle counter: 2 GHz, as the cycles of threads and processes are
+            value = interrupt_time_100ns() * 200;
+            break;
         case 0x5F01:  // CNTPCT_EL0 (S3_3_C14_C0_1): some kernels restrict physical counter access
         case 0x5F02:  // CNTVCT_EL0 (S3_3_C14_C0_2)
             asm volatile("mrs %0, cntvct_el0" : "=r"(value));
@@ -382,14 +394,59 @@ void resume_stand(const Fault& f) {
     }
 }
 
+// A program may hand a service an address where it has no memory. Windows answers with STATUS_ACCESS_VIOLATION, and the
+// program goes on. The services here read and write such addresses directly, with locks held and objects half made, so
+// they cannot be left in the middle: the access is passed over instead, as if there were zeros, the service comes to its
+// end, and dispatch_syscall gives the answer. Exclusive and atomic accesses are not passed over.
+bool pass_over(ucontext_t* uc, u64 addr) {
+    Thread* th = t_self;
+    if (!th || !th->in_call.load() || th->bad_pointer >= 100000) return false;  // a service that does not end by itself
+    auto& m = uc->uc_mcontext;
+    const u32 w = *gp<u32>(m.pc), size = w >> 30, n = w >> 5 & 31, t = w & 31;
+    const bool vector = w >> 26 & 1;
+    i64 step = 0;  // what the address register moves by
+    bool load = false;
+    u32 t2 = 31;
+    bool pair = false;
+    if ((w & 0xFFFFFFE0) == 0xD50B7420) {  // DC ZVA, of memset
+    } else if ((w & 0x3A000000) == 0x28000000) {  // LDP, STP
+        load = w >> 22 & 1, pair = true, t2 = w >> 10 & 31;
+        const u32 scale = vector ? 2 + size : 2 + (size >> 1);
+        if (w >> 23 & 1) step = (static_cast<i64>(static_cast<u64>(w >> 15 & 0x7F) << 57) >> 57) * (i64{1} << scale);
+    } else if ((w & 0x3B000000) == 0x39000000 || (w & 0x3B200000) == 0x38000000 || (w & 0x3B200C00) == 0x38200800) {
+        const u32 opc = w >> 22 & 3;
+        load = vector ? opc & 1 : opc != 0;
+        if ((w & 0x3B200400) == 0x38000400) step = static_cast<i64>(static_cast<u64>(w >> 12 & 0x1FF) << 55) >> 55;
+    } else if ((w & 0x3FBFFC00) == 0x089FFC00) {  // STLR, LDAR
+        load = w >> 22 & 1;
+    } else {
+        return false;
+    }
+    if (load && vector) {
+        auto* f = fpsimd_of(uc);
+        if (!f) return false;
+        f->vregs[t] = 0;
+        if (pair) f->vregs[t2] = 0;
+    } else if (load) {
+        if (t != 31) m.regs[t] = 0;
+        if (t2 != 31) m.regs[t2] = 0;
+    }
+    if (step) (n == 31 ? m.sp : m.regs[n]) += static_cast<u64>(step);
+    if (!th->bad_pointer++)
+        PN_INFO("[syscall] no memory at %llx, which a service was given (pc=%llx lr=%llx)", (unsigned long long)addr, (unsigned long long)m.pc, (unsigned long long)m.regs[30]);
+    m.pc += 4;
+    return true;
+}
+
 bool take_over(ucontext_t* uc, Fault& f) {
-    if (g_ec && f.sig == SIGBUS && f.code == BUS_ADRALN && run_unaligned(uc)) return true;
+    if ((g_ec || g_wow) && f.sig == SIGBUS && f.code == BUS_ADRALN && run_unaligned(uc)) return true;
     if (f.sig != SIGILL) return false;
     Stand s;
     if (sigsetjmp(s.back, 0) == 0) {
         t_stand = &s;
         const bool done = run_atomic(uc);
         t_stand = nullptr;
+        if (done && g_verbose >= 3) logf("[trap] an atomic instruction, from %llx", (unsigned long long)link(uc));
         if (done || emulate_sysreg(uc)) return true;
     } else {
         t_stand = nullptr;
@@ -398,12 +455,13 @@ bool take_over(ucontext_t* uc, Fault& f) {
     }
     const u64 at = pc(uc);
     if (!AddressSpace::get().readable(at, 4)) return false;
-    if (g_ec && (*gp<u32>(at) & ~31u) == 0xD5384240) {  // mrs xN, CurrentEL
+    // mrs xN, CurrentEL: Windows answers 0. Its own libraries ask as they start, and would handle the exception, but
+    // a program that hears of every exception first, such as Java, takes it for its end.
+    if ((*gp<u32>(at) & ~31u) == 0xD5384240) {
         if (const u32 r = *gp<u32>(at) & 31; r != 31) uc->uc_mcontext.regs[r] = 0;
         uc->uc_mcontext.pc += 4;
         return true;
     }
-    // Windows' own libraries try one as they start (CurrentEL), and handle it.
     if (g_verbose >= 2) logf("[exception] illegal instruction %08x at pc=%llx", *gp<u32>(at), (unsigned long long)at);
     return false;
 }
@@ -428,13 +486,13 @@ bool trap(ucontext_t* uc, const Fault&, ExceptionRecord& rec) {
         uc->uc_mcontext.pc += 4;
     } else if (imm == 0xF002) {
         rec.ExceptionCode = 0xC0000420;  // STATUS_ASSERTION_FAILURE
-    } else if (g_ec && imm >= 0xF800 && imm <= 0xF803) {
+    } else if ((g_ec || g_wow) && imm >= 0xF800 && imm <= 0xF803) {
         if (run_split_lock(uc, imm & 3)) return true;
         rec.ExceptionCode = st::ACCESS_VIOLATION;
         rec.NumberParameters = 2;
         rec.ExceptionInformation[0] = 1;
         rec.ExceptionInformation[1] = uc->uc_mcontext.regs[0];
-    } else if (g_ec && imm != 0xF000) {  // the translator has some of its own, which are no breakpoints
+    } else if ((g_ec || g_wow) && imm != 0xF000) {  // the translator has some of its own, which are no breakpoints
         rec.ExceptionCode = st::ILLEGAL_INSTRUCTION;
     } else {
         rec.ExceptionCode = st::BREAKPOINT;
@@ -467,6 +525,22 @@ void log_registers(const ucontext_t* uc) {
         logf("  x%-2d %016llx %016llx %016llx %016llx", r, (unsigned long long)m.regs[r],
              (unsigned long long)m.regs[r + 1], (unsigned long long)(r + 2 < 31 ? m.regs[r + 2] : 0),
              (unsigned long long)(r + 3 < 31 ? m.regs[r + 3] : 0));
+    if (g_wow) {
+        u64 esp = m.regs[28];  // xtajit.dll has ESP there; in a system call it is in what wow64.dll keeps
+        if (const u64 cpu = t_self && t_self->teb ? *gp<u64>(t_self->teb + 0x1488) : 0; (esp < 0x10000 || esp >> 32 || !AddressSpace::get().readable(esp, 0x800)) && cpu)
+            esp = *gp<u32>(cpu + 4 + 0xC4);
+        std::string calls;  // what may be return addresses
+        for (u32 i = 0, n = 0; i < 0x400 && n < 48; ++i) {
+            if (!(i & 0x3F) && !AddressSpace::get().readable(esp + i * 4, 0x100)) break;
+            const u32 v = gp<u32>(esp)[i];
+            MemInfo at;
+            if (v < 0x10000 || !AddressSpace::get().query(v, at) || !(at.Protect & 0xF0)) continue;
+            char one[16];
+            std::snprintf(one, sizeof one, " %x", v);
+            calls += one, ++n;
+        }
+        logf("  32-bit: esp=%llx, calls%s", (unsigned long long)esp, calls.c_str());
+    }
 }
 
 // The memory x0, x1, x19 and x20 point at (often the object being worked on).

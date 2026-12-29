@@ -1,7 +1,9 @@
 // Messages: sending, thread queues, input and activation, timers, GetMessage.
 #include <algorithm>
 #include <cstring>
+#include <optional>
 
+#include "narrow.hpp"
 #include "../boot.hpp"
 #include "../log.hpp"
 #include "../nls.hpp"
@@ -15,7 +17,7 @@ namespace {
 
 constexpr u32 WM_QUIT = 0x12, WM_PAINT = 0x0F, WM_TIMER = 0x113, WM_SYSTIMER = 0x118;
 constexpr u32 QS_INPUT = 0x7, QS_POSTMESSAGE = 0x8, QS_TIMER = 0x10, QS_PAINT = 0x20, QS_SENDMESSAGE = 0x40,
-              QS_ALLPOSTMESSAGE = 0x100;
+              QS_ALLPOSTMESSAGE = 0x100, QS_RAWINPUT = 0x400;
 
 // CLIENTTHREADINFO, which user32 reads for GetFocus, GetActiveWindow, GetInputState.
 namespace cti {
@@ -74,8 +76,8 @@ u32 self(Call& c) { return static_cast<u32>(c.th->tid); }
 u32 queue_bits(Queue& q) {
     u32 b = 0;
     if (!q.posted.empty() || q.quit) b |= QS_POSTMESSAGE | QS_ALLPOSTMESSAGE;
-    if (!q.input.empty()) b |= QS_INPUT;
-    if (!q.sent.empty()) b |= QS_SENDMESSAGE;
+    if (!q.input.empty()) b |= QS_INPUT | QS_RAWINPUT;
+    if (!q.sent.empty() || !q.ll_keys.empty()) b |= QS_SENDMESSAGE;
     if (q.paint_pending) b |= QS_PAINT;
     u64 t = now_ms();
     for (auto& tm : q.timers)
@@ -137,6 +139,7 @@ void process_gone(u32 pid) {
     menus_gone(pid);
     cursors_gone(pid);
     accels_gone(pid);
+    mode_gone(pid);
 }
 
 // Programs read the foreground window from shared memory.
@@ -188,6 +191,27 @@ static void sync_cti(Call& c, Queue& q) {
     *gp<u64>(q.cti + cti::hwndFocus) = q.focus;
     *gp<u64>(q.cti + cti::hwndActive) = q.active;
     *gp<u32>(q.cti + cti::fsWakeBits) = queue_bits(q) | (q.timers.empty() ? 0 : QS_TIMER);
+}
+
+// The table of the 32-bit ntdll, which has as wide entries: where DefWindowProc is the second, the fifth and the sixth.
+static u64 table32(const char* def) {
+    const u32 proc = static_cast<u32>(pe_export(g_ntdll32, def));
+    const u64 end = g_ntdll32 + 0x4000;
+    for (u64 at = g_ntdll32 + 0x1000; proc && at < end; at += 8)
+        if (*gp<u64>(at) == proc && *gp<u64>(at + 0x18) == proc && *gp<u64>(at + 0x20) == proc) return at - 8;
+    logf("[win32k] %s is in no table", def);
+    return 0;
+}
+
+void find_narrow_procedures() {
+    g_pfn_a = table32("NtdllDefWindowProc_A"), g_pfn_w = table32("NtdllDefWindowProc_W");
+    if (!g_pfn_a || !g_pfn_w) return;
+    // The same addresses: the 32-bit ntdll.dll is at the same place in every process, and nobody else reads these.
+    const u64 psi = server_info();
+    std::memcpy(gp<void>(psi + srv::apfnClientA), gp<void>(g_pfn_a), 24 * 8);
+    std::memcpy(gp<void>(psi + srv::apfnClientW), gp<void>(g_pfn_w), 24 * 8);
+    std::memcpy(gp<void>(psi + srv::apfnClientWorker), gp<void>(g_pfn_w + 24 * 8), 11 * 8);
+    std::memcpy(gp<void>(psi + srv::apfnClientNtdll), gp<void>(g_pfn_w + 24 * 8), 18 * 8);
 }
 
 u64 client_pfn(Call& c, int index, bool ansi) {
@@ -257,6 +281,7 @@ static u64 call_window(Call& c, Window* w, u32 msg, u64 wp, u64 lp) {
 
 u64 call_client_proc(Call& c, Window* w, u64 proc, bool ansi, u32 msg, u64 wp, u64 lp) {
     u64 pfn = client_pfn(c, PFN_DispatchMessage, ansi);
+    const Narrow narrow(msg, wp, lp);
     struct {
         u64 pwnd;
         u32 msg, pad;
@@ -278,6 +303,7 @@ u64 call_client_proc(Call& c, Window* w, u64 proc, bool ansi, u32 msg, u64 wp, u
 
 void receive_sent(Call& c, Queue& q) {
     q.looked = now_ms();
+    if (!q.ll_keys.empty()) deliver_ll_keys(c, q);
     while (!q.sent.empty()) {
         Sent* s = q.sent.front();
         q.sent.pop_front();
@@ -545,11 +571,7 @@ void post_thread_message(u32 tid, u32 msg, u64 wp, u64 lp) {
 
 // ---- input --------------------------------------------------------------------------------
 
-namespace {
-
-u32 g_beeps = 0;
-
-void touch_does(Window* w, u64 hit, i32 x, i32 y) {
+bool drags(Window* w, u64 hit) {
     // A finger that moves scrolls, but not where there is something to take hold of.
     // The last one is PocketNT's viewer of pictures, where a swipe is to the next one.
     static const char16_t* const kHandles[] = {u"msctls_trackbar32", u"SysHeader32", u"ScrollBar", u"SysTabControl32", u"PntPictures"};
@@ -559,11 +581,72 @@ void touch_does(Window* w, u64 hit, i32 x, i32 y) {
     if (w->top()->cls && str(w->top()->cls->name) == u"Progman") drag = true;
     const u32 shape = cursor_shape(input_state().cursor);
     if (shape >= 32642 && shape <= 32646) drag = true;  // the arrows that size and move
+    // A cross, a pen or a pointer that the program has drawn itself: a brush, a hand that takes the page along, a game's.
+    if (shape == 1 || shape == 32515 || shape == 32631) drag = true;
+    return drag;
+}
+
+bool ask_hit(Call& c, Queue& q, Window*& w, i32 x, i32 y, u64& hit) {
+    const u64 point = u64(u32(x) & 0xFFFF) | (u64(u32(y) & 0xFFFF) << 16);
+    for (int guard = 0; guard < 32; ++guard) {
+        hit = send_message(c, w, 0x84 /*WM_NCHITTEST*/, 0, point);
+        if (w->dead) return false;
+        if (static_cast<i32>(hit) != -1) break;  // HTTRANSPARENT: what is behind it
+        Window* p = w->parent();
+        Window* behind = nullptr;
+        for (Window* k = w->next(); k && !behind; k = k->next()) {
+            const Rect& r = k->rect();
+            if (k->visible() && k->tid == q.tid && x >= r.left && x < r.right && y >= r.top && y < r.bottom) behind = k;
+        }
+        if (!behind && p && p != desktop()) behind = p;
+        if (!behind) return false;
+        w = behind;
+    }
+    return true;
+}
+
+namespace {
+
+u32 g_beeps = 0;
+
+void touch_does(Window* w, u64 hit, i32 x, i32 y) {
     Input& in = input_state();
     in.touch_x = x;
     in.touch_y = y;
-    in.touch = drag ? 2 : 1;
+    in.touch = drags(w, hit) ? 2 : 1;
     display().ev.notify_all();
+}
+
+// Finds out where a window can be dragged by, before anybody does. Only the program knows where that is in a caption of its own.
+void feel_for_caption(Call& c, Window* t, i32 y) {
+    if (!t || !display().plans || t->server_proc) return;
+    const Rect r = t->rect();
+    const bool same = t->grabs_w == r.width() && t->grabs_h == r.height();
+    if (same && (y >= r.top + dp(48) || now_ms() - t->grabs_at < 2000)) return;
+    t->grabs_w = r.width(), t->grabs_h = r.height(), t->grabs_at = now_ms();
+    Rect found[Window::kGrabs];
+    u32 n = 0;
+    if (!(t->style() & (WS_MINIMIZE | WS_MAXIMIZE)) && enabled(t)) {
+        const i32 frame = std::max(frame_width(t), 1), step = dp(12), at = r.top + dp(16);
+        const bool ours = t->client().top >= r.top + frame + dp(23);
+        const i32 from = ours ? r.top + frame : r.top + dp(10), to = ours ? from + dp(23) : r.top + dp(24);
+        for (i32 x = r.left + step / 2; x < r.right && n < Window::kGrabs; x += step) {
+            bool caption = (ours ? hit_test(t, x, at) : send_message(c, t, 0x84 /*WM_NCHITTEST*/, 0, u64(u32(x) & 0xFFFF) | (u64(u32(at) & 0xFFFF) << 16))) == 2;
+            if (t->dead) return;
+            for (u32 b : {20u, 9u, 8u})
+                if (const Rect k = button_rect(t, b); x >= k.left && x < k.right && at >= k.top && at < k.bottom) caption = false;
+            if (!caption) continue;
+            const Rect part{x - step / 2 - r.left, from - r.top, x + step / 2 - r.left, to - r.top};
+            if (n && found[n - 1].right == part.left) found[n - 1].right = part.right;
+            else found[n++] = part;
+        }
+    }
+    const bool news = n != t->grab_count || !std::equal(found, found + n, t->grabs, [](const Rect& a, const Rect& b) {
+        return a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom;
+    });
+    std::copy_n(found, n, t->grabs);
+    t->grab_count = n;
+    if (news) display().ev.notify_all();
 }
 
 // The window of a mouse event, and what part of it: asks the windows (WM_NCHITTEST), has a
@@ -599,21 +682,7 @@ bool resolve_mouse(Call& c, Queue& q, Msg& m) {
     }
     u64 hit = 1;
     if (!captured) {
-        for (int guard = 0; guard < 32; ++guard) {
-            hit = send_message(c, w, 0x84 /*WM_NCHITTEST*/, 0, point);
-            if (w->dead) return false;
-            if (static_cast<i32>(hit) != -1) break;  // HTTRANSPARENT: what is behind it
-            Window* p = w->parent();
-            Window* behind = nullptr;
-            for (Window* k = w->next(); k && !behind; k = k->next()) {
-                const Rect& r = k->rect();
-                if (k->visible() && k->tid == q.tid && m.x >= r.left && m.x < r.right && m.y >= r.top && m.y < r.bottom)
-                    behind = k;
-            }
-            if (!behind && p && p != desktop()) behind = p;
-            if (!behind) return false;
-            w = behind;
-        }
+        if (!ask_hit(c, q, w, m.x, m.y, hit)) return false;
         // The frame is drawn here, not by the program: its buttons work even where the theme's own layout
         // of them says caption. Where the client area covers the frame, the program decides.
         const Rect& cr = w->client();
@@ -633,7 +702,7 @@ bool resolve_mouse(Call& c, Queue& q, Msg& m) {
                 if (k->exstyle() & WS_EX_NOPARENTNOTIFY) continue;
                 Rect pc = p->client();
                 send_message(c, p, 0x210 /*WM_PARENTNOTIFY*/, m.message,
-                             u64(u32(m.x - pc.left) & 0xFFFF) | (u64(u32(m.y - pc.top) & 0xFFFF) << 16));
+                             u64(u32(client_x(p, m.x)) & 0xFFFF) | (u64(u32(m.y - pc.top) & 0xFFFF) << 16));
                 if (w->dead) return false;
             }
             Window* t = w->top();
@@ -647,6 +716,10 @@ bool resolve_mouse(Call& c, Queue& q, Msg& m) {
         send_message(c, w, 0x20 /*WM_SETCURSOR*/, w->hwnd, (hit & 0xFFFF) | (u64(m.message) << 16));
         if (w->dead) return false;
         if (!down) touch_does(w, hit, m.x, m.y);
+        if (Window* t = w->top(); m.message == 0x200 && t && t->tid == q.tid) {
+            feel_for_caption(c, t, m.y);
+            if (w->dead) return false;
+        }
         // A program that extends the frame and does not know the button is there would drop the press.
         if (ours && (m.message == 0x201 || m.message == 0x203)) {
             track_button(c, w, static_cast<u32>(hit));
@@ -657,7 +730,7 @@ bool resolve_mouse(Call& c, Queue& q, Msg& m) {
     u32 msg = m.message;
     if (hit == 1) {
         Rect cl = w->client();
-        m.lParam = u64(u32(m.x - cl.left) & 0xFFFF) | (u64(u32(m.y - cl.top) & 0xFFFF) << 16);
+        m.lParam = u64(u32(client_x(w, m.x)) & 0xFFFF) | (u64(u32(m.y - cl.top) & 0xFFFF) << 16);
     } else {
         m.message = msg - 0x200 + 0xA0;
         m.wParam = hit;
@@ -680,19 +753,24 @@ bool resolve_mouse(Call& c, Queue& q, Msg& m) {
 bool take_input(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg& m) {
     for (size_t i = 0; i < q.input.size();) {
         if (q.input[i].raw) {
-            if (!in_range(lo, hi, 0x200, 0x20E) && !in_range(lo, hi, 0xA0, 0xAD)) {
+            const bool finger = pointer_message(q.input[i].message);
+            if (finger ? !in_range(lo, hi, WM_POINTERUPDATE, WM_POINTERLEAVE) : !in_range(lo, hi, 0x200, 0x20E) && !in_range(lo, hi, 0xA0, 0xAD)) {
                 ++i;
                 continue;
             }
             Msg r = q.input[i];
             q.input.erase(q.input.begin() + static_cast<ptrdiff_t>(i));
-            if (!resolve_mouse(c, q, r)) {
+            if (!(finger ? resolve_pointer(c, q, r) : resolve_mouse(c, q, r))) {
                 i = 0;
                 continue;
             }
             // Anything may have come meanwhile; this is still the oldest.
             i = std::min(i, q.input.size());
             q.input.insert(q.input.begin() + static_cast<ptrdiff_t>(i), r);
+            if (r.message == WM_POINTERUP) {
+                r.message = WM_POINTERLEAVE;
+                q.input.insert(q.input.begin() + static_cast<ptrdiff_t>(i) + 1, r);
+            }
         }
         if (!filter_ok(q.input[i], hwnd, lo, hi)) {
             ++i;
@@ -730,6 +808,13 @@ bool take_input(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg& m
                 if ((vk == 0x11 || vk == 0x12) && (m.lParam & (1 << 24))) vk = vk == 0x11 ? 0xA3 : 0xA5;
                 set_key(q.keys, vk, !(m.message & 1));
             }
+            if (pointer_message(m.message)) touch_retrieved(q, m);
+            // A tap is let go before anyone looks: with the press the button is down all the same, or DirectUI drops the click.
+            if (mouse) {
+                const u32 which = m.message - (m.message >= 0x200 ? 0x200 : 0xA0);  // 1 down, 2 up, 3 twice, then the same for the others
+                static constexpr u8 kVk[] = {1, 2, 4};  // VK_LBUTTON, VK_RBUTTON, VK_MBUTTON
+                if (which >= 1 && which <= 9) set_key(q.keys, kVk[(which - 1) / 3], which % 3 != 2);
+            }
             // Nothing more to come: the thread's view of the keyboard is the current one.
             if (q.input.empty()) std::memcpy(q.keys, input_state().keys, sizeof q.keys);
         }
@@ -742,6 +827,7 @@ bool take_input(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg& m
 
 bool next_message(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg& m) {
     receive_sent(c, q);
+    if (const Input& in = input_state(); in.touch_points != in.touch_told) touch_points_told();
     if (!q.events.empty()) deliver_events(c, q);
     if (lo == 0 && hi == 0) looked_at(q, ~0u);
     for (auto it = q.posted.begin(); it != q.posted.end(); ++it) {
@@ -777,7 +863,7 @@ bool next_message(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg&
             cursor_pos(x, y);
             Rect cl = w->client();
             post_message(w, 0x2A1 /*WM_MOUSEHOVER*/, mouse_keys(),
-                         u64(u32(x - cl.left) & 0xFFFF) | (u64(u32(y - cl.top) & 0xFFFF) << 16));
+                         u64(u32(client_x(w, x)) & 0xFFFF) | (u64(u32(y - cl.top) & 0xFFFF) << 16));
         }
     }
     for (auto& tm : q.timers) {
@@ -980,18 +1066,26 @@ NTSYS(NtUserMsgWaitForMultipleObjectsEx) {
     u32 n = c.arg32(0), ms = c.arg32(2), mask = c.arg32(3), flags = c.arg32(4);
     if (n > 63) return 0xFFFFFFFF;
     const u64* hs = c.arg(1) ? gp<u64>(c.arg(1)) : nullptr;
+    std::vector<std::shared_ptr<Object>> objs;
+    if (n && (!hs || !resolve_wait_objects(hs, n, objs))) return 0xFFFFFFFF;
+    const bool wait_all = (flags & 1) != 0, alertable = (flags & 2) != 0;
     u64 end = ms == 0xFFFFFFFF ? ~0ull : now_ms() + ms;
-    ObjectWakeup listen(&q.ev.seq);
+    std::optional<ObjectWakeup> listen;
+    if (n || alertable) listen.emplace(&q.ev.seq, n ? &objs : nullptr, alertable ? c.th : nullptr);
+    static const std::vector<std::shared_ptr<Object>> kNone;
     for (;;) {
         u32 seen = q.ev.seq.load();
         receive_sent(c, q);
         u32 have = (flags & 4 /*MWMO_INPUTAVAILABLE*/) ? queue_bits(q) : fresh_bits(q);
         bool input = (have & mask) != 0;
-        if (n && !((flags & 1) && !input)) {
-            NTSTATUS r = poll_objects(c, hs, n, (flags & 1) != 0, (flags & 2) != 0);
+        if (n && !(wait_all && !input)) {
+            NTSTATUS r = poll_objects(c, objs, wait_all, alertable);
+            if (r != st::TIMEOUT) return r;
+        } else if (alertable) {
+            NTSTATUS r = poll_objects(c, kNone, false, true);
             if (r != st::TIMEOUT) return r;
         }
-        if (input && !((flags & 1) && n)) {
+        if (input && !(wait_all && n)) {
             looked_at(q, mask);
             return n;
         }
@@ -1166,14 +1260,30 @@ NTSYS(NtUserReleaseCapture) {
     return 1;
 }
 
+// The windows of one tree share the focus, also where they are of several threads, as a browser's page is in the window of
+// the program that shows it: the thread of the top one, which gets the keys, knows it, and so does the one that has it.
+static void store_focus(Queue& q, u64 hwnd) {
+    q.focus = hwnd;
+    if (q.cti) *gp<u64>(q.cti + cti::hwndFocus) = hwnd;
+}
+
 void set_focus(Call& c, Window* w) {
-    Queue& q = queue_of(w32(c).tid);
-    u64 old = q.focus, h = w ? w->hwnd : 0;
-    if (old == h) return;
+    Queue& me = queue_of(w32(c).tid);
+    Window* in = w ? w : window(me.focus);
+    Window* top = in ? in->top() : nullptr;
+    Queue& q = top && top->tid ? queue_of(top->tid) : me;
+    const u64 old = q.focus, h = w ? w->hwnd : 0;
+    Queue* its = w ? &queue_of(w->tid) : nullptr;
+    const u64 left = its && its->focus != old ? its->focus : 0;  // it had the focus in another tree
+    if (old == h && !left) return;
     if (h && (call_hooks(c, WH_CBT, HCBT_SETFOCUS, h, old) || w->dead)) return;
-    q.focus = h;
-    sync_cti(c, q);
-    if (Window* o = window(old)) send_message(c, o, 0x08 /*WM_KILLFOCUS*/, h, 0);
+    if (Window* o = window(old))
+        if (Queue* oq = find_queue(o->tid); oq && oq->focus == old) store_focus(*oq, 0);
+    store_focus(q, h);
+    if (its) store_focus(*its, h);
+    sync_cti(c, me);
+    if (Window* o = window(left)) send_message(c, o, 0x08 /*WM_KILLFOCUS*/, h, 0);
+    if (Window* o = window(old); o && old != h) send_message(c, o, 0x08 /*WM_KILLFOCUS*/, h, 0);
     if (q.focus != h) return;  // the focus moved again meanwhile
     if (w && !w->dead) send_message(c, w, 0x07 /*WM_SETFOCUS*/, window(old) ? old : 0, 0);
     if (h) window_event(EVENT_FOCUS, h, -4 /*OBJID_CLIENT*/);
@@ -1215,6 +1325,7 @@ void activate(Call* c, Window* w, bool mouse) {
         if (call_hooks(*c, WH_CBT, HCBT_ACTIVATE, h, reinterpret_cast<u64>(&a)) || w->dead) return;
     }
     in.foreground = q.tid;
+    if (before != q.tid) in.clip_tid = 0;  // its program may set it anew when it hears of this
     publish_foreground();
     window_event(EVENT_FOREGROUND, w->hwnd);
     shell_event(kShellActivated, w);
@@ -1248,10 +1359,10 @@ NTSYS(NtUserSetFocus) {
     Queue& q = queue_of(w32(c).tid);
     u64 old = q.focus, h = c.arg(0);
     Window* w = h ? window(h) : nullptr;
-    if (h && (!w || w->tid != q.tid || !enabled(w))) return 0;
+    if (h && (!w || (w->tid != q.tid && w->top()->tid != q.tid) || !enabled(w))) return 0;
     if (w) {
         Window* t = w->top();
-        if (q.active != t->hwnd && t->top_level() && !(t->style() & WS_MINIMIZE)) {
+        if (queue_of(t->tid).active != t->hwnd && t->top_level() && !(t->style() & WS_MINIMIZE)) {
             activate(&c, t);
             if (w->dead) return 0;
         }

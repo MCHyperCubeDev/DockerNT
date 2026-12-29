@@ -298,7 +298,7 @@ std::shared_ptr<Object> proxy(Cell* c) {
             s->host_path.assign(c->host_path.data(), c->host_path.size());
             if (c->mem) {
                 s->fd = fcntl(kSessionFd, F_DUPFD_CLOEXEC, 200);
-                s->fd_base = c->mem - kSessionBase;
+                s->fd_base = c->mem - g_session_base;
             } else {
                 int file = ::open(s->host_path.c_str(), O_RDWR | O_CLOEXEC);
                 s->use_file(file >= 0 ? file : ::open(s->host_path.c_str(), O_RDONLY | O_CLOEXEC));
@@ -312,10 +312,13 @@ std::shared_ptr<Object> proxy(Cell* c) {
             p->remote = true;
             p->host_pid = c->host_pid;
             p->pid = c->pid;
+            p->session = token_session(c->token);
             p->peb = c->peb;
             p->params = c->params;
             p->main_tid = c->main_tid;
             p->image_path = str(c->nt_path);
+            p->image_dev = c->image_dev;
+            p->image_ino = c->image_ino;
             p->command_line = str(c->command_line);
             p->image = c->info;
             o = p;
@@ -442,6 +445,7 @@ void attach(u64 parent_pid) {
     c->pid = static_cast<u64>(getpid()) * 8;
     c->host_pid = getpid();
     c->parent = parent_pid;
+    c->token = token_state(process_token().get());
     me.process = c;
     adopt(c, process_ref());
 }
@@ -592,7 +596,14 @@ bool encode_object(const std::shared_ptr<Object>& o, SpecHandle& h, std::vector<
             h.con = f->con;
             h.directory = f->directory;
             h.nt_path = f->nt_path;
-            h.host_path = f->dev == Device::Afd ? afd_encode(*f) : f->dev == Device::ConDrv ? condrv_encode(*f) : f->dev == Device::Pipe ? pipe_encode(*f) : f->host_path;
+            if (f->dev == Device::Pipe) {
+                int channel;
+                h.host_path = pipe_encode(*f, channel);
+                const bool ok = send_fd(channel >= 0 ? channel : f->fd);
+                if (channel >= 0) ::close(channel);
+                return ok;
+            }
+            h.host_path = f->dev == Device::Afd ? afd_encode(*f) : f->dev == Device::ConDrv ? condrv_encode(*f) : f->host_path;
             return send_fd(f->fd);
         }
         case ObjType::Token: {
@@ -918,9 +929,11 @@ void start() {
         c->params = p.params;
         c->main_tid = p.main_tid;
         c->nt_path = sstr(p.image_path);
+        c->image_dev = p.image_dev;
+        c->image_ino = p.image_ino;
         c->command_line = sstr(p.command_line);
         c->info = p.image;
-        c->token = token_state(process_token().get());
+        c->protection = p.protection;
     }
     int s = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     sockaddr_un a;

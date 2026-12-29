@@ -13,6 +13,7 @@
 #include <deque>
 #include <mutex>
 
+#include "arch/cpu.hpp"
 #include "boot.hpp"
 #include "log.hpp"
 #include "nls.hpp"
@@ -74,7 +75,7 @@ struct Host {
     u16 emitted_attr = 7;
     u32 cursor_size = 25;
     bool cursor_visible = true;
-    std::u16string title = u"PocketNT", original_title = u"PocketNT";
+    std::u16string title = u"dockerNT", original_title = u"dockerNT";
     std::deque<InputRecord> input;
     std::u16string pending_line;   // cooked input not yet handed out
     std::string pending_bytes;     // raw terminal bytes not yet parsed
@@ -427,7 +428,7 @@ std::u16string read_line(bool echo) {
     return u + u"\r\n";
 }
 
-void on_sigint(int) {
+void on_sigint(int, siginfo_t*, void*) {
     g_interrupt = true;
     timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -821,6 +822,7 @@ NTSTATUS dispatch(File& target, Msg& m) {
 }  // namespace
 
 bool console_enabled() { return g_enabled; }
+void console_off() { g_enabled = false; }
 bool console_forced() { return g_forced; }
 
 static void start(const ConsoleState* inherited);
@@ -894,9 +896,7 @@ static void start(const ConsoleState* inherited) {
         }
         set_raw(false, true);
     }
-    struct sigaction sa{};
-    sa.sa_handler = on_sigint;  // no SA_RESTART: a blocked terminal read returns
-    sigaction(SIGINT, &sa, nullptr);
+    arch::on_signal(SIGINT, on_sigint, 0);  // no SA_RESTART: a blocked terminal read returns
 }
 
 ConsoleState console_state() {

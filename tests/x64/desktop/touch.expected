@@ -1,0 +1,45 @@
+digitizer c1, fingers 10
+devices: 1 1, type 3, 10 contacts, 'Touch screen'
+WM_TOUCH: 0
+ready
+pointer: enter 1 at 150,150 primary in contact, 20x24, pressure 512
+pointer: down 1 at 150,150 primary in contact, 20x24, pressure 512
+pointer: enter 2 at 250,150 in contact, 20x24, pressure 512
+pointer: down 2 at 250,150 in contact, 20x24, pressure 512
+pointer: update 1 at 140,160 primary in contact, 20x24, pressure 512
+  frame: 1 2, 1 2 [1 at 140,160] [2 at 250,150], history: 1 1
+pointer: update 2 at 260,160 in contact, 20x24, pressure 512
+  frame: 1 2, 1 2 [2 at 260,160] [1 at 140,160], history: 1 1
+pointer: up 1 at 140,160 primary, 20x24, pressure 512
+pointer: leave 1 at 140,160 primary, 20x24, pressure 512
+pointer: up 2 at 260,160 canceled, 20x24, pressure 512
+pointer: leave 2 at 260,160 canceled, 20x24, pressure 512
+plain: move at 50,50
+plain: move at 50,50
+plain: press at 50,50 held
+plain: release at 50,50
+plain: move at 70,100
+plain: move at 70,100
+plain: press at 70,100 held
+plain: release at 70,100
+plain: move at 75,104
+plain: move at 70,100
+plain: double at 70,100 held
+plain: release at 70,100
+plain: move at 50,50
+plain: move at 50,50
+plain: right press at 50,50
+plain: right release at 50,50
+plain: move at 50,50
+plain: move at 50,50
+plain: press at 50,50 held
+plain: move at 70,70 held
+plain: move at 110,90 held
+plain: release at 110,90
+plain: move at 100,180
+plain: wheel -300, sideways 0, with Ctrl 0
+plain: move at 80,100
+plain: wheel 0, sideways 0, with Ctrl 1080
+plain: move at 100,180
+plain: wheel -MANY, sideways 0, with Ctrl 0
+plain: move at 50,50

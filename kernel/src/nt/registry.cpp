@@ -1,6 +1,7 @@
 // Registry system calls over the tree in registry.cpp.
 #include <cstring>
 
+#include "../fs.hpp"
 #include "../log.hpp"
 #include "../registry.hpp"
 #include "../syscall.hpp"
@@ -324,6 +325,15 @@ static bool setup_for_lsass(const std::u16string& value) {
     return making_accounts() && upcase(value) == u"SYSTEMSETUPINPROGRESS";
 }
 
+// services.exe asks whether a service is to start after the others. One that a program installed always is: Windows' own come
+// first, and programs that use COM wait for all that start by themselves.
+static bool starts_later(const std::u16string& name, RegNode& key) {
+    static const bool asks = narrow(process().image_path).ends_with("services.exe");
+    if (!asks || key.hive || upcase(name) != u"DELAYEDAUTOSTART") return false;
+    const RegValue *start = reg_value(key, u"Start"), *group = reg_value(key, u"Group");
+    return start && !group && start->data.size() == 4 && start->data[0] == 2;
+}
+
 NTSYS(NtQueryValueKey) {
     // (KeyHandle, ValueName, KeyValueInformationClass, KeyValueInformation, Length, ResultLength)
     NTSTATUS s;
@@ -333,6 +343,8 @@ NTSYS(NtQueryValueKey) {
     RegistryLock lk;
     const RegValue* v = reg_value(*k->node, name);
     PN_TRACE("    value %s\\%s%s", narrow(k->name).c_str(), narrow(name).c_str(), v ? "" : " (none)");
+    static const RegValue kLater{u"DelayedAutostart", reg::REG_DWORD, {1, 0, 0, 0}};
+    if (!v && starts_later(name, *k->node)) v = &kLater;
     if (!v) return st::OBJECT_NAME_NOT_FOUND;
     std::vector<u8> blob;
     u32 fixed;
@@ -437,13 +449,28 @@ NTSYS(NtQueryOpenSubKeys) {
 NTSYS(NtNotifyChangeKey) { return 0x103; }           // STATUS_PENDING
 NTSYS(NtNotifyChangeMultipleKeys) { return 0x103; }
 
-// No hive can be loaded, but the person's own registry is there from the start, as after a logon. The profile service asks
-// for it when a program loads the user's profile, and makes a temporary profile where it cannot have it.
+// A program can load a hive for itself. No other can be loaded, but the person's own registry is there from the start, as after
+// a logon. The profile service asks for it when a program loads the user's profile, and makes a temporary profile where it
+// cannot have it.
 static NTSTATUS load_key(u64 target, u64 source, u32 flags, u32 access, u64 handle_out) {
     std::u16string path, file;
     NTSTATUS s = object_path(target, path);
     if (!nt_success(s)) return s;
     if (source) object_path(source, file);
+    constexpr u32 REG_APP_HIVE = 0x10;
+    if (flags & REG_APP_HIVE) {
+        if (!handle_out) return st::INVALID_PARAMETER;
+        ResolvedPath at;
+        s = resolve_nt_path(file, at);
+        std::shared_ptr<RegNode> n;
+        if (nt_success(s)) s = reg_app_hive(at.host, n);
+        if (!nt_success(s)) {
+            PN_INFO("[registry] no hive %s: %08x", narrow(file).c_str(), s);
+            return s;
+        }
+        *gp<u64>(handle_out) = open_handle(n, access, attributes_of(target));
+        return st::SUCCESS;
+    }
     RegistryLock lk;
     std::shared_ptr<RegNode> n;
     const bool own = nt_success(reg_open(path, false, n)) && n && reg_is_users(*n);

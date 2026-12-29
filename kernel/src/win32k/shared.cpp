@@ -46,7 +46,7 @@ struct Shared {
         disp_info = shm_alloc(kDispInfoSize);
         handles = shm_alloc(u64(kMaxHandles) * he::Size);
         desk = shm_alloc(di::Size);
-        *gp<u64>(desk + di::pvDesktopBase) = kSessionBase;
+        *gp<u64>(desk + di::pvDesktopBase) = g_session_base;
         *gp<u32>(desk + di::flags) = 1;
         desk_plain = shm_alloc(di::Size);
         std::memcpy(gp<void>(desk_plain), gp<void>(desk), di::Size);
@@ -54,6 +54,7 @@ struct Shared {
         *gp<u64>(server_info + srv::cHandleEntries) = 1;
         // No thread's copies are ever filled, so these make user32 ask every time.
         for (u64 at : {srv::dwKeyCache, srv::dwAsyncKeyCache, srv::cCaptures}) *gp<u32>(server_info + at) = 1;
+        *gp<u32>(server_info + srv::dwLastInput) = tick_count();  // who starts Windows is there
         fill_code_page_tables(server_info);
         fill_server_metrics(server_info);
     }
@@ -65,7 +66,7 @@ Shared& shared() { return shared_state<Shared>(SLOT_SHARED); }
 
 u64 server_info() { return shared().server_info; }
 u64 desktop_info(bool composited) { return composited ? shared().desk : shared().desk_plain; }
-u64 heap_base() { return kSessionBase; }
+u64 heap_base() { return g_session_base; }
 
 // The desktop heap is the session's memory as a whole: user32 can read all of it in place.
 u64 heap_alloc(u64 size) { return shm_alloc(size); }
@@ -88,7 +89,7 @@ u64 handle_alloc(u8 type, u64 obj, u32 owner_tid) {
     if (!uniq) uniq = 1;
     *gp<u64>(e + he::phead) = obj;
     *gp<u64>(e + he::pOwner) = owner_tid;
-    *gp<u64>(e + he::pDesk) = kSessionBase;
+    *gp<u64>(e + he::pDesk) = g_session_base;
     *gp<u8>(e + he::bType) = type;
     *gp<u8>(e + he::bFlags) = 0;
     *gp<u16>(e + he::wUniq) = uniq;
@@ -111,6 +112,14 @@ u64 handle_object(u64 h, u8 type) {
     u64 e = entry_of(shared(), h);
     if (!e || *gp<u8>(e + he::bType) != type || (*gp<u8>(e + he::bFlags) & 1)) return 0;
     return *gp<u64>(e + he::phead);
+}
+
+// NtUserMapDesktopObject(handle): where the caller sees the object. user32 asks when a thread that has not called win32k yet
+// uses a handle: what it asked before then made it a GUI thread, but without this it takes the handle for a wrong one.
+NTSYS(NtUserMapDesktopObject) {
+    UserGuard g;
+    const u64 e = entry_of(shared(), c.arg(0));
+    return e && *gp<u8>(e + he::bType) != TYPE_FREE && !(*gp<u8>(e + he::bFlags) & 1) ? *gp<u64>(e + he::phead) : 0;
 }
 
 void handle_free(u64 h) {
@@ -160,6 +169,7 @@ void screen_in_monitor() {
     Shared& s = shared();
     const u64 m = *gp<u64>(s.disp_info + 8);
     for (u64 at : {m + 0x1c, s.disp_info + 0x18}) *gp<Rect>(at) = Rect{0, 0, screen_w(), screen_h()};
+    *gp<u16>(m + 0x3c) = *gp<u16>(m + 0x3e) = static_cast<u16>(system_dpi());
 }
 
 Rect& work_area() {
