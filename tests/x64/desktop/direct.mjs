@@ -1,5 +1,5 @@
 // The look at a direct way (direct.py) with a real browser's WebRTC, in one network; the public servers are made here.
-//   node tests/x64/desktop/direct.mjs [folder that has node_modules/playwright]
+//   node tests/x64/desktop/direct.mjs [folder that has node_modules/playwright [folder for pictures]]
 import {strict as assert} from 'node:assert';
 import {spawn} from 'node:child_process';
 import dgram from 'node:dgram';
@@ -35,7 +35,7 @@ try {
     const port = 26000 + Math.floor(Math.random() * 3000);
     gateways.push(spawn('python3', [path.join(here, '../../../web/desktop/gateway.py'), 'nobody', '--port', port],
                         {env: {...process.env, WEBNT_PASSWORD: 'right & proper', WEBNT_STUN: two.map(s => `${ip}:${s.address().port}`).join()}, stdio: 'inherit'}));
-    const url = `http://127.0.0.1:${port}`, page = await (await browser.newContext({locale: 'zh-CN'})).newPage();
+    const url = `http://127.0.0.1:${port}`, page = await (await browser.newContext({locale: 'zh-CN', deviceScaleFactor: process.argv[3] ? 2 : 1})).newPage();
     page.on('pageerror', e => { throw e; });
     for (let i = 0; ; ++i) {
       try { assert.equal((await page.goto(`${url}/direct`)).status(), 401); break; } catch (e) { if (i > 40) throw e; await new Promise(go => setTimeout(go, 100)); }
@@ -44,10 +44,21 @@ try {
     await page.fill('input[type=password]', 'right & proper');
     await Promise.all([page.waitForNavigation(), page.keyboard.press('Enter')]);
     await page.goto(`${url}/direct`);
-    await page.click('#go');
-    await page.waitForFunction(() => document.documentElement.dataset.result, null, {timeout: 40000});
-    const r = JSON.parse(await page.evaluate(() => document.documentElement.dataset.result));
-    console.log(await page.textContent('#result'), JSON.stringify(r));
+    assert.equal(new URL(page.url()).pathname, '/settings', 'what was a page is a dialog of the settings');
+    await page.click('#direct');
+    if (process.argv[3]) await page.waitForTimeout(1500), await page.screenshot({path: path.join(process.argv[3], 'direct-looks.png')});
+    await page.waitForSelector('#direct-found[data-result]', {timeout: 40000});
+    const r = JSON.parse(await page.getAttribute('#direct-found', 'data-result'));
+    console.log(await page.textContent('#direct-said'), JSON.stringify(r));
+    if (process.argv[3]) await page.waitForTimeout(500), await page.screenshot({path: path.join(process.argv[3], `direct-${answers}.png`)});
+    if (!answers) {  // closed while it looks, and opened again
+      await page.click('[data-template-part=PrimaryButton]');
+      await page.waitForSelector('#direct-found:not([data-result])');
+      await page.click('[data-template-part=CloseButton]');
+      await page.waitForSelector('#direct-found', {state: 'detached'});
+      await page.click('#direct');
+      await page.waitForSelector('#direct-found:not([data-result])');
+    }
     assert.equal(r.udp, answers);
     assert.equal(r.phone, answers);
     assert.equal(r.tcp.came, 100);

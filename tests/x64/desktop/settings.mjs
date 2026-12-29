@@ -26,7 +26,7 @@ host.stdout.on('data', d => told += d);
 const kept = () => JSON.parse(fs.readFileSync(file, 'utf8'));
 let gateway;
 async function serve(more = {}, ...options) {
-  if (gateway && gateway.exitCode === null) {
+  if (gateway && gateway.exitCode === null && !gateway.signalCode) {
     const ended = new Promise(r => gateway.on('exit', r));
     gateway.kill();
     await ended;
@@ -81,7 +81,16 @@ try {
   await flip('saving');
   assert.equal(await page.evaluate(() => localStorage.getItem('dockernt-saving')), '1');
 
+  // The library's Entrance transition: the next page comes from below while the last one goes. The first has none.
+  const pages = page.locator('.win-frame-navigation-page');
+  const moves = () => pages.evaluateAll(all => all.flatMap(one => one.getAnimations()).length);
+  assert.equal(await moves(), 0);
+  const enters = page.waitForFunction(() => [...document.querySelectorAll('.win-frame-navigation-page:not(.is-leaving)')].some(one =>
+    one.getAnimations().some(a => a.effect.getKeyframes().some(k => /140/.test(k.transform)))), null, {polling: 'raf'});
   await open('时间与重启');
+  await enters;
+  console.log('ok      the next page enters');
+  await until('and the last one is gone', async () => await pages.count() === 1 && !await moves());
   await page.click('#zone');
   await page.locator('[role=option]', {hasText: '上海'}).or(page.locator('[role=option]', {hasText: 'Shanghai'})).first().click();
   await until('the time zone', () => kept().zone === 'Asia/Shanghai');
@@ -207,6 +216,15 @@ try {
   await new Promise(r => setTimeout(r, 1000));
   assert.equal(await set({admin: 'a new one'}, 'a password'), 200);
   console.log('ok      what is said where it is started');
+
+  // The desktop's page has the library's ring while it connects again.
+  await page.goto(url);
+  await until('the desktop is there', async () => await page.locator('#ring > *').count() && !await page.textContent('#say') && !await page.locator('#ring').isVisible());
+  gateway.kill();
+  await until('it connects again, and shows that', async () => await page.locator('#ring .win-progress-ring, #ring > *').first().isVisible() && (await page.textContent('#say')).includes('正在重新连接'));
+  await picture('connects');
+  await serve();
+  await until('and is back', async () => !await page.textContent('#say') && !await page.locator('#ring').isVisible());
 } finally {
   await browser.close();
   gateway?.kill();

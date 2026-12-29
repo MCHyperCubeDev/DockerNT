@@ -825,7 +825,7 @@ class Gateway:
     PAGES = {'/': ('index.html', 'text/html; charset=utf-8'), '/desktop.js': ('desktop.js', SCRIPT), '/gpu.js': ('gpu.js', SCRIPT),
              '/apps': ('apps.html', 'text/html; charset=utf-8'), '/app.js': ('app.js', SCRIPT), '/sound.js': ('sound.js', SCRIPT), '/voice.js': ('voice.js', SCRIPT),
              '/settings': ('settings.html', 'text/html; charset=utf-8'), '/ahead.js': ('ahead.js', SCRIPT), '/scroll.js': ('scroll.js', SCRIPT),
-             '/direct': ('direct.html', 'text/html; charset=utf-8'), '/direct.js': ('direct.js', SCRIPT), '/udp.js': ('udp.js', SCRIPT)}
+             '/udp.js': ('udp.js', SCRIPT)}
 
     def __init__(self, name, password, secure, cookie=None):
         self.name, self.password, self.secure = name, password, secure
@@ -966,6 +966,8 @@ class Gateway:
             return await self.icon(writer, m[1], int(m[3]))
         if self.name and re.fullmatch(r'/app/(start/)?\w+', path):  # the desktop's page, which looks at its address: app.js
             path = '/'
+        if path == '/direct':  # was a page of its own
+            return await self.answer(writer, 303, more=['Location: /settings'])
         if path not in self.PAGES:
             return await self.answer(writer, 404)
         name, kind = self.PAGES[path]

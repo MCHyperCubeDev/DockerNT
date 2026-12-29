@@ -21,8 +21,10 @@
   #ahead > div { position: absolute; inset: 0; will-change: transform }
   /* Takes what the keyboard types, for the sake of input methods. It is where the pointer was last pressed. */
   textarea { position: fixed; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; resize: none; pointer-events: none }
-  #say { position: fixed; inset: 0; display: grid; place-items: center; align-content: center; gap: 12px; pointer-events: none }
-  #say:empty { display: none }
+  /* What there is to say about the connection, with WinUIonWeb's ring (web/ui/desktop.js) over it while one has to wait. */
+  #state { position: fixed; inset: 0; display: grid; place-items: center; align-content: center; gap: 12px; pointer-events: none }
+  #say { display: grid; place-items: center; gap: 12px }
+  #state:has(#say:empty), #ring:has(~ #say.still), body:has(#note.whole:not([hidden])) #state { display: none }
   #turn-on { pointer-events: auto; font: inherit; padding: 8px 20px; border: 0; border-radius: 4px; background: #005fb8; color: white }
   /* In a tab for one program (app.js): what there is to say about it. */
   #note { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; box-sizing: border-box; width: max-content; max-width: calc(100vw - 24px);
@@ -42,7 +44,7 @@
 <textarea id="keys" autocapitalize="off" autocomplete="off" spellcheck="false" aria-label="Keyboard"></textarea>
 <div id="bar"></div>
 <div id="app"></div>
-<div id="say" role="status">…</div>
+<div id="state"><div id="ring"></div><div id="say" role="status">…</div></div>
 <script src="/text.js"></script>
 <script src="/scroll.js"></script>
 <script src="/ahead.js"></script>

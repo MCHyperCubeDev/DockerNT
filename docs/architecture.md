@@ -315,7 +315,7 @@ has chosen UDP.
 The user can choose in the ball: automatic, UDP without the relay, UDP only through it, or TCP. Each browser keeps its choice. `pntudp` is started
 anew for another one; until that way is there, or where it does not come, all of it goes over TCP.
 
-What programs draw with the browser's graphics card (`/gpu`), videos among it, still goes over TCP only. The page `/direct` (`direct.py`) shows whether
+What programs draw with the browser's graphics card (`/gpu`), videos among it, still goes over TCP only. The test in the page of the settings (`direct.py`, `web/ui/direct.js`) shows whether
 there can be a way over UDP, and how fast and even it is.
 
 ## Graphics
