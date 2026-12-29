@@ -83,6 +83,13 @@ u32 entry(u8* peb) {
     __asm__ volatile("movl %%esp, %0" : "=r"(esp));
     check(seen.stack - (esp - 0x1000) < 0x2000 && fs(0x18) == teb, "with its own stack in it, and still the same TEB");
 
+    // As ntdll asks for the stack of a fiber: {node, reserved[3]}, size, zero bits, base.
+    u64 fiber[5] = {0, 0, 0x40000, 0, 0x300}, page = 0x1000;
+    check(NT32(NtSetInformationProcess, ~0ull, 0x29, P(fiber), sizeof fiber) == 0 && fiber[4] >= 0x10000 && !(fiber[4] & 0xFFFF) &&
+              fiber[4] < 0x7FFF0000, "a stack for a fiber");
+    u64 top = fiber[4] + 0x3F000;
+    check(NT32(NtAllocateVirtualMemory, ~0ull, P(&top), 0, P(&page), 0x1000, 4) == 0 && (*(volatile u32*)(u32)top = 5) == 5, "which can be used");
+
     const u64 h = thread(spinner, 0);
     while (h && !stage) NT32(NtYieldExecution, 0);
     u32 count = 9;

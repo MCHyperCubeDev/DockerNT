@@ -59,13 +59,6 @@ guest() {  # the kernel's own tests (tests/guest), as 32-bit programs
     # BASELINE=1: as 64-bit ones first, to tell what fails there too.
     [[ -z ${BASELINE:-} ]] || X64=1 NO_BUILD=1 NO_DRIVERS=1 PNT_DIR=$dir ./scripts/test_local.sh "${tests[@]}" | sed 's/^/[64] /'
     X86=1 NO_BUILD=1 NO_DRIVERS=1 PNT_DIR=$dir ./scripts/test_local.sh "${tests[@]}" || failed=1
-    LOUD=-vv run fibers 'used up: c00000fd' 30 'C:\t\fibers.exe'
-    run fibers-without 'and again' 30 'C:\t\fibers.exe' 1
-    echo "--- until the end of the stack"
-    grep -v '^<' "$dir/out/x86-fibers.log" | sed '/access violation (write 2/q' | grep -v 'Protect\|QueryVirtual' | tail -230 | cut -c1-200
-    grep -n 'boot\|memory at\|bytes, was\|^ *memory' "$dir/out/x86-fibers.log" | grep -v '<' | head -70 | cut -c1-160
-    echo "--- from the end of the stack on"
-    grep -v '^<' "$dir/out/x86-fibers.log" | sed -n '/access violation (write 2/,$p' | head -30 | cut -c1-400
 }
 
 desktop() {

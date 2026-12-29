@@ -358,6 +358,7 @@ static NTSTATUS replace_tls(u64 buf, u32 len) {
 
 NTSYS(NtSetInformationProcess) {
     if (c.arg32(1) == 0x23 && is_self_process(c.arg(0))) return replace_tls(c.arg(2), c.arg32(3));
+    if (c.arg32(1) == 0x29) return reserve_stack(c.arg(0), c.arg(2), c.arg32(3));
     // ProcessPriorityClass {Foreground u8, PriorityClass u8} and ProcessPriorityClassEx {valid u16: 2 the class,
     // PriorityClass u8, Foreground u8}
     if (const bool ex = c.arg32(1) == 0x6C; (ex && c.arg32(3) >= 4) || (c.arg32(1) == 0x12 && c.arg32(3) >= 2)) {

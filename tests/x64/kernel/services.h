@@ -37,5 +37,6 @@ typedef unsigned char u8;
     SERVICE(NtAssignProcessToJobObject, 0x26) \
     SERVICE(NtQueryInformationThread, 0x27)   \
     SERVICE(NtSetInformationThread, 0x28)     \
+    SERVICE(NtSetInformationProcess, 0x29)    \
     SERVICE(NtSetEvent, 0x14f)                \
     SERVICE(NtResetEvent, 0x150)

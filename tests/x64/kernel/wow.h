@@ -8,7 +8,7 @@ enum {
     NR_NtWriteFile = 0x12, NR_NtTerminateProcess = 0x52, NR_NtProtectVirtualMemory = 0x16, NR_NtAllocateVirtualMemory = 0x15,
     NR_NtCreateThreadEx = 0x17, NR_NtWaitForSingleObject = 0x18, NR_NtTerminateThread = 0x50, NR_NtSuspendThread = 0x1c,
     NR_NtResumeThread = 0x1d, NR_NtYieldExecution = 0x20, NR_NtClose = 0x11, NR_NtQueryInformationThread = 0x27,
-    NR_NtSetInformationThread = 0x28
+    NR_NtSetInformationThread = 0x28, NR_NtSetInformationProcess = 0x29
 };
 
 // nt32(number, args): 11 arguments of 64 bits each are always there to read.
@@ -36,7 +36,7 @@ __attribute__((naked, used, noinline)) static u32 nt32_(u32 number, const u64* a
 static u32 nt32(u32 number, const u64* args) {
     u64 all[11] = {0};
     static const u8 counts[] = {[0x11] = 1, [0x12] = 9, [0x52] = 2, [0x15] = 6, [0x16] = 5, [0x17] = 11, [0x18] = 3, [0x50] = 2, [0x1c] = 2,
-                                [0x1d] = 2, [0x27] = 5, [0x28] = 4};
+                                [0x1d] = 2, [0x27] = 5, [0x28] = 4, [0x29] = 4};
     for (u32 i = 0; i < counts[number]; ++i) all[i] = args[i];
     return nt32_(number, all);
 }

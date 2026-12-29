@@ -80,7 +80,7 @@ jobs:
         if: success() || failure()
         run: |
           sudo prlimit --pid $$ --nice=40
-          BASELINE=1 ./scripts/test_x64_x86.sh pnt guest
+          ./scripts/test_x64_x86.sh pnt guest
       - name: On the desktop
         if: success() || failure()
         run: |
