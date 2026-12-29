@@ -66,6 +66,8 @@ the page's address, or `WEBNT_UDP=0` in the server's environment, turns it off. 
 
 Restart in the Start menu starts Windows again; after Shut down the page offers to start it.
 
+The ball at the side of the page says whether the desktop goes over UDP or TCP.
+
 ## The graphics card
 
 Programs that use Direct3D 11, such as Edge and Chrome, draw with the graphics card of the computer whose browser shows the desktop,
