@@ -21,11 +21,11 @@ dockerNT 是一個使用者模式的 NT 核心，直接回應 Windows 內建 DLL
 - **三種 Windows 來源。** 從微軟下載、擷取本機的 Windows（唯讀），或使用自己的 ISO、ESD、WIM 檔。
 - **不含任何微軟檔案。** 你需要有 Windows 11 授權。
 
-**開發版已有、下一版推出：** 網頁設定頁、TURN 中繼與 UDP/TCP 手動選擇、弱網時先降畫質保幀率，以及實驗功能「直接傳送繪圖指令」。
+網頁設定頁、TURN 中繼與 UDP/TCP 手動選擇、弱網時先降畫質保幀率，以及實驗功能「直接傳送繪圖指令」。
 
-| 每個程式一個分頁 | 設定頁（下一版） |
+| 每個程式一個分頁 | 設定頁 |
 | --- | --- |
-| ![每個程式一個分頁](../images/programs.jpg) | ![設定頁（下一版）](../images/settings.jpg) |
+| ![每個程式一個分頁](../images/programs.jpg) | ![設定頁](../images/settings.jpg) |
 
 | Edge | 懸浮球 |
 | --- | --- |
@@ -35,7 +35,7 @@ dockerNT 是一個使用者模式的 NT 核心，直接回應 Windows 內建 DLL
 
 ## 部署教學
 
-需要 x64 處理器、4 GB 記憶體和約 15 GB 可用空間。從[發行頁面](https://github.com/MCHyperCubeDev/DockerNT/releases)下載 `dockernt-1.0.1-x64.zip` 並解壓縮。
+需要 x64 處理器、4 GB 記憶體和約 15 GB 可用空間。從[發行頁面](https://github.com/MCHyperCubeDev/DockerNT/releases)下載 `dockernt-1.0.2-x64.zip` 並解壓縮。
 
 ### Windows
 
@@ -55,7 +55,7 @@ bash dockernt.sh --direct   # 不用 Docker
 ```sh
 docker run -d --name dockernt -p 127.0.0.1:8080:8080 -v dockernt:/data \
   --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges \
-  -e DOCKERNT_PASSWORD='...' ghcr.io/mchypercubedev/dockernt:1.0.1
+  -e DOCKERNT_PASSWORD='...' ghcr.io/mchypercubedev/dockernt:1.0.2
 ```
 
 然後開啟 <http://127.0.0.1:8080>。
@@ -64,7 +64,7 @@ docker run -d --name dockernt -p 127.0.0.1:8080:8080 -v dockernt:/data \
 
 | 欄位 | 填寫 |
 | --- | --- |
-| 映像 | `ghcr.io/mchypercubedev/dockernt:1.0.1` |
+| 映像 | `ghcr.io/mchypercubedev/dockernt:1.0.2` |
 | 連接埠 | `8080`（HTTP 和 WebSocket） |
 | 資料夾 | `/data`，15 GB |
 | 記憶體 | 4 GB |
@@ -86,7 +86,6 @@ docker run -d --name dockernt -p 127.0.0.1:8080:8080 -v dockernt:/data \
 
 - 不支援市集應用程式，Direct3D 12 不能用顯示卡；錄音是靜音。
 - WebGPU 繪製主要以軟體顯示卡測試，實體顯示卡與手機上測試很少。
-- 1.0.1 版走 UDP 時影片可能卡頓，可在網址後加 `?udp=0`。
 - 內部不強制執行 Windows 自己的安全界線（例如檔案權限），請不要開啟不信任的內容。直接執行時，程式能存取你的檔案；用 Docker 時只能存取容器內部。
 
 ## 推薦：WinUIonWeb
