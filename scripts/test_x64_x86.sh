@@ -8,6 +8,21 @@ dir=$(realpath "$1") failed=0
 shift
 [[ $# -gt 0 ]] || set -- console guest desktop
 
+# Where Linux itself ended a process, for which the kernel has no word: registers and our own functions, nothing of what is in memory.
+# Needs gdb and "core.%p" in /tmp as Linux' pattern for cores.
+ulimit -c unlimited 2>/dev/null
+state_at_death() {
+    local core
+    command -v gdb >/dev/null || return 0
+    for core in /tmp/core.*; do
+        [[ -f $core ]] || continue
+        echo "--- $core"
+        gdb -q -batch -ex 'p $_siginfo.si_signo' -ex 'p $_siginfo.si_code' -ex 'p $_siginfo._sifields._sigfault.si_addr' -ex 'info registers' \
+            -ex 'bt 16' -ex 'info threads' "$dir/pocketnt" "$core" 2>&1 | grep -v '^warning\|^\[New LWP' | head -80
+    done
+    rm -f /tmp/core.*
+}
+
 run() {  # name, what the output has to contain, seconds, program and arguments
     local name=x86-$1 want=$2 secs=$3 status
     shift 3
@@ -22,6 +37,7 @@ run() {  # name, what the output has to contain, seconds, program and arguments
         echo "--- output"; tail -c 1500 "$dir/out/$name.txt" | tr -d '\0'; tail -c 1500 "$dir/out/$name.err"
         echo "--- log, beginning"; head -40 "$dir/out/$name.log" | cut -c1-300
         echo "--- log, end"; tail -90 "$dir/out/$name.log" | cut -c1-300
+        [[ $status != 139 ]] || state_at_death
     fi
 }
 

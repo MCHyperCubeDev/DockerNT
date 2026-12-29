@@ -75,12 +75,12 @@ jobs:
           ./scripts/install_x64.sh --drivers-only pnt
           rm /tmp/windows.esd
       - name: Console programs
-        run: ./scripts/test_x64_x86.sh pnt console
+        run: |
+          sudo sysctl -q -w kernel.core_pattern=/tmp/core.%p
+          ./scripts/test_x64_x86.sh pnt console
       - name: The kernel's tests as 32-bit programs
-        if: success() || failure()
         run: BASELINE=1 ./scripts/test_x64_x86.sh pnt guest
       - name: On the desktop
-        if: success() || failure()
         run: |
           export WEBNT_PASSWORD=$(openssl rand -hex 12)
           echo "::add-mask::$WEBNT_PASSWORD"
