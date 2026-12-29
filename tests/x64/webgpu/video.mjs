@@ -21,7 +21,8 @@ const film = rate => ['-f', 'lavfi', '-i', `mandelbrot=s=1920x1080:r=${rate}`, '
 ffmpeg(...film(30), '-c:v', 'libx264', '-preset', 'veryfast', '-bf', '3', '-b:v', '4M', path.join(pages, 'h264.mp4'));
 ffmpeg(...film(60), '-c:v', 'libvpx-vp9', '-b:v', '5M', '-deadline', 'realtime', '-cpu-used', '8', '-row-mt', '1', path.join(pages, 'vp9.webm'));
 ffmpeg(...film(30), '-c:v', 'libsvtav1', '-preset', '10', '-b:v', '3M', path.join(pages, 'av1.webm'));
-ffmpeg('-f', 'lavfi', '-i', 'mandelbrot=s=640x360:r=60', '-t', '10', '-pix_fmt', 'yuv420p', '-g', '120', '-c:v', 'libvpx-vp9', '-b:v', '1M', '-deadline', 'realtime', '-cpu-used', '8', path.join(pages, 'small.webm'));
+ffmpeg('-f', 'lavfi', '-i', 'mandelbrot=s=640x360:r=60', '-t', '10', '-pix_fmt', 'yuv420p', '-g', '120', '-c:v', 'libvpx-vp9', '-b:v', '1M', '-deadline', 'realtime', '-cpu-used', '8', path.join(pages, 'once.webm'));
+ffmpeg('-stream_loop', '29', '-i', path.join(pages, 'once.webm'), '-c', 'copy', path.join(pages, 'small.webm'));  // so long that it does not begin again while it is looked at
 const said = '<script>const v = document.querySelector("video"); setInterval(() => { const q = v.getVideoPlaybackQuality(); fetch(`/how?${document.title}&at=${v.currentTime.toFixed(1)}&frames=${q.totalVideoFrames}&dropped=${q.droppedVideoFrames}&ready=${v.readyState}&seen=${document.visibilityState}`); }, 2000)</script>';
 for (const file of ['h264.mp4', 'vp9.webm', 'av1.webm', 'small.webm'])
   fs.writeFileSync(path.join(pages, `${file.split('.')[0]}.html`), `<!doctype html><title>Film ${file}</title><body style="margin:0;background:#000"><video src="${file}" autoplay muted loop style="width:100vw;height:100vh"></video>${said}`);
@@ -103,7 +104,7 @@ const uneven_line = async () => {
   let presents = new Map(), answers = [];  // how long the server's answers take, as those to keys do
   page.on('websocket', s => s.url().includes('/gpu/') || s.on('framereceived', async ({payload}) => {
     if (typeof payload === 'string' && payload.startsWith('e ')) answers.push(await page.evaluate(() => performance.now()).catch(() => 0) - Number(payload.split(' ')[1]));
-    if (typeof payload === 'string' && payload.startsWith('k ')) presents.set(payload.split(' ')[2], (presents.get(payload.split(' ')[2]) ?? 0) + 1);
+    if (typeof payload === 'string' && payload.startsWith('k ')) presents.set(payload.split(' ')[2], [...presents.get(payload.split(' ')[2]) ?? [], performance.now()]);
   }));
   await page.goto(`${seen}?gpu=any`);
   await page.waitForFunction(() => Number(document.documentElement.dataset.pictures) > 0, null, {timeout: 60000});
@@ -117,9 +118,10 @@ const uneven_line = async () => {
       presents = new Map(), answers = [];
       const began = performance.now();
       await wait(10000);
-      const rate = Math.max(0, ...presents.values()) / (performance.now() - began) * 1000;
+      const all = [...presents.values()].sort((a, b) => b.length - a.length)[0] ?? [], rate = all.length / (performance.now() - began) * 1000;
+      const gaps = all.slice(1).map((t, i) => t - all[i]).sort((a, b) => b - a);
       answers.sort((a, b) => a - b);
-      result(rate > 45, `Edge shows ${what} with ${rate.toFixed(1)} pictures a second over an uneven line, ${far * 2} ms${most ? ` and ${most} Mbit/s` : ''}; answers after ${answers[answers.length >> 1]?.toFixed(0)} ms`);
+      result(rate > 45, `Edge shows ${what} with ${rate.toFixed(1)} pictures a second over an uneven line, ${far * 2} ms${most ? ` and ${most} Mbit/s` : ''}; longest gaps ${gaps.slice(0, 4).map(g => g.toFixed(0)).join(', ')} ms; answers after ${answers[answers.length >> 1]?.toFixed(0)} ms`);
     }
     way = 0, uneven = false, megabits = 0;
   }
