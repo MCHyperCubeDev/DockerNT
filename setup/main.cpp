@@ -21,6 +21,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <span>
@@ -409,40 +411,18 @@ void unpack(const Entry& root, const Wim& wim, const std::string& out, bool resu
         if (f->left) fail("The image is damaged: %s is not whole.", f->node->name.c_str());
 }
 
-// Makes the root from the Windows of this computer. What cannot be read is told and left out, unless nothing works without it.
-void install_live(const std::string& host, std::string lang, const std::string& out) {
-    const std::string system = host + "/Windows/System32/";
-    const int architecture = architecture_of(system + "ntdll.dll");
-    if (architecture == kArm64) fail("This computer's Windows is for ARM64. An x64 one is needed.");
-    if (architecture != kX64) fail("There is no Windows for x64 in %s.", host.c_str());
-    auto spoken = [&](const std::string& l) { return access((system + l + "/user32.dll.mui").c_str(), R_OK) == 0; };
-    if (!spoken(lang)) {
-        std::printf("skipped the language %s: Windows does not have it\n", lang.c_str());
-        lang = "en-US";
-    }
-    std::vector<std::string> parts = parts_of(lang, architecture);
-    // The registry comes from "hives". The accounts and their passwords (SAM, SECURITY) stay where they are: lsass makes new ones.
-    std::erase_if(parts, [](auto& p) { return p.find("/config/") != std::string::npos; });
-    for (const char* p : {"Users/Default/NTUSER.DAT", "Users/Default/AppData/Roaming/Microsoft"}) parts.push_back(p);
-    parts.push_back(std::string(kEdge) + "/Application");
+std::vector<std::string> x86_parts_of(const std::string& lang) {
+    std::vector<std::string> all;
     for (std::string p : kX86Parts) {
         if (p.starts_with("Program Files")) continue;  // other programs have files there
         if (const size_t i = p.find("{lang}"); i != std::string::npos) p.replace(i, 6, lang);
-        parts.push_back(p);
+        all.push_back(p);
     }
-    Live live;
-    read_live(host, parts, live);
-    Entry root = choose(live.tree, lang, true, architecture);
-    std::vector<std::unique_ptr<Node>> hives;
-    for (const char* name : {"SYSTEM", "SOFTWARE", "DEFAULT"}) {
-        const std::string path = host + "/hives/" + name;
-        if (access(path.c_str(), R_OK) != 0) fail("The registry is missing: %s cannot be read.", path.c_str());
-        hives.push_back(std::make_unique<Node>());
-        hives.back()->name = name;
-        live.from[hives.back().get()] = path;
-        root.path(std::string("Windows/System32/config/") + name).file = hives.back().get();
-    }
+    return all;
+}
 
+// Copies what `root` is made of from where it is.
+void copy_live(const Entry& root, Live& live, const std::string& out) {
     struct Copy {
         std::string from, to;
         u64 size;
@@ -504,6 +484,39 @@ void install_live(const std::string& host, std::string lang, const std::string& 
     for (auto& w : workers) w.join();
     if (!failed.empty()) fail("%s", failed.c_str());
     for (auto& s : live.skipped) std::printf("skipped %s\n", s.c_str());
+}
+
+// Makes the root from the Windows of this computer. What cannot be read is told and left out, unless nothing works without it.
+void install_live(const std::string& host, std::string lang, const std::string& out) {
+    const std::string system = host + "/Windows/System32/";
+    const int architecture = architecture_of(system + "ntdll.dll");
+    if (architecture == kArm64) fail("This computer's Windows is for ARM64. An x64 one is needed.");
+    if (architecture != kX64) fail("There is no Windows for x64 in %s.", host.c_str());
+    auto spoken = [&](const std::string& l) { return access((system + l + "/user32.dll.mui").c_str(), R_OK) == 0; };
+    if (!spoken(lang)) {
+        std::printf("skipped the language %s: Windows does not have it\n", lang.c_str());
+        lang = "en-US";
+    }
+    std::vector<std::string> parts = parts_of(lang, architecture);
+    // The registry comes from "hives". The accounts and their passwords (SAM, SECURITY) stay where they are: lsass makes new ones.
+    std::erase_if(parts, [](auto& p) { return p.find("/config/") != std::string::npos; });
+    for (const char* p : {"Users/Default/NTUSER.DAT", "Users/Default/AppData/Roaming/Microsoft"}) parts.push_back(p);
+    parts.push_back(std::string(kEdge) + "/Application");
+    for (std::string& p : x86_parts_of(lang)) parts.push_back(std::move(p));
+    Live live;
+    read_live(host, parts, live);
+    Entry root = choose(live.tree, lang, true, architecture);
+    std::vector<std::unique_ptr<Node>> hives;
+    for (const char* name : {"SYSTEM", "SOFTWARE", "DEFAULT"}) {
+        const std::string path = host + "/hives/" + name;
+        if (access(path.c_str(), R_OK) != 0) fail("The registry is missing: %s cannot be read.", path.c_str());
+        hives.push_back(std::make_unique<Node>());
+        hives.back()->name = name;
+        live.from[hives.back().get()] = path;
+        root.path(std::string("Windows/System32/config/") + name).file = hives.back().get();
+    }
+
+    copy_live(root, live, out);
     for (const char* need : {"ntdll.dll", "kernel32.dll", "KernelBase.dll", "user32.dll", "win32u.dll", "gdi32full.dll", "apisetschema.dll",
                              "locale.nls", "lsass.exe", "services.exe", "svchost.exe", "cmd.exe", "config/SYSTEM", "config/SOFTWARE"}) {
         const Entry* e = &root;
@@ -516,6 +529,23 @@ void install_live(const std::string& host, std::string lang, const std::string& 
         if (f == e->below.end() || access((path + "/" + f->second.name).c_str(), R_OK) != 0)
             fail("%s of this computer's Windows cannot be read, and nothing works without it.", need);
     }
+}
+
+// The part for 32-bit programs from the Windows of this computer, for the root `base`, which was made of the same one.
+void add_live_x86(const std::string& host, const std::string& lang, const std::string& out, const std::string& base) {
+    auto all = [](const std::string& path) {
+        std::ifstream f(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(f), {});
+    };
+    const std::string theirs = all(host + "/Windows/System32/ntdll.dll");
+    if (theirs.empty() || theirs != all(base + "/Windows/System32/ntdll.dll"))
+        fail("This computer's Windows was updated since, or the installed one is from elsewhere. Install it anew.");
+    Live live;
+    read_live(host, x86_parts_of(lang), live);
+    Entry root;
+    choose_x86(root, live.tree, lang);
+    copy_live(root, live, out);
+    if (access((out + "/Windows/SysWOW64/ntdll.dll").c_str(), R_OK) != 0) fail("The 32-bit part of this computer's Windows cannot be read.");
 }
 
 // Compares by SHA-1 every file below `dir` that the image has too.
@@ -558,9 +588,14 @@ int run(int argc, char** argv) {
         std::printf("ok\n");
         return 0;
     }
+    if (what == "live-x86" && argc == 6) {
+        add_live_x86(argv[2], argv[3], argv[4], argv[5]);
+        std::printf("ok\n");
+        return 0;
+    }
     if (!((what == "list" && argc == 3) || (what == "add" && (argc == 6 || argc == 7)) || ((what == "install" || what == "verify") && argc >= 5))) {
         std::fprintf(stderr, "usage: pntsetup list IMAGE\n       pntsetup install IMAGE EDITION OUT [--edge]\n       pntsetup add IMAGE EDITION OUT x86|PART [ROOT]\n"
-                             "       pntsetup verify IMAGE EDITION DIR\n       pntsetup live HOST LANGUAGE OUT\n");
+                             "       pntsetup verify IMAGE EDITION DIR\n       pntsetup live HOST LANGUAGE OUT\n       pntsetup live-x86 HOST LANGUAGE OUT ROOT\n");
         return 2;
     }
     rlimit files{};

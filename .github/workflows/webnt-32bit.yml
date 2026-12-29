@@ -14,6 +14,7 @@ on:
       - 'scripts/test_x64_x86.sh'
       - 'scripts/test_x64_kernel.sh'
       - 'scripts/install_x64.sh'
+      - 'launch/entry.sh'
       - '.github/workflows/webnt-32bit.yml'
   workflow_dispatch:
 permissions:
@@ -64,8 +65,15 @@ jobs:
       - name: Install it
         run: |
           ./scripts/install_x64.sh /tmp/windows.esd pnt
-          rm /tmp/windows.esd
           du -sm pnt/rootfs pnt/rootfs/Windows/SysWOW64 pnt/rootfs/Windows/Microsoft.NET/Framework
+      - name: The same part, added to a Windows that was installed without
+        run: |
+          (cd pnt/rootfs && rm -rf Windows/SysWOW64 Windows/Microsoft.NET/Framework && find . -type f | sort > /tmp/without.txt)
+          cp launch/entry.sh pnt/
+          WEBNT_DATA=$PWD/pnt WEBNT_HOST=/nonexistent WEBNT_IMAGE=/tmp/windows.esd pnt/entry.sh x86
+          (cd pnt/rootfs && find . -type f | sort | comm -13 /tmp/without.txt - | cut -d/ -f2-4 | uniq -c)
+          ./scripts/install_x64.sh --drivers-only pnt
+          rm /tmp/windows.esd
       - name: Console programs
         run: ./scripts/test_x64_x86.sh pnt console
       - name: The kernel's tests as 32-bit programs

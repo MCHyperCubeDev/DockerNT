@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Runs the desktop on x64 Linux or in WSL, in Docker or directly.
-#   ./dockernt.sh [start|stop|edge|reinstall|uninstall] [--docker|--direct] [--source download|local|FILE] [--port 8080] [--language zh-CN]
+#   ./dockernt.sh [start|stop|edge|x86|reinstall|uninstall] [--docker|--direct] [--source download|local|FILE] [--port 8080] [--language zh-CN]
 # Without --docker or --direct it takes Docker if that runs. Directly, everything is in ~/.local/share/webnt (DOCKERNT_DATA).
 # Where Windows comes from is asked in the browser the first time, or said with --source: download is 6 GB from Microsoft; local,
 # in WSL, takes the files of the Windows around it, read-only; FILE is an ISO, ESD or WIM file.
 # edge, in WSL, adds the Edge of the Windows around it to a Windows that was installed without.
+# x86 adds what 32-bit programs need to a Windows that was installed with a dockerNT before 1.1. --source as above: it has to be the same Windows.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 image=webnt volume=webnt-data name=webnt
@@ -12,10 +13,10 @@ image=webnt volume=webnt-data name=webnt
 limits=(--user 1000:1000 --cap-drop ALL --security-opt no-new-privileges)
 data=${DOCKERNT_DATA:-${WEBNT_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/webnt}}
 command=start how='' source='' port=8080 language=${LC_ALL:-${LC_MESSAGES:-${LANG:-en_US}}}
-usage() { sed -n '3,7s/^# *//p' "$0"; exit "$1"; }
+usage() { sed -n '3,8s/^# *//p' "$0"; exit "$1"; }
 while (($#)); do
     case $1 in
-    start | stop | edge | reinstall | uninstall | wait) command=$1 ;;
+    start | stop | edge | x86 | reinstall | uninstall | wait) command=$1 ;;
     --docker | --direct) how=${1#--} ;;
     --source | --port | --language)
         [[ $# -ge 2 ]] || usage 2
@@ -268,6 +269,27 @@ edge)
     forget_windows
     start
     ;;
+x86)
+    load_image
+    stop
+    [[ $source ]] || { command -v powershell.exe >/dev/null && source=local || source=download; }
+    say 'Adding what 32-bit programs need.' '正在补装 32 位程序需要的文件。'
+    case $source in
+    local)
+        command -v powershell.exe >/dev/null || die 'Only WSL has a Windows to take the files of.' '只有在 WSL 里才能提取本机 Windows 的文件。'
+        find_windows
+        WEBNT_HOST=$host entry --network none "${mounts[@]}" -- x86
+        ;;
+    download) WEBNT_HOST=/nonexistent entry -- x86 ;;
+    *)
+        [[ -r $source ]] || die "There is no file $source." "找不到文件：$source"
+        source=$(realpath "$source")
+        WEBNT_HOST=/nonexistent WEBNT_IMAGE=$source entry --network none --mount "type=bind,source=$source,target=/image,readonly" -- x86
+        ;;
+    esac || die 'It could not be added. With another --source it may work: it has to be the Windows that is installed.' '补装失败。可以换一个 --source 再试：必须和已安装的 Windows 是同一版本。'
+    forget_windows
+    start
+    ;;
 wait) while [[ $how == direct ]] && running; do sleep 2; done ;;  # for dockernt.ps1: keeps WSL up
 uninstall)
     confirm_loss
@@ -277,7 +299,7 @@ uninstall)
         docker image rm "$image" >/dev/null
     else
         # What entry.sh made, and nothing else that may be in this folder.
-        for made in app rootfs rootfs.images new old out password cookie lock image pid pocketnt desktop.txt install.txt windows.esd windows.esd.part; do rm -rf "${data:?}/$made"; done
+        for made in app rootfs rootfs.images new old x86 x86-failed ntdll32 out password cookie lock image pid pocketnt desktop.txt install.txt windows.esd windows.esd.part; do rm -rf "${data:?}/$made"; done
         rmdir "$data" 2>/dev/null || true
     fi
     ;;

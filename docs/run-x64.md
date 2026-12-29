@@ -28,6 +28,13 @@ They show the address and the password of the page. `stop`, `reinstall` and `uni
 `--source`, `--port` and `--language` (`-Source`, `-Port`) the options. On a server the port is not open to others: reach it with
 `ssh -L 8080:127.0.0.1:8080 SERVER`.
 
+## 32-bit programs
+
+They run like the others. Windows' part for them, about 1.5 GB, is installed with the rest. A Windows that was installed before 1.1 does not have it:
+`dockernt.cmd x86` or `./dockernt.sh x86` adds it, from this computer's Windows or, with `--source download` (`-Source download`), from
+Microsoft. It has to be the same Windows as the installed one; if that was updated since, `reinstall`. On a platform that runs images, set `DOCKERNT_X86` to `1` and start again: it
+downloads 6.2 GB and needs that much room for a while.
+
 ## A tab for each program
 
 Open `/apps`; the ball over the desktop leads there, too. It lists what the Start menu has; each
@@ -89,6 +96,7 @@ then on. Of the sources a platform has `download` and an uploaded file.
 | `DOCKERNT_PASSWORD` | the page's password: 12 characters or more, not only digits, 6 different ones; without it one is made up and written to the log |
 | `TZ` | the time zone, such as `Asia/Shanghai`; without it UTC |
 | `DOCKERNT_GPU` | `0`: the processor always draws |
+| `DOCKERNT_X86` | `1`: adds the part for 32-bit programs to a Windows that was installed before 1.1 |
 | `DOCKERNT_ADDRESS` | the page's address, only if the log says that a proxy hides it |
 
 The project was WebNT before 1.0: the settings are also taken as `WEBNT_PASSWORD` and so on, and the container, the volume and the

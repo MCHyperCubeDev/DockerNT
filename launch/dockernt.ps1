@@ -1,10 +1,12 @@
 ﻿# Runs the desktop in Docker, or without it in WSL 2.
-#   dockernt [start|stop|edge|reinstall|uninstall] [-Docker|-Direct] [-Source local|download|FILE] [-Port 8080] [-NoBrowser]
+#   dockernt [start|stop|edge|x86|reinstall|uninstall] [-Docker|-Direct] [-Source local|download|FILE] [-Port 8080] [-NoBrowser]
 # Without -Docker or -Direct it takes Docker if that is installed. -Direct takes the default distribution of WSL, or -Distro NAME.
 # Where Windows comes from is asked in the browser the first time, or said with -Source: "local" takes the files of the Windows this computer runs, "download"
 # is 6 GB from Microsoft, FILE is an ISO, ESD or WIM file. Nothing of this computer's Windows is changed: the containers see its folders
 # read-only, and only while the files are copied into a volume of Docker's or into WSL.
 # "edge" adds the Edge of this Windows to a Windows that was installed without.
+# "x86" adds what 32-bit programs need to a Windows that was installed with a dockerNT before 1.1. -Source as above, "local" without
+# it: it has to be the same Windows.
 # "hives -Folder DIR" is for dockernt.sh in WSL: only writes the copy of the registry.
 param([string]$Command = 'start', [string]$Source = '', [int]$Port = 8080, [switch]$NoBrowser, [switch]$Docker, [switch]$Direct,
       [string]$Distro = '', [string]$Folder)
@@ -168,6 +170,21 @@ function Add-Edge {
     if ($LASTEXITCODE) { Stop-With 'Edge could not be added.' '添加 Edge 失败。' }
 }
 
+function Add-X86 {
+    if (-not (Test-Installed)) { Stop-With 'Install Windows first: dockernt start' '请先安装 Windows：dockernt start' }
+    Docker-Quietly rm -f $name | Out-Null
+    Say 'Adding what 32-bit programs need.' '正在补装 32 位程序需要的文件。'
+    if (-not $Source -or $Source -eq 'local') {
+        & docker run --rm @limits --network none -v "${volume}:/data" --mount "type=bind,source=$($env:SystemRoot),target=/host/Windows,readonly" $image x86
+    }
+    elseif ($Source -eq 'download') { & docker run --rm @limits -v "${volume}:/data" $image x86 }
+    else {
+        if (-not (Test-Path -PathType Leaf $Source)) { Stop-With "There is no file $Source." "找不到文件：$Source" }
+        & docker run --rm @limits --network none -v "${volume}:/data" --mount "type=bind,source=$((Resolve-Path $Source).Path),target=/image,readonly" $image x86
+    }
+    if ($LASTEXITCODE) { Stop-With 'It could not be added. With another -Source it may work: it has to be the Windows that is installed.' '补装失败。可以换一个 -Source 再试：必须和已安装的 Windows 是同一版本。' }
+}
+
 function Start-Desktop {
     # As large and with the same time as this Windows.
     $dpi = (Get-ItemProperty 'HKCU:\Control Panel\Desktop\WindowMetrics' -ErrorAction SilentlyContinue).AppliedDPI
@@ -193,7 +210,7 @@ function Start-Direct {
         if ($Source -notin 'local', 'download') { $Source = & wsl.exe @in --exec wslpath -a ((Resolve-Path $Source).Path -replace '\\', '/') }
         $options += '--source', $Source
     }
-    $starting = $Command -in 'start', 'edge', 'reinstall'
+    $starting = $Command -in 'start', 'edge', 'x86', 'reinstall'
     if ($starting -and -not $NoBrowser) {
         # When the page is there. It may ask where Windows comes from, for which dockernt.sh waits.
         $wait = "for (`$i = 0; `$i -lt 600; ++`$i) { try { Invoke-WebRequest -UseBasicParsing 'http://127.0.0.1:$Port/' | Out-Null; Start-Process 'http://127.0.0.1:$Port/'; break } catch { Start-Sleep 1 } }"
@@ -208,13 +225,13 @@ function Start-Direct {
     if ($starting) { Start-Process wsl.exe -WindowStyle Hidden -ArgumentList ($in + ('--cd', "`"$PSScriptRoot`"", '--exec', 'bash', './dockernt.sh', 'wait', '--direct')) }
 }
 
-if ($Command -in 'start', 'stop', 'edge', 'reinstall', 'uninstall' -and
+if ($Command -in 'start', 'stop', 'edge', 'x86', 'reinstall', 'uninstall' -and
     ($Direct -or (-not $Docker -and -not (Get-Command docker -ErrorAction SilentlyContinue)))) {
     Start-Direct
     exit 0
 }
 
-if ($Command -in 'start', 'edge', 'reinstall') { Say 'Runs in Docker.' '运行方式：Docker' }
+if ($Command -in 'start', 'edge', 'x86', 'reinstall') { Say 'Runs in Docker.' '运行方式：Docker' }
 switch ($Command) {
     'start' {
         Test-Docker
@@ -226,6 +243,12 @@ switch ($Command) {
         Test-Docker
         Install-Image
         Add-Edge
+        Start-Desktop
+    }
+    'x86' {
+        Test-Docker
+        Install-Image
+        Add-X86
         Start-Desktop
     }
     'reinstall' {
@@ -245,6 +268,6 @@ switch ($Command) {
         Docker-Quietly image rm $image | Out-Null
     }
     default {
-        Say 'dockernt [start|stop|edge|reinstall|uninstall] [-Docker|-Direct] [-Source local|download|FILE] [-Port 8080] [-NoBrowser]' 'dockernt [start 启动|stop 停止|edge 补装本机的 Edge|reinstall 重新安装|uninstall 删除] [-Docker|-Direct 不用 Docker] [-Source local|download|文件] [-Port 8080] [-NoBrowser]'
+        Say 'dockernt [start|stop|edge|x86|reinstall|uninstall] [-Docker|-Direct] [-Source local|download|FILE] [-Port 8080] [-NoBrowser]' 'dockernt [start 启动|stop 停止|edge 补装本机的 Edge|x86 补装 32 位程序支持|reinstall 重新安装|uninstall 删除] [-Docker|-Direct 不用 Docker] [-Source local|download|文件] [-Port 8080] [-NoBrowser]'
     }
 }

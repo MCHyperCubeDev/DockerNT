@@ -10,11 +10,13 @@
 #   image              makes it from the ISO, ESD or WIM file WEBNT_IMAGE
 #   setup              asks for one of these three in the browser, at the same port as run (web/desktop/setup.py)
 #   edge               adds Edge to the root, from the Windows below WEBNT_HOST
+#   x86                adds what 32-bit programs need to a root made before 1.1: from the Windows below WEBNT_HOST, the file WEBNT_IMAGE, or
+#                      else Microsoft's download. "serve" does it when WEBNT_X86 is 1
 #   installed          whether there is a root
 # With WEBNT_RAW, for setup.py, the progress is written as it comes: "step NAME", "total N", "done N", "error TEXT".
 # A root that is there is replaced when the new one is complete.
 set -euo pipefail
-for its in PASSWORD DATA GPU ADDRESS; do  # the settings had another name before 1.0, which stays good
+for its in PASSWORD DATA GPU ADDRESS X86; do  # the settings had another name before 1.0, which stays good
     its_name=DOCKERNT_$its
     [[ ! ${!its_name:-} ]] || export "WEBNT_$its=${!its_name}"
 done
@@ -78,12 +80,16 @@ look_at_system() {
     grep -v '^ok' <<< "$WEBNT_CHECK" || true
 }
 
-from_image() {  # FILE
-    local list edition
-    echo "step install" | progress
+pro_edition() {  # FILE: sets edition
+    local list
     list=$("$here/pntsetup" list "$1") || { echo "$list" | progress; exit 1; }
     edition=$(awk -F'\t' '$2 == "Professional" && $5 == "9" && $7 == "Client" && !n++ { print $1 }' <<< "$list")
     [[ -n $edition ]] || { echo "error The image has no Windows 11 Pro for x64." | progress; exit 1; }
+}
+
+from_image() {  # FILE
+    echo "step install" | progress
+    pro_edition "$1"
     "$here/pntsetup" install "$1" "$edition" "$data/new" --edge | progress
 }
 
@@ -133,6 +139,19 @@ serve)
     fi
     if [[ -d $root ]]; then
         look_at_system
+        if [[ ${WEBNT_X86:-} == 1 && ! -f $root/Windows/SysWOW64/ntdll.dll && ! -f $data/x86-failed ]]; then
+            python3 "$here/web/desktop/notice.py" "${PORT:-8080}" "dockerNT adds what 32-bit programs need. This takes about as long as the installation did. Load the page again later." \
+                "dockerNT 正在补装 32 位程序需要的文件，用时和安装 Windows 差不多。请稍后刷新页面。" &
+            page=$!
+            trap 'kill $page 2>/dev/null; exit 143' TERM INT
+            if ! "$0" x86; then
+                touch "$data/x86-failed"  # a platform that starts this often must not download it each time
+                note "failed: the part for 32-bit programs was not added, see install.txt. The desktop starts without it."
+            fi
+            kill $page 2>/dev/null || true
+            wait $page 2>/dev/null || true
+            trap - TERM INT
+        fi
     else
         echo "There is no Windows yet: open the page and choose one."
         "$0" setup &
@@ -180,6 +199,37 @@ edge)
     rm -rf "$to"
     mv "$to.new" "$to"
     ;;
+x86)
+    [[ -d $root ]] || { echo "There is no Windows yet." >&2; exit 1; }
+    if [[ -f $root/Windows/SysWOW64/ntdll.dll ]]; then echo "32-bit programs can run already."; exit 0; fi
+    : > "$log"
+    language=en-US
+    for its in "$root"/Windows/System32/??-*/user32.dll.mui; do  # that of the root; English is always there beside it
+        its=$(basename "$(dirname "$its")")
+        [[ $its == [eE][nN]-* ]] || language=$its
+    done
+    to=$data/x86
+    rm -rf "$to"
+    mkdir "$to"
+    if [[ -d ${WEBNT_HOST:-/host}/Windows ]]; then
+        "$here/pntsetup" live-x86 "${WEBNT_HOST:-/host}" "$language" "$to" "$root" | progress
+    else
+        from=${WEBNT_IMAGE:-/image}
+        if [[ ! -f $from ]]; then
+            from=$data/windows.esd
+            python3 "$here/fetch.py" "$language" "$from" | progress
+        fi
+        pro_edition "$from"
+        "$here/pntsetup" add "$from" "$edition" "$to" x86 "$root" | progress || { rm -f "$data/windows.esd"; exit 1; }
+        rm -f "$data/windows.esd"
+    fi
+    # The kernel looks for ntdll.dll: that comes when all the rest is there.
+    mv "$to/Windows/SysWOW64/ntdll.dll" "$data/ntdll32"
+    cp -af "$to/." "$root/"
+    mv "$data/ntdll32" "$root/Windows/SysWOW64/ntdll.dll"
+    rm -rf "$to"
+    echo "32-bit programs can run now."
+    ;;
 setup)
     secrets_of_page
     look_at_system
@@ -210,7 +260,7 @@ run)
     echo "The desktop has ended ($ended)."
     ;;
 *)
-    echo "usage: serve | run | setup | local LANGUAGE | download LANGUAGE | image | edge | installed" >&2
+    echo "usage: serve | run | setup | local LANGUAGE | download LANGUAGE | image | edge | x86 | installed" >&2
     exit 2
     ;;
 esac

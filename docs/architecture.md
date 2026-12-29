@@ -149,6 +149,14 @@ kernel reads and writes in the 32-bit layout (`g_wow`): the parameters of window
 such as sockets, attributes and headers of messages between ports. The drivers for graphics and sound are also built
 for x86 (`pntd3d32.dll`, `pntaudio32.dll`).
 
+On x64 the processor runs their code itself, and Microsoft's `wow64cpu.dll` takes the place of `xtajit.dll`: it jumps from the 64-bit code segment to
+the 32-bit one and back. Linux has both with the same selectors as Windows. What the kernel does for it (`arch/x64/cpu.cpp`):
+
+- 32-bit code finds its TEB through FS, where Linux' libraries have their own data. Each thread gets a segment of its own in the LDT, and FS is that
+  while the thread is in Windows code. The first instructions of every signal's handler give FS back to Linux, the last to the program;
+- an exception in 32-bit code goes to the 64-bit `ntdll` on the thread's 64-bit stack, with the numbers `wow64.dll` expects;
+- a thread that is stopped in 32-bit code has its registers in the processor, not where `wow64.dll` keeps them after a call.
+
 **Job objects.** Processes can be put into jobs, with their limits and notifications. The limit on the
 number of processes and ending with the job are enforced; memory and time limits are only kept (`nt/job.cpp`).
 
