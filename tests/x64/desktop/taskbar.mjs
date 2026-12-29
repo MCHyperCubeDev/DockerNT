@@ -121,6 +121,24 @@ try {
   await until('all programs, by letter', async () => await start.locator('#everything button').count() === 20 && (await start.locator('h3').allTextContents()).join('') === 'CDEFGMNPRSTVWX');
   await start.locator('#everything').evaluate(e => e.previousElementSibling.scrollIntoView());
   await shot('all');
+  // WinUI's scroll bar, not the browser's: a line that gets wide under the mouse, and can be taken.
+  const bar = start.locator('.body [role=scrollbar]'), port = start.locator('.body .win-scroll-viewer-viewport'), down = () => port.evaluate(e => e.scrollTop);
+  await port.evaluate(e => e.scrollTo(0, 0));
+  assert.equal(await port.evaluate(e => e.offsetWidth - e.clientWidth), 0, 'the browser shows a scroll bar of its own');
+  await start.locator('#pinned').hover();
+  await page.mouse.wheel(0, 300);
+  await until('the wheel moves it', async () => await down() > 200);
+  await until('with a scroll bar', () => bar.isVisible());
+  await shot('scrolling');
+  const track = await bar.boundingBox();
+  await page.mouse.move(track.x + track.width / 2, track.y + track.height / 3, {steps: 5});
+  await page.waitForTimeout(700);
+  await shot('scrollbar');
+  const at_first = await down();
+  await page.mouse.down();
+  await page.mouse.move(track.x + track.width / 2, track.y + track.height * .7, {steps: 8});
+  await page.mouse.up();
+  await until('and that can be taken', async () => await down() > at_first + 100);
   await page.locator('#more').click();
   await until('all that is pinned', async () => await start.locator('#pinned button').count() === 14);
   await start.locator('#pinned button').first().click({button: 'right'});
@@ -215,6 +233,15 @@ try {
   const all = await page.locator('#start-menu').boundingBox();
   assert.ok(all.x >= 0 && all.x + all.width <= page.viewportSize().width && all.y >= 0, JSON.stringify(all));
   await shot('phone-start');
+  const hand = await page.context().newCDPSession(page);
+  await hand.send('Input.dispatchTouchEvent', {type: 'touchStart', touchPoints: [{x: 200, y: 500}]});
+  for (let y = 490; y > 250; y -= 15) {
+    await hand.send('Input.dispatchTouchEvent', {type: 'touchMove', touchPoints: [{x: 200, y}]});
+    await page.waitForTimeout(16);
+  }
+  await until('a finger moves it', () => page.locator('#start-menu .body .win-scroll-viewer-viewport').evaluate(e => e.scrollTop > 100));
+  await until('with a thin line beside it', () => page.locator('#start-menu .body [role=scrollbar]').evaluate(e => e.dataset.indicatorState === 'TouchIndicator'));
+  await hand.send('Input.dispatchTouchEvent', {type: 'touchEnd', touchPoints: []});
   assert.deepEqual(wrong, []);
 } catch (error) {
   await shot('failed').catch(() => {});
