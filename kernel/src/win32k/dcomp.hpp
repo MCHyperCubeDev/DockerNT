@@ -1,5 +1,6 @@
 // What Direct3D's presents and DirectComposition's visuals share: surfaces (dcomp.cpp).
 #pragma once
+#include <chrono>
 #include <memory>
 #include <vector>
 
@@ -27,8 +28,10 @@ struct Frame {
 bool show_frame(u64 surface, std::shared_ptr<Frame> f);
 void frame_shown(u64 surface);  // the swap chain of this surface may draw the next one
 std::shared_ptr<Frame> shown_frame(u64 surface);  // the last one, or null
-// The texture that the surfaces of a DirectComposition device live in was drawn on: the surface
-// is the one the last composition token of this process was made for.
-void show_texture(std::shared_ptr<Frame> f);
+// Whether there is, instead of pixels, what the browser has kept (dxgk.cpp), and not what `f` says already; then it says so.
+bool find_kept(Frame& f, const u8* memory, u32 pitch);
+// The display shows as many pictures a second as the user's, up to 120, by the clock: there is no other sign of the real one here.
+u64 picture_time();
+inline u64 display_clock() { return u64(std::chrono::steady_clock::now().time_since_epoch().count()); }  // in nanoseconds
 
 }  // namespace pn::win32k

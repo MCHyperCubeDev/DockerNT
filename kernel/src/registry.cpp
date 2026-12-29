@@ -912,7 +912,7 @@ static const std::map<std::u16string, std::u16string>& regrouped() {
         {u"EVENTSYSTEM", u"LocalService"}, {u"EVENTLOG", u"LocalService"}, {u"DHCP", u"LocalService"},
         {u"LANMANWORKSTATION", u"LocalService"},
         {u"SSDPSRV", u"LocalService"}, {u"NETPROFM", u"LocalService"}, {u"WINHTTPAUTOPROXYSVC", u"LocalService"},
-        {u"CRYPTSVC", u"LocalService"}, {u"ZTHELPER", u"LocalService"},
+        {u"CRYPTSVC", u"LocalService"}, {u"ZTHELPER", u"LocalService"}, {u"TIMEBROKERSVC", u"LocalService"},
         {u"PROFSVC", u"netsvcs"}, {u"CAMSVC", u"netsvcs"},
         {u"STATEREPOSITORY", u"netsvcs"}, {u"APPXSVC", u"netsvcs"}, {u"CLIPSVC", u"netsvcs"},
         {u"AUDIOSRV", u"DcomLaunch"}, {u"AUDIOENDPOINTBUILDER", u"DcomLaunch"}};  // ours, which only run
@@ -944,7 +944,7 @@ static void strip_builtin_dependencies(std::vector<u8>& data) {
     static const std::unordered_set<std::u16string> built_in = {
         u"NSI", u"AFD", u"TDX", u"TCPIP", u"NDIS", u"NETBT", u"NETBIOS", u"BFE",
         u"MUP", u"RDBSS", u"MRXSMB", u"MRXSMB20", u"BOWSER", u"NSIPROXY", u"NPFS",
-        u"KSECDD", u"CNG", u"HTTP", u"SYSTEMEVENTSBROKER"};  // disabled below
+        u"KSECDD", u"CNG", u"HTTP"};
     std::u16string all(reinterpret_cast<const char16_t*>(data.data()), data.size() / 2), kept;
     for (size_t i = 0; i < all.size() && all[i];) {
         size_t e = std::min(all.find(u'\0', i), all.size());
@@ -967,7 +967,7 @@ static const std::unordered_set<std::u16string>& disabled_services() {
     // services.exe starts the first ones by itself, whatever the registry says about when. They look
     // after packaged apps, devices and network adapters. The search index needs the first one.
     // Delivery Optimization and Windows Update Medic cannot run here and stall delayed-autostart services.
-    static const std::unordered_set<std::u16string> disabled = {u"SYSTEMEVENTSBROKER", u"DEVICEINSTALL", u"NETSETUPSVC",
+    static const std::unordered_set<std::u16string> disabled = {u"DEVICEINSTALL", u"NETSETUPSVC",
                                                                 u"WSEARCH", u"DOSVC", u"WAASMEDICSVC"};
     return disabled;
 }
@@ -1015,6 +1015,14 @@ static void fix_service(RegNode& n) {
     for (auto& v : n.values) {
         if (upcase(v.name) != u"DEPENDONSERVICE") continue;
         strip_builtin_dependencies(v.data);
+        // These end without the resource policies and the events that others give out, which always run on Windows or start when
+        // somebody looks for their interface. Here they run only when they are needed.
+        const std::u16string who = upcase(n.name);
+        const std::u16string_view more = who == u"BITS"       ? std::u16string_view(u"BrokerInfrastructure\0", 21)
+                                         : who == u"SCHEDULE" ? std::u16string_view(u"BrokerInfrastructure\0SystemEventsBroker\0TimeBrokerSvc\0", 54)
+                                                              : std::u16string_view();
+        auto* p = reinterpret_cast<const u8*>(more.data());
+        v.data.insert(v.data.begin(), p, p + more.size() * 2);
     }
     // Without its triggers a service no longer starts because of a device, a network, a policy...
     std::erase_if(n.kids, [](auto& k) { return upcase(k->name) == u"TRIGGERINFO"; });
@@ -1026,6 +1034,17 @@ static void fix_service(RegNode& n) {
         const std::u16string system = u"LocalSystem";
         auto* p = reinterpret_cast<const u8*>(system.c_str());
         account->data.assign(p, p + system.size() * 2 + 2);
+    }
+}
+
+// What programs scroll with: Windows' own hears from the window manager where it is, ours (driver/ui) does without.
+static void fix_tracker(RegNode& n) {
+    for (auto& v : n.values) {
+        if (upcase(v.name) != u"DLLPATH") continue;
+        std::u16string path(reinterpret_cast<const char16_t*>(v.data.data()), v.data.size() / 2);
+        path = path.substr(0, path.rfind(u'\\') + 1) + u"pntui.dll" + u'\0';
+        auto* p = reinterpret_cast<const u8*>(path.data());
+        v.data.assign(p, p + path.size() * 2);
     }
 }
 
@@ -1103,6 +1122,7 @@ static void load_hive(RegNode& n) {
         upcase(n.parent->parent->name).compare(0, 10, u"CONTROLSET") == 0)
         for (const char16_t* v : {u"RunAsPPL", u"RunAsPPLBoot", u"LsaCfgFlags"}) set_dword(n, v, 0);
     if (n.parent && upcase(n.name) == u"SVCHOST" && upcase(n.parent->name) == u"CURRENTVERSION") fix_groups(n);
+    if (same_name(n.name, u"Windows.UI.Composition.Interactions.InteractionTracker")) fix_tracker(n);
     if (flags & nk::SymLink) {
         for (auto& v : n.values) {
             if (upcase(v.name) == u"SYMBOLICLINKVALUE" && v.type == reg::REG_LINK) {
@@ -1555,9 +1575,12 @@ void registry_init(const std::string& root, const std::u16string& user_sid) {
     insert_kid(*system, ccs);
 
     mount_hive(user, u".DEFAULT", cfg + "DEFAULT");
-    auto s18 = make_node(u"S-1-5-18", true);
-    s18->link = u"\\REGISTRY\\USER\\.DEFAULT";
-    insert_kid(user, s18);
+    // Services that Windows runs as LocalService or NetworkService have the account of the system here (fix_service).
+    for (const char16_t* account : {u"S-1-5-18", u"S-1-5-19", u"S-1-5-20"}) {
+        auto k = make_node(account, true);
+        k->link = u"\\REGISTRY\\USER\\.DEFAULT";
+        insert_kid(user, k);
+    }
     // What the user has of HKEY_CLASSES_ROOT is a tree of its own, and Software\Classes a link to it. Windows reads the one and
     // programs write to the other.
     auto person = mount_hive(user, user_sid, root + "/Users/user/NTUSER.DAT");
@@ -1683,7 +1706,8 @@ void registry_init(const std::string& root, const std::u16string& user_sid) {
     set_sz(unknown, u"", u"PocketNT.File");
     command(ensure(unknown, u"Open", false), u"open");
     // Links, too: Windows asks which program is to open them when more than one has registered for them since the last choice.
-    command(ensure(ensure(ensure(*classes, u"AllProtocols", false), u"shell", false), u"openas", false), u"open");
+    // Those that ask for "open" by name need it there, too: it has "openas" alone.
+    for (const char16_t* verb : {u"openas", u"open"}) command(ensure(ensure(ensure(*classes, u"AllProtocols", false), u"shell", false), verb, false), u"open");
     // "Open with": Windows' own is made of XAML, and ends at once.
     RegNode& every = ensure(all, u"shell", false);
     for (RegNode* shell : {&unknown, &every}) {

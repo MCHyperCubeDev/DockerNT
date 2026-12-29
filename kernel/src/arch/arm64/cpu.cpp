@@ -109,7 +109,19 @@ void merge_context(const Context& from, Context& to) {
 
 std::optional<u32> service_of_stub(u64 va) { return arm64_service(*gp<u32>(va)); }
 void hide_service(u64, u32) {}  // the number is in the instruction, where Linux does not look
-std::optional<u32> service_of_trap(const ucontext_t* uc) { return arm64_service(*gp<u32>(pc(uc) - 4)); }
+std::optional<u32> service_of_trap(const ucontext_t* uc) {
+    const u32 insn = *gp<u32>(pc(uc) - 4);
+    if (g_untrapped && (insn & 0xFFE0001F) == kSvc) {  // it came here by chance
+        static std::atomic<int> told;
+        if (told++ < 5) logf("[trap] a system call that was not replaced, at %llx", (unsigned long long)(pc(uc) - 4));
+    }
+    return arm64_service(insn);
+}
+bool replaced_call(ucontext_t* uc, int sig) {
+    if (!g_untrapped || sig != SIGILL || host_pc(pc(uc)) || !is_service_call(*gp<u32>(pc(uc)))) return false;
+    uc->uc_mcontext.pc += 4;  // as after an svc
+    return true;
+}
 
 void own_teb(u64) {}  // it is in x18, which enter() sets
 void leave_teb(u64) {}
@@ -211,7 +223,7 @@ static u64 guest_return_stub() {
         p[1] = 0x910003E0;  // mov x0, sp
         p[2] = 0xD2800101;  // mov x1, #8
         p[3] = 0xD2800002;  // mov x2, #0
-        p[4] = 0xD4000001 | syscall_number("NtCallbackReturn") << 5;  // svc. Not read from ntdll: programs put hooks there
+        p[4] = (g_untrapped ? kHvc : kSvc) | syscall_number("NtCallbackReturn") << 5;  // svc. Not read from ntdll: programs put hooks there
         p[5] = 0xD4200000;  // brk #0
         // An x64 function returns to p[7], with its result in rax. The translator only goes back to what follows a call.
         p[6] = 0xD63F0200;  // blr x16
@@ -274,7 +286,7 @@ static bool run_unaligned(ucontext_t* uc) {
         load = opc != 0, is_signed = opc > 1, wide = opc != 3;
         off = static_cast<i64>(static_cast<u64>(w >> 12 & 0x1FF) << 55) >> 55;
     } else {
-        return has_detour(m.pc) || run_unaligned_atomic(uc);
+        return has_detour(m.pc) || run_stopped_store(uc) || run_unaligned_exclusive(uc) || run_unaligned_atomic(uc);
     }
     const u64 at = (n == 31 ? m.sp : m.regs[n]) + static_cast<u64>(off), bytes = 1ull << size;
     auto& as = AddressSpace::get();
@@ -387,6 +399,8 @@ struct Stand {
 };
 static thread_local Stand* t_stand = nullptr;
 
+bool standing() { return t_stand; }
+
 void resume_stand(const Fault& f) {
     if (Stand* s = t_stand; s && (f.sig == SIGSEGV || f.sig == SIGBUS)) {
         s->sig = f.sig, s->code = f.code, s->addr = f.addr;
@@ -440,6 +454,7 @@ bool pass_over(ucontext_t* uc, u64 addr) {
 
 bool take_over(ucontext_t* uc, Fault& f) {
     if ((g_ec || g_wow) && f.sig == SIGBUS && f.code == BUS_ADRALN && run_unaligned(uc)) return true;
+    if ((g_ec || g_wow) && f.sig == SIGTRAP && run_stopped_store(uc)) return true;
     if (f.sig != SIGILL) return false;
     Stand s;
     if (sigsetjmp(s.back, 0) == 0) {
@@ -484,6 +499,8 @@ bool trap(ucontext_t* uc, const Fault&, ExceptionRecord& rec) {
     if (imm == 0xF004) {
         rec.ExceptionCode = st::INTEGER_DIVIDE_BY_ZERO;
         uc->uc_mcontext.pc += 4;
+        // Windows' own libraries divide by what they learn of the processor (#461).
+        PN_INFO("[exception] divided by zero on processor %d, whose counter has %llu Hz", sched_getcpu(), (unsigned long long)counter_frequency());
     } else if (imm == 0xF002) {
         rec.ExceptionCode = 0xC0000420;  // STATUS_ASSERTION_FAILURE
     } else if ((g_ec || g_wow) && imm >= 0xF800 && imm <= 0xF803) {
@@ -498,7 +515,14 @@ bool trap(ucontext_t* uc, const Fault&, ExceptionRecord& rec) {
         rec.ExceptionCode = st::BREAKPOINT;
         rec.NumberParameters = 1;
     }
-    if (g_verbose >= 1) logf("[exception] brk #0x%x at pc=%llx", imm, (unsigned long long)at);
+    if ((g_ec || g_wow) && (imm == 0xF00E || imm == 0xF00F) && g_verbose >= 1 && g_verbose < 2) {
+        // Programs that the translator runs have these by the thousand, which pushed all else out of the log.
+        static std::atomic<u32> told;
+        const u32 k = told.fetch_add(1, std::memory_order_relaxed);
+        if (k < 8) logf("[exception] brk #0x%x at pc=%llx%s", imm, (unsigned long long)at, k == 7 ? ", more of the translator's are not logged" : "");
+    } else if (g_verbose >= 1) {
+        logf("[exception] brk #0x%x at pc=%llx", imm, (unsigned long long)at);
+    }
     return false;
 }
 

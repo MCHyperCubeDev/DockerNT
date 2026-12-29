@@ -55,7 +55,8 @@ console() {
 
 guest() {  # the kernel's own tests (tests/guest), as 32-bit programs
     local tests=(threads fibers files process basic reg pipes messages sharing changes firsthand pressed layered labels closing resources
-                 clients user32 known scrolldc hotkeys links connections clock)
+                 clients user32 known scrolldc hotkeys links connections clock
+                 guards handedpipe masks packet repaint scrolling owners)
     # BASELINE=1: as 64-bit ones first, to tell what fails there too.
     [[ -z ${BASELINE:-} ]] || X64=1 NO_BUILD=1 NO_DRIVERS=1 PNT_DIR=$dir ./scripts/test_local.sh "${tests[@]}" | sed 's/^/[64] /'
     X86=1 NO_BUILD=1 NO_DRIVERS=1 PNT_DIR=$dir ./scripts/test_local.sh "${tests[@]}" || failed=1
