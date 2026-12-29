@@ -70,6 +70,14 @@ try {
       worker.postMessage({turn, show: 'a', x, y: 200, away: AWAY});
       if (does) for (let n = 0; n < 5; ++n) setTimeout(() => { by -= turn / 6; draw(); }, AWAY + n * 30);
     };
+    // A finger, on a program that scrolls exactly as far by itself.
+    window.finger = (from, to) => {
+      for (let n = 0; n < 10; ++n) setTimeout(() => {
+        worker.postMessage({turn: (to - from) / 10, show: 'a', x: 300, y: 200, away: AWAY, how: {finger: true, own: true}});
+        const sent = performance.timeOrigin + performance.now();
+        setTimeout(() => { by -= (to - from) / 10; draw(); worker.postMessage({answered: sent}); }, AWAY);
+      }, n * 20);
+    };
   }, [W, H, AWAY]);
   // Which row of the page is seen at y = 200, and whether the rest is as it is to be.
   const seen = async () => {
@@ -101,6 +109,14 @@ try {
     for (let i = 1; i < went.length; ++i) assert.ok((went[i][1].row - went[i - 1][1].row) * -turn >= 0, 'it never goes back');
     assert.equal(went.at(-1)[1].row, to);
   }
+  const place = (await seen()).row;
+  await page.evaluate(() => finger(300, 200));
+  await wait(260);
+  assert.deepEqual(await seen(), {row: place + 100, still: true}, 'the page is where the finger is');
+  await wait(1500);
+  assert.equal((await seen()).row, place + 100);
+  await page.evaluate(() => finger(200, 300));
+  await wait(2000);
   // The pointer is where the page has nothing: there it has to be learnt anew.
   await page.evaluate(() => wheel(-120, true, 480));
   await wait(2000);
@@ -117,7 +133,7 @@ try {
   assert.equal((await seen()).row, 1100);
   await page.evaluate(() => wheel(-120, false));
   for (let i = 0; i < 5; ++i) assert.equal((await seen()).row, 1100);
-  console.log('PASS: the wheel moves what a program draws before the program does it');
+  console.log('PASS: the wheel and a finger move what a program draws before the program does it');
 } finally {
   await browser.close();
 }

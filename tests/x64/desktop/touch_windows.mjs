@@ -94,6 +94,9 @@ try {
   let after = await part(100, 200, 500, 300);
   await picture('touch_notepad_scrolled');
   check('Notepad scrolls', others(before, after) > 0.02, `${others(before, after).toFixed(3)} is new`);
+  // Of the window that the fingers are on. The taskbar is in front of it in the list.
+  const by_itself = () => page.evaluate(() => ahead.windows.find(({rect: [l, t, r, b]}) => 500 >= l && 500 < r && 400 >= t && 400 < b)?.own);
+  check('it leaves that to Windows', await by_itself() === false);
   await swipe([[500, 500, 500, 250]], 5, true);
   await wait(1500);
   check('and rolls on', others(after, await part(100, 200, 500, 300)) > 0.02);
@@ -129,6 +132,7 @@ try {
     await swipe([[600, 600, 600, 300]]);
     check('Chrome scrolls', await until(() => told.y > 100, 10), JSON.stringify(told));
     await swipe([[560, 400, 400, 400], [640, 400, 800, 400]]);
+    check('and does so by itself', await until(by_itself, 5), JSON.stringify(await page.evaluate(() => ahead.windows.map(w => [...w.rect, w.own]))));
     check('Chrome hears of two fingers', await until(() => told.most === 2, 10));
     check('and enlarges the page', await until(() => told.scale > 1.3, 5), JSON.stringify(told));
     await picture('touch_chrome_larger');

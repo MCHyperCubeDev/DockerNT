@@ -86,6 +86,7 @@ struct Window {
     bool tell_size = false;  // WM_SIZE and WM_MOVE are due when it is first shown
     bool thin = false;         // of a program older than Windows Vista: fixed frames have no padding
     bool server_proc = false;  // messages are handled by the kernel (menus)
+    bool own_fingers = false;  // of a top-level window: its program has done by itself what the last finger wanted
     bool nc_active = false;    // the caption shows the window as active
     u8 pressed = 0;            // the caption button that is held down, as a hit test code
     // Where it can be taken to drag it, from its corner: asked of the program when the pointer is there (message.cpp), and
