@@ -17,7 +17,10 @@ const kSmall = 4096, kFarAway = 30;
 function send(line) {
   if (socket.readyState !== WebSocket.OPEN) return;
   socket.send(line);
-  if (twin?.readyState === WebSocket.OPEN && line.length < kSmall) twin.send(`${sent} ${line}`);
+  if (line.length < kSmall) {
+    if (twin?.readyState === WebSocket.OPEN) twin.send(`${sent} ${line}`);
+    udp.small(`${sent} ${line}`);
+  }
   ++sent;
 }
 let last_heard = performance.now();
@@ -32,7 +35,7 @@ function arrived_as(number, data) {
   }
 }
 function open_twin() {
-  if (twin || !name || !(window.webntLine?.away > kFarAway)) return;
+  if (twin || udp.up || !name || !(window.webntLine?.away > kFarAway)) return;
   const mine = twin = new WebSocket(`${base}/twin/${name}`);
   mine.binaryType = 'arraybuffer';
   mine.onmessage = ({data}) => {  // its number, and whether it is text
@@ -461,6 +464,9 @@ function told(line) {
     name = rest;
     listen();
     break;
+  case '~':
+    udp.told(rest);
+    break;
   case '{':
     shell.told(JSON.parse(line));
     break;
@@ -580,10 +586,30 @@ for (const type of ['pointerdown', 'pointerup', 'keydown']) addEventListener(typ
 
 // One after the other: a picture that is unpacked later must not go over a newer one.
 let last = Promise.resolve();
+let resent = -1;  // the number of a picture that comes here because it did not arrive over UDP
 socket.onmessage = ({data}) => {
   here += data.byteLength ?? data.length;
-  arrived_as(came++, data);
+  if (data === '@') return void ++came;  // it comes over UDP
+  if (typeof data === 'string' && data[0] === '#') return void (resent = Number(data.slice(1)));
+  arrived_as(resent < 0 ? came++ : resent, data);
+  resent = -1;
 };
+udp.ready({
+  say: send,
+  take(number, data, bytes) {
+    here += bytes;
+    if (number !== null) arrived_as(number, data), udp.past(expected);
+  },
+  hear(data) {
+    here += data.byteLength;
+    voice?.postMessage({sound: data}, [data]);
+  },
+  turned(up) {
+    if (!up) voice?.postMessage({udp: false});
+    window.webntUdp = up;
+    dispatchEvent(new Event('webnt-line'));
+  },
+});
 function received(data) {
   last = last.then(() => typeof data === 'string' ? told(data) : draw(data)).catch(error => console.error(error));
 }
@@ -592,6 +618,7 @@ function closed() {
   if (lost) return;
   lost = true;
   const own = twin;
+  udp.close();
   name = '';
   listen();
   own?.close();

@@ -35,7 +35,7 @@ jobs:
             ~/.cache/ccache
           key: webnt-compilers-${{ github.sha }}
           restore-keys: webnt-compilers-
-      - run: shellcheck launch/*.sh scripts/*_package.sh scripts/build_pages.sh
+      - run: shellcheck launch/*.sh scripts/*_package.sh scripts/build_pages.sh scripts/build_udp.sh
       - name: Build
         env:
           CMAKE_C_COMPILER_LAUNCHER: ccache

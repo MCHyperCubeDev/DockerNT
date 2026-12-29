@@ -66,6 +66,7 @@ from pathlib import Path
 
 import bar
 import direct
+import udp
 from apps import Apps
 
 HERE = Path(__file__).resolve().parent
@@ -438,17 +439,25 @@ class WebSocket:
 
     def __init__(self, reader, writer):
         self.reader, self.writer = reader, writer
+        self.away = [float('inf')] * 2  # seconds there and back, as pings say it: the least lately, and before
+
+    async def ping(self):
+        if self.writer.transport.get_write_buffer_size() == 0:
+            await self.frame(9, struct.pack('<d', time.monotonic()))
 
     async def send(self, data):
         kind, body = (1, data.encode()) if isinstance(data, str) else (2, data)
         await self.frame(kind, body)
 
     async def frame(self, kind, body):
+        self.put(kind, body)
+        await self.writer.drain()
+
+    def put(self, kind, body):
         n = len(body)
         head = bytes([0x80 | kind])
         head += bytes([n]) if n < 126 else struct.pack('>BH', 126, n) if n < 65536 else struct.pack('>BQ', 127, n)
         self.writer.write(head + body)
-        await self.writer.drain()
 
     async def receive(self):
         """The next message as text; None at the end."""
@@ -472,6 +481,8 @@ class WebSocket:
                 return None
             if kind == 9:
                 await self.frame(10, body)
+            elif kind == 10 and n == 8:
+                self.away[0] = min(self.away[0], max(0.0, time.monotonic() - struct.unpack('<d', body)[0]))
             elif kind in (0, 1, 2):
                 whole += body
                 if a & 128:
@@ -479,8 +490,12 @@ class WebSocket:
 
 
 class Twin:
-    """The browser's connection for a session, and the second one that has everything small as well."""
+    """The browser's connection for a session, and the second one that has everything small as well; and a third over UDP, if there is
+    a way for it (udp.py). A picture that goes over that one only leaves its number here: @. If it has to come over this one after
+    all, # and its number are said before it."""
     SMALL = 4096    # bytes
+    LOST = 1.5      # seconds longer than usual after which a picture has not arrived
+    AGAIN = 30      # seconds until pictures try UDP again, after that
 
     def __init__(self, web):
         self.web, self.other, self.name = web, None, secrets.token_urlsafe(12)
@@ -490,13 +505,88 @@ class Twin:
         self.reading = None
         self.waiting = collections.deque(maxlen=200)
         self.wake = asyncio.Event()
+        self.lines = [Line(), Line()]            # over TCP and over UDP
+        self.pictures = collections.deque()      # that the page has not drawn: number, the picture if it went over UDP, the line, when
+        self.bad = 0.0                           # until when pictures do not go over UDP
+        self.watching = None
+        self.changed = lambda: None              # called when pictures may go another way
+        self.udp = udp.Udp(self.send, self.take_numbered, lambda: self.changed()) if udp.Udp.possible() else None
 
     async def send(self, data):
         number, self.sent = self.sent, self.sent + 1
-        if self.other and len(data) <= self.SMALL:
-            self.waiting.append(struct.pack('<IB', number & 0xFFFFFFFF, isinstance(data, str)) + (data.encode() if isinstance(data, str) else data))
-            self.wake.set()
-        await self.web.send(data)
+        if len(data) <= self.SMALL and (self.other or self.udp and self.udp.up[0]):
+            message = struct.pack('<IB', number & 0xFFFFFFFF, isinstance(data, str)) + (data.encode() if isinstance(data, str) else data)
+            if self.udp:
+                self.udp.small(message)
+            if self.other:
+                self.waiting.append(message)
+                self.wake.set()
+        await self.over_tcp(data)
+
+    async def over_tcp(self, data):
+        """What the page also gets over UDP does not wait here for a connection that stands still."""
+        if len(data) > self.SMALL or not (self.udp and self.udp.up[0]) or self.web.writer.transport.get_write_buffer_size() > 1 << 18:
+            return await self.web.send(data)
+        self.web.put(1 if isinstance(data, str) else 2, data.encode() if isinstance(data, str) else data)
+
+    async def invite(self):
+        """Tells the page that there may be a way over UDP."""
+        if self.udp and not self.watching:
+            await self.send('~ s ' + ','.join(direct.SERVERS))
+            self.watching = asyncio.ensure_future(self.watch())
+
+    def over_udp(self):
+        return bool(self.udp) and self.udp.up[1] and time.monotonic() > max(self.bad, self.udp.since[1] + 1) and self.udp.wait[1] <= min(self.web.away) * 1.1 + 0.01
+
+    @property
+    def line(self):
+        return self.lines[self.over_udp()]
+
+    async def picture(self, data):
+        number, line = self.sent, self.line
+        line.send(len(data))
+        if line is self.lines[0] or len(data) <= self.SMALL:
+            self.pictures.append([number, None, line, time.monotonic()])
+            return await self.send(data)
+        self.sent += 1
+        self.pictures.append([number, data, line, time.monotonic()])
+        self.udp.picture(number, data)
+        await self.over_tcp('@')
+
+    def drawn(self):
+        if self.pictures:
+            line = self.pictures.popleft()[2]
+            if line:
+                line.drawn()
+
+    async def watch(self):
+        """Pictures that did not arrive over UDP go again."""
+        count = 0
+        while True:
+            await asyncio.sleep(0.25)
+            count += 1
+            if count % 4 == 0:
+                await self.web.ping()
+            if count % 80 == 0:
+                self.web.away = [float('inf'), self.web.away[0]]
+            waiting = [p for p in self.pictures if p[1]]
+            if not waiting or self.udp.up[1] and time.monotonic() - max(waiting[0][3], self.lines[1].when) < self.LOST + 4 * self.udp.wait[1]:
+                continue
+            self.bad = time.monotonic() + self.AGAIN
+            self.lines[1] = Line()
+            for one in waiting:
+                number, data = one[:2]
+                one[1] = one[2] = None
+                self.web.put(1, f'#{number}'.encode())
+                await self.web.send(data)
+            self.changed()
+
+    def take_numbered(self, text):
+        number, _, text = text.partition(' ')
+        if not number.isdigit() or len(number) > 15:
+            return False
+        self.take(int(number), text)
+        return True
 
     def take(self, number, text):
         if number >= self.next and len(self.early) < 10000:
@@ -514,13 +604,18 @@ class Twin:
                     self.came += 1
             self.reading = asyncio.ensure_future(read())
             self.reading.add_done_callback(lambda _: self.ready.set())
-        while self.next not in self.early:
-            if self.reading.done():
-                return self.reading.result()  # None, or why it ended
-            self.ready.clear()
-            await self.ready.wait()
-        self.next += 1
-        return self.early.pop(self.next - 1)
+        while True:
+            while self.next not in self.early:
+                if self.reading.done():
+                    return self.reading.result()  # None, or why it ended
+                self.ready.clear()
+                await self.ready.wait()
+            self.next += 1
+            text = self.early.pop(self.next - 1)
+            if not text.startswith('~ '):
+                return text
+            if self.udp:
+                await self.udp.heard(text)
 
     async def second(self, web):
         little_waits(web.writer, 2048)
@@ -535,10 +630,8 @@ class Twin:
         going = asyncio.ensure_future(go())
         try:
             while (text := await web.receive()) is not None:
-                number, _, text = text.partition(' ')
-                if not number.isdigit() or len(number) > 15:
+                if not self.take_numbered(text):
                     return
-                self.take(int(number), text)
         finally:
             if self.other is web:
                 self.other = None
@@ -547,8 +640,11 @@ class Twin:
             await asyncio.gather(going, return_exceptions=True)
 
     def close(self):
-        if self.reading:
-            self.reading.cancel()
+        for task in (self.reading, self.watching):
+            if task:
+                task.cancel()
+        if self.udp:
+            self.udp.close()
         if self.other:
             self.other.writer.close()
 
@@ -587,8 +683,9 @@ class Sounds:
                     number, plain, opus = self.waiting.popleft()
                     await self.web.send(struct.pack('<I', number) + (opus if self.opus and opus else plain))
 
-    def __init__(self, session, heard):
+    def __init__(self, session, heard, udp=None):
         """heard: is told whether a page listens, and says whether it is this one that programs are heard in."""
+        self.udp, self.opuses = udp, collections.deque(maxlen=3)   # the last packets: over UDP each brings those before it, too
         self.session, self.heard, self.lines, self.asked = session, heard, set(), False
         self.lately = collections.deque(maxlen=self.LATELY)
 
@@ -629,7 +726,8 @@ class Sounds:
             while True:
                 await asyncio.sleep(0.01)
                 lines = [line for line in self.lines if line.on]
-                if not self.heard(bool(lines)) or not self.session.sound_memory:
+                fast = bool(self.udp) and self.udp.up[0] and any(line.opus for line in self.lines)
+                if not self.heard(bool(lines or fast)) or not self.session.sound_memory:
                     at = None
                     self.lately.clear()
                     continue
@@ -643,15 +741,19 @@ class Sounds:
                     if silent > 25:  # programs play silence for hours
                         continue
                     opus = None
-                    if any(line.opus for line in lines):
+                    if fast or any(line.opus for line in lines):
                         packer = packer or await asyncio.create_subprocess_exec(self.PACKER, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
                         try:
-                            packer.stdin.write(struct.pack('<i', min(line.rate for line in lines) * 1000) + data)
+                            packer.stdin.write(struct.pack('<i', min(line.rate for line in self.lines if line.on or line.opus) * 1000) + data)
                             size, = struct.unpack('<I', await packer.stdout.readexactly(4))
                             opus = await packer.stdout.readexactly(size)
                         except (OSError, asyncio.IncompleteReadError):  # the desktop goes on without this bit of sound
                             packer = None
                             continue
+                    if fast:
+                        self.opuses.append((number, opus))
+                        rough = min(line.rate for line in self.lines) < 96
+                        self.udp.sound(b''.join(struct.pack('<IH', n, len(o)) + o for n, o in list(self.opuses)[-(3 if rough else 2):]))
                     packet = number, data, opus
                     self.lately.append(packet)
                     for line in lines:
@@ -741,7 +843,7 @@ class Gateway:
     PAGES = {'/': ('index.html', 'text/html; charset=utf-8'), '/desktop.js': ('desktop.js', SCRIPT), '/gpu.js': ('gpu.js', SCRIPT),
              '/apps': ('apps.html', 'text/html; charset=utf-8'), '/app.js': ('app.js', SCRIPT), '/sound.js': ('sound.js', SCRIPT), '/voice.js': ('voice.js', SCRIPT),
              '/ahead.js': ('ahead.js', SCRIPT), '/scroll.js': ('scroll.js', SCRIPT),
-             '/direct': ('direct.html', 'text/html; charset=utf-8'), '/direct.js': ('direct.js', SCRIPT)}
+             '/direct': ('direct.html', 'text/html; charset=utf-8'), '/direct.js': ('direct.js', SCRIPT), '/udp.js': ('udp.js', SCRIPT)}
 
     def __init__(self, name, password, secure, cookie=None):
         self.name, self.password, self.secure = name, password, secure
@@ -952,14 +1054,13 @@ class Gateway:
         plan = None             # where the windows are: with the picture that shows them there
         layout = None           # where the browser's own pictures go: with the holes for them, or right before them
         packing = False
-        way = Line()
         packer = await Pictures.start()
         processor = Processor()
         def heard(listens):
             if tab:
                 tab.listens = listens
             return listens and (not tab or self.apps.loud(tab))
-        self.sounds[web.name] = sounds = Sounds(session, heard)
+        self.sounds[web.name] = sounds = Sounds(session, heard, web.udp)
         saving = False          # the browser pays for what it gets: fewer pictures
         wake = asyncio.Event()
         taskbar = None if tab else bar.Bar(self.name, session, web)
@@ -968,6 +1069,8 @@ class Gateway:
             await session.send('L')
             await session.send('W')
         await web.send(f'j {web.name}')
+        web.changed = wake.set
+        await web.invite()
 
         async def from_session():
             nonlocal dirty, layout, plan, lift_dirty, place, holes
@@ -1021,7 +1124,7 @@ class Gateway:
             nonlocal saving, dirty
             while (text := await web.receive()) is not None:
                 if text == 'a':
-                    way.drawn()
+                    web.drawn()
                     wake.set()
                 elif re.fullmatch(r'e \d{1,15}', text):
                     await web.send(f'{text} {processor.busy()} {Gpus.sent}')
@@ -1064,16 +1167,15 @@ class Gateway:
                 wake.clear()
                 if tab and tab.hidden:  # nobody sees it: what is new then comes all at once later
                     continue
-                if better and not (dirty or lift_dirty) and len(way.sent) < 4 and time.monotonic() >= quiet:  # nothing else is going on
+                if better and not (dirty or lift_dirty) and len(web.pictures) < 4 and time.monotonic() >= quiet:  # nothing else is going on
                     data, better = await packer.better(16)
                     if data:
-                        way.send(len(data))
-                        await web.send(data)
+                        await web.picture(data)
                         wake.set()
                     else:
                         quiet = time.monotonic() + QUIET
                     continue
-                if not (dirty or lift_dirty) or not session.memory or not way.ready():
+                if not (dirty or lift_dirty) or not session.memory or not web.line.ready():
                     continue
                 if saving:  # what changes meanwhile comes with the next one
                     now = time.monotonic()
@@ -1086,8 +1188,7 @@ class Gateway:
                     pixels, number = await session.pixels(l, t, r - l, b - t, lift)
                     data = pixels and await session.packed(pixels, l, t, r - l, b - t, True)
                     if data and lift is session.lift:
-                        way.send(len(data))
-                        await web.send(data)
+                        await web.picture(data)
                         lift_there = number
                     wake.set()
                     if not dirty:
@@ -1108,8 +1209,8 @@ class Gateway:
                     data = None
                     if pixels and size == (session.width, session.height):
                         if packer:
-                            data = await packer.picture(pixels, l, t, r - l, b - t, *size, way.quality())
-                            better, quiet = better or way.far(), time.monotonic() + QUIET
+                            data = await packer.picture(pixels, l, t, r - l, b - t, *size, web.line.quality())
+                            better, quiet = better or web.line.far(), time.monotonic() + QUIET
                             if mine or where or number != lift_shown:
                                 data = data or NOTHING
                         else:
@@ -1127,8 +1228,7 @@ class Gateway:
                             if number:
                                 await web.send('B 1' + holes)
                             await web.send(f'M 1 {place}' if number else 'M 1 0')
-                        way.send(len(data))
-                        await web.send(data)
+                        await web.picture(data)
                     else:  # it has another size now, and all of it is to be drawn
                         if packer:
                             packer.forget()

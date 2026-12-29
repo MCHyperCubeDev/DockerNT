@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the container image webnt, and build/package/dockernt-VERSION-x64.zip: the image, the same programs to run without Docker (app/),
 # and the scripts that start them on Linux and Windows.
-# Needs what build_kernel_x64.sh, build_shell.sh and build_pages.sh need, docker and zip.
+# Needs what build_kernel_x64.sh, build_shell.sh and build_pages.sh need, Go, docker and zip.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ $(getconf GNU_LIBC_VERSION) == 'glibc 2.39' ]] || { echo "build this on Ubuntu 24.04, which the image is made of" >&2; exit 1; }
@@ -9,6 +9,7 @@ if [[ ${1:-} != --packed-only ]]; then
     ./scripts/build_kernel_x64.sh
     ./scripts/build_shell.sh x86_64
     ./scripts/build_driver.sh
+    ./scripts/build_udp.sh
     ./scripts/build_pages.sh
 fi
 out=build/package
@@ -22,6 +23,7 @@ strip -o "$app/pntsetup" build/linux-x64/pntsetup
 strip -o "$app/pntgpu" build/linux-x64/pntgpu
 strip -o "$app/pntpicture" build/linux-x64/pntpicture
 strip -o "$app/pntopus" build/linux-x64/pntopus
+cp build/linux-x64/pntudp build/linux-x64/LICENSES-pntudp.txt "$app/"
 cp build/guest/x64/pntshell.exe launch/entry.sh launch/fetch.py LICENSE scripts/win11_x64_image*.json "$app/"
 cp build/guest/pntaudio64.dll "$app/pntaudio.dll"
 cp build/guest/pntd3d64.dll "$app/pntd3d.dll"
@@ -35,7 +37,7 @@ revision=$(git rev-parse HEAD) version=$(cat VERSION)
 cat > "$app/SOURCE.txt" <<END
 dockerNT $version is under the GNU General Public License, version 3: see LICENSE.
 The source of these programs: https://github.com/MCHyperCubeDev/DockerNT/tree/$revision
-Of others, in the pages: web/desktop/ui/LICENSES.txt; in pntpicture: LICENSES-pntpicture.txt; in pntopus: LICENSES-pntopus.txt. It is based in part on the work of
+Of others, in the pages: web/desktop/ui/LICENSES.txt; in pntpicture: LICENSES-pntpicture.txt; in pntopus: LICENSES-pntopus.txt; in pntudp: LICENSES-pntudp.txt. It is based in part on the work of
 the Independent JPEG Group.
 END
 # shellcheck disable=SC2086  # options for docker, such as a proxy

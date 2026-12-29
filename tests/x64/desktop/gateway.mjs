@@ -24,7 +24,7 @@ const until = async (what, test) => {
 const host = spawn('python3', [path.join(here, 'stand_in.py'), name], {stdio: ['ignore', 'pipe', 'inherit']});
 host.stdout.on('data', d => told += d);
 const serve = () => spawn('python3', [path.join(here, '../../../web/desktop/gateway.py'), name, '--port', port],
-                          {stdio: ['ignore', 'inherit', 'inherit'], env: {...process.env, WEBNT_PASSWORD: 'right & proper', WEBNT_COOKIE: 'for this test'}});
+                          {stdio: ['ignore', 'inherit', 'inherit'], env: {...process.env, WEBNT_UDP: '0', WEBNT_PASSWORD: 'right & proper', WEBNT_COOKIE: 'for this test'}});
 let gateway = serve();
 const browser = await chromium.launch();
 try {

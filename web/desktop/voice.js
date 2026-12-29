@@ -12,6 +12,7 @@ const kLasts = 30000;        // ms for which that stays so
 const kRates = [[150, 96], [400, 64], [Infinity, 32]];  // up to so many ms of that, so many kilobits a second
 let address, player, packed, wanted = false, last = -1, uneven = -Infinity, rate = kRates[0][1];
 const lines = [null, null];
+let doubled = false;
 
 const decoder = () => {
   const made = new AudioDecoder({
@@ -34,6 +35,9 @@ let decodes = null;
 // The number of the packet, which is its time in 20 ms, then the packet: Opus, or 16-bit numbers for left and right.
 function take({data}) {
   const number = new DataView(data).getUint32(0, true);
+  playing(number, data);
+}
+function playing(number, data) {
   if (number <= last && last - number < 1000) return;  // the other connection was faster
   last = number;
   if (data.byteLength < 4 + kSlot * 4) {  // Opus, which not every server has the program for
@@ -43,6 +47,24 @@ function take({data}) {
   }
   const from = new Int16Array(data, 4), both = [0, 1].map(c => Float32Array.from({length: kSlot}, (_, i) => from[2 * i + c] / 32768));
   player.postMessage([number, ...both], both.map(p => p.buffer));
+}
+
+// Over UDP (udp.js) each packet has those before it with it, as nothing is sent again there: u32 number, u16 bytes, Opus.
+let quick = false;  // it comes that way, and not over the two connections
+function take_quick(data) {
+  const head = new DataView(data);
+  for (let at = 0; at + 6 <= data.byteLength;) {
+    const number = head.getUint32(at, true), size = head.getUint16(at + 4, true);
+    if (number > last || last - number >= 1000) playing(number, data.slice(at + 2, at + 6 + size));
+    at += 6 + size;
+  }
+  if (!quick) turn_quick(true);
+}
+function turn_quick(on) {
+  quick = on;
+  doubled = false;
+  say(lines[0], on ? 'off' : 'on');
+  say(lines[1], 'off');
 }
 
 const say = (line, text) => { if (line?.readyState === WebSocket.OPEN) line.send(text); };
@@ -61,7 +83,7 @@ function open(which) {
   line.onopen = () => {
     say(line, packed ? 'opus' : 'plain');
     say(line, `rate ${rate}`);
-    if (!which || both()) say(line, 'on');
+    if (!quick && (!which || both())) say(line, 'on');
   };
   line.onclose = () => {
     if (lines[which] !== line) return;
@@ -71,16 +93,17 @@ function open(which) {
 }
 
 // Every now and then the player says for how many ms it has to keep sound, because of what comes late.
-let doubled = false;
 function judged(late) {
   if (late > kUneven) uneven = performance.now();
-  if (doubled !== both()) say(lines[1], (doubled = both()) ? 'on' : 'off');
+  if (!quick && doubled !== both()) say(lines[1], (doubled = both()) ? 'on' : 'off');
   const now = kRates.find(([most]) => late <= most)[1];
   if (now !== rate) for (const line of lines) say(line, `rate ${rate = now}`);
-  postMessage({late: Math.round(late), rate: packed ? rate : 1536, lines: doubled ? 2 : 1});
+  postMessage({late: Math.round(late), rate: packed ? rate : 1536, lines: doubled ? 2 : 1, udp: quick});
 }
 
 onmessage = async ({data}) => {
+  if (data.sound) return wanted && packed ? take_quick(data.sound) : undefined;
+  if (data.udp === false && quick) turn_quick(false);
   if (data.player) {
     ({player} = data);
     player.onmessage = e => judged(e.data);
