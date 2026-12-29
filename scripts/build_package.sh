@@ -24,7 +24,7 @@ strip -o "$app/pntgpu" build/linux-x64/pntgpu
 strip -o "$app/pntpicture" build/linux-x64/pntpicture
 strip -o "$app/pntopus" build/linux-x64/pntopus
 cp build/linux-x64/pntudp build/linux-x64/LICENSES-pntudp.txt "$app/"
-cp build/guest/x64/pntshell.exe launch/entry.sh launch/fetch.py LICENSE scripts/win11_x64_image*.json "$app/"
+cp build/guest/x64/pntshell.exe launch/entry.sh launch/fetch.py launch/public.py LICENSE scripts/win11_x64_image*.json "$app/"
 cp build/guest/pntaudio64.dll "$app/pntaudio.dll"
 cp build/guest/pntd3d64.dll "$app/pntd3d.dll"
 cp build/guest/pntaudio32.dll build/guest/pntd3d32.dll "$app/"  # for 32-bit programs

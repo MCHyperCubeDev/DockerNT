@@ -113,6 +113,9 @@ then on. Of the sources a platform has `download` and an uploaded file.
 | `DOCKERNT_PASSWORD` | the page's password: 12 characters or more, not only digits, 6 different ones; without it one is made up and written to the log |
 | `TZ` | the time zone, such as `Asia/Shanghai`; without it UTC |
 | `DOCKERNT_GPU` | `0`: the processor always draws |
+| `DOCKERNT_PUBLIC` | `1`: Windows goes back to what it was when everybody has gone, see below |
+| `DOCKERNT_PUBLIC_MINUTES` | after how many minutes, 5 if nothing is said |
+| `DOCKERNT_NO_PASSWORD` | `1`, only with `DOCKERNT_PUBLIC`: the desktop needs no password |
 | `DOCKERNT_ADDRESS` | the page's address, only if the log says that a proxy hides it |
 
 The project was WebNT before 1.0: the settings are also taken as `WEBNT_PASSWORD` and so on, and the container, the volume and the
@@ -124,6 +127,24 @@ and one password a second can be tried.
 
 It needs no rights: as root it only takes over `/data`, then goes on as user 1000. Sandboxes that emulate Linux, such as gVisor, have
 not been tried with Windows.
+
+## A public desktop
+
+With `DOCKERNT_PUBLIC=1` among the platform's settings (its console; the page cannot change it) whatever visitors do is undone when nobody has had the
+desktop, a program's tab or the list of programs open for 5 minutes: files, settings, installed programs. It is also undone whenever the
+container starts.
+
+- What it goes back to is Windows as it is when this is turned on. So first install and set up what visitors are to find, without the
+  setting, and leave nothing private there, such as a browser that is logged in somewhere. A Windows that has never run is started once
+  before the page comes.
+- To change it, take the setting away and deploy again: what visitors have done is undone, and from then on everything stays. Then turn
+  it on again.
+- Nothing is downloaded or installed again for that. Only the files that programs write to are kept a second time, so it takes
+  little room, and as long as looking through the names of all files; then the desktop starts. The storage has to have hard links.
+- Who comes back within the 5 minutes, or comes while somebody else is there, finds what the last one has left.
+- `DOCKERNT_NO_PASSWORD=1` lets everybody in who finds the address: they can run any program, with the network of the server. The setup
+  page asks for the password all the same.
+- This is for tidiness. It is no protection from programs that attack the kernel itself: those can change what it goes back to.
 
 ## Build
 

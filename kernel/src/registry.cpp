@@ -30,6 +30,7 @@
 #include "boot.hpp"
 #include "log.hpp"
 #include "oldcpu.hpp"
+#include "pristine.hpp"
 #include "../../shell/texts.hpp"
 #include "win32k/session.hpp"
 
@@ -1623,6 +1624,7 @@ void registry_init(const std::string& root, const std::u16string& user_sid) {
         compact_journal(jpath, user_sid);
     }
     g_journal = ::open(jpath.c_str(), O_RDWR | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+    if (g_journal >= 0 && !keep_pristine(g_journal)) ::close(g_journal), g_journal = -1;
     if (g_journal < 0) {
         PN_INFO("[registry] changes will not be kept: cannot open %s", jpath.c_str());
         sh.lock.unlock();
