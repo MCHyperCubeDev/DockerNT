@@ -1,16 +1,15 @@
 // pntudp: what the gateway (web/desktop/gateway.py) and a page say to each other over UDP, as WebRTC does it. One lost packet does not
 // hold up the others there, as it does on a TCP connection. The gateway starts one for each page that may have it.
 //
-// There are two connections, so that nothing small waits behind pictures: 0 for what is small, with the sound, and 1 for pictures.
-// Descriptor 0 has messages from the gateway, and 1 those for it: u32 bytes that follow, little-endian; u8 connection; u8 kind; the rest.
+// Pictures do not go this way: for so much it takes several times as long as TCP.
+// Descriptor 0 has messages from the gateway, and 1 those for it: u32 bytes that follow, little-endian; u8 kind; the rest.
 //
-//	to us:    't' relays that we may use (JSON, as WebRTC has them), before all else; 'o' the page's offer (SDP); 'c' one of its addresses (JSON); 's' something small; 'a' sound; 'p' a picture: u32 number, bytes
+//	to us:    't' relays that we may use (JSON, as WebRTC has them), before all else; 'o' the page's offer (SDP); 'c' one of its addresses (JSON); 's' something small; 'a' sound
 //	from us:  'o' our answer; 'c' one of our addresses; 's' something small from the page; 'u' it is there, and for how many ms a packet
 //	          is under way there and back; 'd' nothing has come for a while; 'r' every second while the connection uses a relay, and once after
 //	          that: u64 bytes that went through it, both ways; u8 whether it still does
 //
-// On the way pictures are in pieces: u32 number, u32 bytes of all of it, u32 where this begins. On the channel "b" is the
-// time, which the page sends back: so both sides know that the other is there.
+// On the channel "b" is the time, which the page sends back: so both sides know that the other is there.
 package main
 
 import (
@@ -29,11 +28,9 @@ import (
 )
 
 const (
-	piece   = 16 << 10
 	beat    = 250 * time.Millisecond
 	silence = 1500 * time.Millisecond // without anything from the page: it cannot be reached
-	least   = 384 << 10               // bytes that may always be on the way: how fast it goes is the gateway's business (Line)
-	most    = 64 << 20
+	most    = 1 << 20
 )
 
 type out struct {
@@ -41,12 +38,12 @@ type out struct {
 	to *bufio.Writer
 }
 
-func (o *out) say(side, kind byte, body []byte) {
+func (o *out) say(kind byte, body []byte) {
 	o.Lock()
 	defer o.Unlock()
-	var head [6]byte
-	binary.LittleEndian.PutUint32(head[:], uint32(len(body)+2))
-	head[4], head[5] = side, kind
+	var head [5]byte
+	binary.LittleEndian.PutUint32(head[:], uint32(len(body)+1))
+	head[4] = kind
 	o.to.Write(head[:])
 	o.to.Write(body)
 	if o.to.Flush() != nil {
@@ -55,7 +52,6 @@ func (o *out) say(side, kind byte, body []byte) {
 }
 
 type side struct {
-	number   byte
 	peer     *webrtc.PeerConnection
 	channels map[byte]*webrtc.DataChannel
 	heard    time.Time
@@ -72,7 +68,7 @@ func (s *side) close() {
 
 var begin = time.Now()
 
-func connect(api *webrtc.API, servers []webrtc.ICEServer, number byte, offer string, o *out) (*side, error) {
+func connect(api *webrtc.API, servers []webrtc.ICEServer, offer string, o *out) (*side, error) {
 	config := webrtc.Configuration{ICEServers: servers}
 	if os.Getenv("WEBNT_UDP_RELAYED") != "" { // for tests
 		config.ICETransportPolicy = webrtc.ICETransportPolicyRelay
@@ -81,15 +77,15 @@ func connect(api *webrtc.API, servers []webrtc.ICEServer, number byte, offer str
 	if err != nil {
 		return nil, err
 	}
-	s := &side{number: number, peer: peer, channels: map[byte]*webrtc.DataChannel{}}
+	s := &side{peer: peer, channels: map[byte]*webrtc.DataChannel{}}
 	peer.OnICECandidate(func(c *webrtc.ICECandidate) {
 		if c != nil {
 			body, _ := json.Marshal(c.ToJSON())
-			o.say(number, 'c', body)
+			o.say('c', body)
 		}
 	})
 	yes, no, never := true, false, uint16(0)
-	for i, kind := range []byte("sapb") {
+	for i, kind := range []byte("sab") {
 		id := uint16(i)
 		options := &webrtc.DataChannelInit{Negotiated: &yes, ID: &id, Ordered: &no}
 		if kind == 'a' || kind == 'b' {
@@ -106,7 +102,7 @@ func connect(api *webrtc.API, servers []webrtc.ICEServer, number byte, offer str
 		s.Lock()
 		s.heard = time.Now()
 		s.Unlock()
-		o.say(number, 's', m.Data)
+		o.say('s', m.Data)
 	})
 	s.channels['b'].OnMessage(func(m webrtc.DataChannelMessage) {
 		if len(m.Data) != 8 {
@@ -123,12 +119,12 @@ func connect(api *webrtc.API, servers []webrtc.ICEServer, number byte, offer str
 		s.heard, s.up = now, true
 		wait := s.wait
 		s.Unlock()
-		o.say(number, 'u', []byte(strconv.FormatFloat(wait.Seconds()*1000, 'f', 1, 64)))
+		o.say('u', []byte(strconv.FormatFloat(wait.Seconds()*1000, 'f', 1, 64)))
 	})
 	if err = peer.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: offer}); err == nil {
 		var answer webrtc.SessionDescription
 		if answer, err = peer.CreateAnswer(nil); err == nil {
-			o.say(number, 'o', []byte(answer.SDP)) // before the addresses, which come from here on
+			o.say('o', []byte(answer.SDP)) // before the addresses, which come from here on
 			err = peer.SetLocalDescription(answer)
 		}
 	}
@@ -150,7 +146,7 @@ func connect(api *webrtc.API, servers []webrtc.ICEServer, number byte, offer str
 			}
 			s.Unlock()
 			if lost {
-				o.say(number, 'd', nil)
+				o.say('d', nil)
 			}
 			if n%4 == 0 {
 				ice := peer.SCTP().Transport().ICETransport()
@@ -162,7 +158,7 @@ func connect(api *webrtc.API, servers []webrtc.ICEServer, number byte, offer str
 					if through {
 						still = 1
 					}
-					o.say(number, 'r', append(binary.LittleEndian.AppendUint64(nil, all-counted), still))
+					o.say('r', append(binary.LittleEndian.AppendUint64(nil, all-counted), still))
 				}
 				counted, relayed = all, through
 			}
@@ -192,20 +188,8 @@ func (s *side) send(kind byte, body []byte) {
 	if channel.ReadyState() != webrtc.DataChannelStateOpen {
 		return
 	}
-	if kind != 'p' {
-		if channel.BufferedAmount() < 1<<18 { // the same goes over TCP
-			channel.Send(body)
-		}
-		return
-	}
-	number, body := body[:4], body[4:]
-	for at := 0; at < len(body); at += piece {
-		part := append(make([]byte, 0, 12+piece), number...)
-		part = binary.LittleEndian.AppendUint32(part, uint32(len(body)))
-		part = binary.LittleEndian.AppendUint32(part, uint32(at))
-		if channel.Send(append(part, body[at:min(at+piece, len(body))]...)) != nil {
-			return
-		}
+	if channel.BufferedAmount() < 1<<16 { // the same goes over TCP
+		channel.Send(body)
 	}
 }
 
@@ -213,7 +197,6 @@ func main() {
 	settings := webrtc.SettingEngine{}
 	settings.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
 	settings.SetICETimeouts(5*time.Second, 20*time.Second, time.Second)
-	settings.SetSCTPMinCwnd(least)
 	settings.SetSCTPRTOMax(time.Second)
 	settings.SetSCTPMaxReceiveBufferSize(1 << 20)
 	settings.SetIncludeLoopbackCandidate(os.Getenv("WEBNT_UDP_LOOPBACK") != "") // for tests
@@ -225,40 +208,40 @@ func main() {
 		}
 	}
 	o, in := &out{to: bufio.NewWriterSize(os.Stdout, 1<<16)}, bufio.NewReaderSize(os.Stdin, 1<<16)
-	var sides [2]*side
-	var early [2][]webrtc.ICECandidateInit
+	var s *side
+	var early []webrtc.ICECandidateInit
 	for {
-		var head [6]byte
+		var head [5]byte
 		if _, err := io.ReadFull(in, head[:]); err != nil {
 			return
 		}
-		size, number, kind := binary.LittleEndian.Uint32(head[:]), head[4], head[5]
-		if size < 2 || size > most || number > 1 {
+		size, kind := binary.LittleEndian.Uint32(head[:]), head[4]
+		if size < 1 || size > most {
 			return
 		}
-		body := make([]byte, size-2)
+		body := make([]byte, size-1)
 		if _, err := io.ReadFull(in, body); err != nil {
 			return
 		}
-		switch s := sides[number]; kind {
+		switch kind {
 		case 't':
 			if json.Unmarshal(body, &relays) != nil {
 				relays = nil
 			}
 		case 'o': // also when the page tries again
 			s.close()
-			sides[number] = nil
-			made, err := connect(api, append(append([]webrtc.ICEServer{}, servers...), relays...), number, string(body), o)
+			s = nil
+			made, err := connect(api, append(append([]webrtc.ICEServer{}, servers...), relays...), string(body), o)
 			if err != nil {
 				os.Stderr.WriteString("pntudp: " + err.Error() + "\n")
-				early[number] = nil
+				early = nil
 				continue
 			}
-			sides[number] = made
-			for _, one := range early[number] {
+			s = made
+			for _, one := range early {
 				made.peer.AddICECandidate(one)
 			}
-			early[number] = nil
+			early = nil
 		case 'c':
 			var one webrtc.ICECandidateInit
 			if json.Unmarshal(body, &one) != nil {
@@ -266,11 +249,11 @@ func main() {
 			}
 			if s != nil {
 				s.peer.AddICECandidate(one)
-			} else if len(early[number]) < 50 {
-				early[number] = append(early[number], one)
+			} else if len(early) < 50 {
+				early = append(early, one)
 			}
-		case 's', 'a', 'p':
-			if s != nil && (kind != 'p' || len(body) > 4) {
+		case 's', 'a':
+			if s != nil {
 				s.send(kind, body)
 			}
 		}

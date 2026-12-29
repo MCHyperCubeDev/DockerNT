@@ -301,8 +301,8 @@ stays, and carries everything until there is a way over UDP, and again when it e
 - Keys, the mouse, touches and small messages go both ways at once. They are numbered, and what comes first counts.
 - Sound goes over UDP, each packet with the one or two before it, so that a lost one is not missed. The page then has the sound
   over TCP stopped, and asks for it again as soon as nothing comes over UDP.
-- Pictures go over a connection of their own, unless TCP is faster. One that does not arrive in 1.5 seconds more than usual goes again
-  over TCP, as do the next 30 seconds. The page draws all of them in their order.
+- Pictures only go over TCP. Over WebRTC so much takes several times as long, and all that comes after a picture waits for it: 1.0.1
+  did that, and showed 4 to 8 pictures a second of a video on a fast line, instead of 22 to 30.
 
 Many mobile networks give each connection another port, so that the two do not find each other. For them `pntudp` can use a relay (TURN), if there is
 one: `relay.py`. Only the server knows how to get into it; the browser sends to its address as it would to the server's. What goes through it is

@@ -502,11 +502,9 @@ class WebSocket:
 
 class Twin:
     """The browser's connection for a session, and the second one that has everything small as well; and a third over UDP, if there is
-    a way for it (udp.py). A picture that goes over that one only leaves its number here: @. If it has to come over this one after
-    all, # and its number are said before it."""
+    a way for it (udp.py). Pictures only go over the first: WebRTC takes several times as long for so much, and all that comes later
+    would wait for it."""
     SMALL = 4096    # bytes
-    LOST = 1.5      # seconds longer than usual after which a picture has not arrived
-    AGAIN = 30      # seconds until pictures try UDP again, after that
 
     def __init__(self, web):
         self.web, self.other, self.name = web, None, secrets.token_urlsafe(12)
@@ -516,16 +514,13 @@ class Twin:
         self.reading = None
         self.waiting = collections.deque(maxlen=200)
         self.wake = asyncio.Event()
-        self.lines = [Line(), Line()]            # over TCP and over UDP
-        self.pictures = collections.deque()      # that the page has not drawn: number, the picture if it went over UDP, the line, when
-        self.bad = 0.0                           # until when pictures do not go over UDP
+        self.line = Line()
         self.watching = None
-        self.changed = lambda: None              # called when pictures may go another way
-        self.udp = udp.Udp(self.send, self.take_numbered, lambda: self.changed()) if udp.Udp.possible() else None
+        self.udp = udp.Udp(self.send, self.take_numbered) if udp.Udp.possible() else None
 
     async def send(self, data):
         number, self.sent = self.sent, self.sent + 1
-        if len(data) <= self.SMALL and (self.other or self.udp and self.udp.up[0]):
+        if len(data) <= self.SMALL and (self.other or self.udp and self.udp.up):
             message = struct.pack('<IB', number & 0xFFFFFFFF, isinstance(data, str)) + (data.encode() if isinstance(data, str) else data)
             if self.udp:
                 self.udp.small(message)
@@ -536,7 +531,7 @@ class Twin:
 
     async def over_tcp(self, data):
         """What the page also gets over UDP does not wait here for a connection that stands still."""
-        if len(data) > self.SMALL or not (self.udp and self.udp.up[0]) or self.web.writer.transport.get_write_buffer_size() > 1 << 18:
+        if len(data) > self.SMALL or not (self.udp and self.udp.up) or self.web.writer.transport.get_write_buffer_size() > 1 << 18:
             return await self.web.send(data)
         self.web.put(1 if isinstance(data, str) else 2, data.encode() if isinstance(data, str) else data)
 
@@ -546,51 +541,22 @@ class Twin:
             await self.send('~ s ' + ','.join(direct.SERVERS))
             self.watching = asyncio.ensure_future(self.watch())
 
-    def over_udp(self):
-        return bool(self.udp) and self.udp.up[1] and time.monotonic() > max(self.bad, self.udp.since[1] + 1) and self.udp.least(1) <= min(self.web.away) * 1.1 + 0.01
-
-    @property
-    def line(self):
-        return self.lines[self.over_udp()]
-
     async def picture(self, data):
-        number, line = self.sent, self.line
-        line.send(len(data))
-        if line is self.lines[0] or len(data) <= self.SMALL:
-            self.pictures.append([number, None, line, time.monotonic()])
-            return await self.send(data)
-        self.sent += 1
-        self.pictures.append([number, data, line, time.monotonic()])
-        self.udp.picture(number, data)
-        await self.over_tcp('@')
+        self.line.send(len(data))
+        await self.send(data)
 
     def drawn(self):
-        if self.pictures:
-            line = self.pictures.popleft()[2]
-            if line:
-                line.drawn()
+        self.line.drawn()
 
     async def watch(self):
-        """Pictures that did not arrive over UDP go again."""
+        """How long the way over TCP is, for the sound: it takes the other one only if that is not much longer."""
         count = 0
         while True:
-            await asyncio.sleep(0.25)
+            await asyncio.sleep(1)
             count += 1
-            if count % 4 == 0:
-                await self.web.ping()
-            if count % 80 == 0:
+            await self.web.ping()
+            if count % 20 == 0:
                 self.web.away = [float('inf'), self.web.away[0]]
-            waiting = [p for p in self.pictures if p[1]]
-            if not waiting or self.udp.up[1] and time.monotonic() - max(waiting[0][3], self.lines[1].when) < self.LOST + 4 * self.udp.wait[1]:
-                continue
-            self.bad = time.monotonic() + self.AGAIN
-            self.lines[1] = Line()
-            for one in waiting:
-                number, data = one[:2]
-                one[1] = one[2] = None
-                self.web.put(1, f'#{number}'.encode())
-                await self.web.send(data)
-            self.changed()
 
     def take_numbered(self, text):
         number, _, text = text.partition(' ')
@@ -694,8 +660,9 @@ class Sounds:
                     number, plain, opus = self.waiting.popleft()
                     await self.web.send(struct.pack('<I', number) + (opus if self.opus and opus else plain))
 
-    def __init__(self, session, heard, udp=None):
-        """heard: is told whether a page listens, and says whether it is this one that programs are heard in."""
+    def __init__(self, session, heard, udp=None, away=lambda: 0):
+        """heard: is told whether a page listens, and says whether it is this one that programs are heard in. away: seconds there and back over TCP."""
+        self.away = away
         self.udp, self.opuses = udp, collections.deque(maxlen=3)   # the last packets: over UDP each brings those before it, too
         self.session, self.heard, self.lines, self.asked = session, heard, set(), False
         self.lately = collections.deque(maxlen=self.LATELY)
@@ -737,7 +704,7 @@ class Sounds:
             while True:
                 await asyncio.sleep(0.01)
                 lines = [line for line in self.lines if line.on]
-                fast = bool(self.udp) and self.udp.up[0] and any(line.opus for line in self.lines)
+                fast = bool(self.udp) and self.udp.quick(self.away()) and any(line.opus for line in self.lines)
                 if not self.heard(bool(lines or fast)) or not self.session.sound_memory:
                     at = None
                     self.lately.clear()
@@ -1204,7 +1171,7 @@ class Gateway:
             if tab:
                 tab.listens = listens
             return listens and (not tab or self.apps.loud(tab))
-        self.sounds[web.name] = sounds = Sounds(session, heard, web.udp)
+        self.sounds[web.name] = sounds = Sounds(session, heard, web.udp, lambda: min(web.web.away))
         saving = False          # the browser pays for what it gets: fewer pictures
         wake = asyncio.Event()
         taskbar = None if tab else bar.Bar(self.name, session, web)
@@ -1213,7 +1180,6 @@ class Gateway:
             await session.send('L')
             await session.send('W')
         await web.send(f'j {web.name}')
-        web.changed = wake.set
         await web.invite()
 
         async def from_session():
@@ -1311,7 +1277,7 @@ class Gateway:
                 wake.clear()
                 if tab and tab.hidden:  # nobody sees it: what is new then comes all at once later
                     continue
-                if better and not (dirty or lift_dirty) and len(web.pictures) < 4 and time.monotonic() >= quiet:  # nothing else is going on
+                if better and not (dirty or lift_dirty) and len(web.line.sent) < 4 and time.monotonic() >= quiet:  # nothing else is going on
                     data, better = await packer.better(16)
                     if data:
                         await web.picture(data)
@@ -1353,7 +1319,7 @@ class Gateway:
                     data = None
                     if pixels and size == (session.width, session.height):
                         if packer:
-                            quality = web.line.quality()  # the line may be another one when this is packed
+                            quality = web.line.quality()
                             data = await packer.picture(pixels, l, t, r - l, b - t, *size, quality)
                             better, quiet = better or quality > 0, time.monotonic() + QUIET
                             if mine or where or number != lift_shown:

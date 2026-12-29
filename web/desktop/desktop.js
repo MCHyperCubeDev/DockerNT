@@ -592,19 +592,15 @@ for (const type of ['pointerdown', 'pointerup', 'keydown']) addEventListener(typ
 
 // One after the other: a picture that is unpacked later must not go over a newer one.
 let last = Promise.resolve();
-let resent = -1;  // the number of a picture that comes here because it did not arrive over UDP
 socket.onmessage = ({data}) => {
   here += data.byteLength ?? data.length;
-  if (data === '@') return void ++came;  // it comes over UDP
-  if (typeof data === 'string' && data[0] === '#') return void (resent = Number(data.slice(1)));
-  arrived_as(resent < 0 ? came++ : resent, data);
-  resent = -1;
+  arrived_as(came++, data);
 };
 udp.ready({
   say: send,
   take(number, data, bytes) {
     here += bytes;
-    if (number !== null) arrived_as(number, data), udp.past(expected);
+    arrived_as(number, data);
   },
   hear(data) {
     here += data.byteLength;

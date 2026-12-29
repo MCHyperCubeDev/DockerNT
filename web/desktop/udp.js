@@ -1,4 +1,4 @@
-// The way to the server over UDP, by WebRTC: udp.py has the other side. Two connections, so that nothing small waits behind pictures.
+// The way to the server over UDP, by WebRTC: udp.py has the other side. For sound and what is small; pictures only go over TCP.
 // desktop.js uses it where there is one, and does with TCP what it did before there was this.
 'use strict';
 
@@ -6,15 +6,14 @@ const udp = (() => {
   const kSilence = 1200;     // ms without anything: it has ended, or stopped
   const kPatience = 20000;   // ms until a way that does not come, or does not come back, is given up
   const kAgain = 30000, kSeldom = 300000;  // ms until it is tried again, longer each time
-  let servers = null, sides = [], again = kAgain, tried = 0, timer = 0, say = null, take = null, hear = null, turned = null, known = false, relayed = false;
+  let servers = null, side = null, again = kAgain, tried = 0, timer = 0, say = null, take = null, hear = null, turned = null, known = false, relayed = false;
 
   class Side {
-    constructor(number) {
+    constructor() {
       this.last = -Infinity;
-      this.pictures = new Map();  // by number, those of which only a part is here
       this.early = [];
       const peer = this.peer = new RTCPeerConnection({iceServers: servers.map(s => ({urls: `stun:${s}`}))});
-      this.channels = Object.fromEntries([...'sapb'].map((kind, id) => {
+      this.channels = Object.fromEntries([...'sab'].map((kind, id) => {
         const channel = peer.createDataChannel(kind, {negotiated: true, id, ordered: false, ...('ab'.includes(kind) ? {maxRetransmits: 0} : {})});
         channel.binaryType = 'arraybuffer';
         return [kind, channel];
@@ -29,9 +28,8 @@ const udp = (() => {
         take(head.getUint32(0, true), head.getUint8(4) ? new TextDecoder().decode(body) : body, data.byteLength);
       };
       this.channels.a.onmessage = ({data}) => hear(data);
-      this.channels.p.onmessage = ({data}) => this.piece(data);
-      peer.onicecandidate = ({candidate}) => { if (candidate?.candidate) say(`~ ${number} c ${JSON.stringify(candidate)}`); };
-      peer.setLocalDescription().then(() => say(`~ ${number} o ${JSON.stringify(peer.localDescription.sdp)}`)).catch(() => {});
+      peer.onicecandidate = ({candidate}) => { if (candidate?.candidate) say(`~ c ${JSON.stringify(candidate)}`); };
+      peer.setLocalDescription().then(() => say(`~ o ${JSON.stringify(peer.localDescription.sdp)}`)).catch(() => {});
     }
     async told(kind, what) {
       if (kind === 'o') {
@@ -43,19 +41,6 @@ const udp = (() => {
         this.early.push(what);
       }
     }
-    piece(data) {
-      const [number, size, at] = new Uint32Array(data, 0, 3), part = new Uint8Array(data, 12);
-      if (at + part.length > size || size > 1 << 28) return;
-      let one = this.pictures.get(number);
-      if (!one) this.pictures.set(number, one = {all: new Uint8Array(size), there: 0});
-      if (one.all.length !== size) return;
-      one.all.set(part, at);
-      one.there += part.length;
-      take(null, null, data.byteLength);
-      if (one.there < size) return;
-      this.pictures.delete(number);
-      take(number, one.all.buffer, 0);
-    }
     get up() { return performance.now() - this.last < kSilence; }
     close() { this.peer.close(); }
   }
@@ -63,17 +48,17 @@ const udp = (() => {
   function begin() {
     clearTimeout(timer);
     timer = 0;
-    sides.forEach(s => s.close());
+    side?.close();
     tried = performance.now();
-    try { sides = [new Side(0), new Side(1)]; } catch { sides = []; }
+    try { side = new Side(); } catch { side = null; }
   }
   function look() {
-    const now = performance.now(), up = !!sides[0]?.up;
+    const now = performance.now(), up = !!side?.up;
     if (up !== known) turned(known = up, relayed);
     if (up && now - tried > 60000) again = kAgain;
-    if (!sides.length || timer || sides.every(s => s.up) || now - Math.max(tried, ...sides.map(s => s.last)) < kPatience) return;
-    sides.forEach(s => s.close());
-    sides = [];
+    if (!side || timer || up || now - Math.max(tried, side.last) < kPatience) return;
+    side.close();
+    side = null;
     timer = setTimeout(begin, again);
     again = Math.min(kSeldom, again * 2);
   }
@@ -92,17 +77,14 @@ const udp = (() => {
         relayed = line[2] === '1';
         return known && turned(known, relayed);
       }
-      sides[Number(line[0])]?.told(line[2], JSON.parse(line.slice(4))).catch(error => console.warn(error));
+      side?.told(line[0], JSON.parse(line.slice(2))).catch(error => console.warn(error));
     },
     // Whether it is on the way here, too.
     small(message) {
-      const channel = sides[0]?.channels.s;
+      const channel = side?.channels.s;
       if (known && channel.readyState === 'open' && channel.bufferedAmount < 1 << 16) channel.send(message);
     },
-    // Pictures before this one have come another way.
-    past(number) { for (const {pictures} of sides) for (const n of pictures.keys()) if (n < number) pictures.delete(n); },
     get up() { return known; },
-    get pictures() { return !!sides[1]?.up; },
-    close() { sides.forEach(s => s.close()), sides = [], clearTimeout(timer); },
+    close() { side?.close(), side = null, clearTimeout(timer); },
   };
 })();

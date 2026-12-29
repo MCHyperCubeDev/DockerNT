@@ -64,13 +64,13 @@ Sound keeps its pitch where the network is uneven.
 
 Ctrl with the wheel does not enlarge the page: over the desktop it goes to Windows.
 
-The desktop's picture, sound and input go over UDP where this device and the server reach each other that way, which waits less for lost packets, and over
+Sound and input go over UDP where this device and the server reach each other that way, which waits less for lost packets, and over
 TCP otherwise; the floating ball says which it is. For that both ask Cloudflare's and Google's public STUN servers for their own address. `?udp=0` at the end of
 the page's address, `DOCKERNT_UDP=0` in the server's environment, or the page of the settings, turns it off. In Docker's own network only TCP is let in, so from other devices it is mostly TCP there; `--network host`, or running directly, lets UDP through in a local network. The address `/direct`, after logging in, shows whether UDP gets through.
 
 Restart in the Start menu starts Windows again; after Shut down the page offers to start it.
 
-The ball at the side of the page says whether the desktop goes over UDP or TCP.
+The ball at the side of the page says whether sound and input go over UDP or TCP.
 
 Inside Windows the names that were PocketNT's, such as the card's, are dockerNT's since 1.0.1.
 
