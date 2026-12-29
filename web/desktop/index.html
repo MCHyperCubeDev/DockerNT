@@ -21,8 +21,9 @@
   #ahead > div { position: absolute; inset: 0; will-change: transform }
   /* Takes what the keyboard types, for the sake of input methods. It is where the pointer was last pressed. */
   textarea { position: fixed; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; resize: none; pointer-events: none }
-  #say { position: fixed; inset: 0; display: grid; place-items: center; pointer-events: none }
+  #say { position: fixed; inset: 0; display: grid; place-items: center; align-content: center; gap: 12px; pointer-events: none }
   #say:empty { display: none }
+  #turn-on { pointer-events: auto; font: inherit; padding: 8px 20px; border: 0; border-radius: 4px; background: #005fb8; color: white }
   /* In a tab for one program (app.js): what there is to say about it. */
   #note { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; box-sizing: border-box; width: max-content; max-width: calc(100vw - 24px);
           padding: 12px 16px; border: 1px solid #444; border-radius: 8px; background: #2c2c2c; box-shadow: 0 8px 16px rgba(0, 0, 0, .26); font-size: 14px }

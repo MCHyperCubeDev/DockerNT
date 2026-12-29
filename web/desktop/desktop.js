@@ -410,7 +410,7 @@ function answered(then, busy, gpu) {
   open_twin();
 }
 
-let ended = '';
+let ended = '', restarting = false, off = false;
 
 // Windows draws each pixel of this screen, whatever that is: a phone's, a monitor's, one that the window was moved to. What it is
 // asked for is `sharp`; `scale` is that of the picture that is seen, how many of its pixels are in one of the page's.
@@ -519,8 +519,9 @@ function told(line) {
   case 'p':
     navigator.clipboard?.writeText(rest.replace(/\\(.)/g, (_, c) => c === 'n' ? '\n' : c)).catch(() => {});  // if the browser lets us
     break;
-  case 'x':
-    ended = text('Windows has ended.', 'Windows 已结束运行。');
+  case 'x':  // 1: it starts again, and this page connects anew
+    if (rest === '1') restarting = true;
+    else if (!restarting) ended = text('Windows has ended.', 'Windows 已结束运行。'), off = true;
     break;
   case 't':
     ended = app ? app.taken() : text('The desktop is open in another window.', '桌面已在另一个窗口中打开。');
@@ -596,7 +597,8 @@ function closed() {
   own?.close();
   last.then(async () => {
     if (app?.over) return;
-    say.textContent = ended || text('The connection was lost. Connecting again …', '连接已断开，正在重新连接…');
+    say.textContent = ended || (restarting ? text('Windows is restarting …', 'Windows 正在重启…') : text('The connection was lost. Connecting again …', '连接已断开，正在重新连接…'));
+    if (off) say.append(turnOn());
     // Windows goes on meanwhile. The page begins anew: what it had been told may no longer be so.
     for (let wait = 500; !ended; wait = Math.min(wait * 1.5, 5000)) {
       await new Promise(r => setTimeout(r, wait));
@@ -606,6 +608,22 @@ function closed() {
   });
 }
 socket.onclose = closed;
+// After a shut down there is nothing else that could be done to get Windows back, on a platform that only runs the image.
+function turnOn() {
+  const button = document.createElement('button');
+  button.id = 'turn-on';
+  button.textContent = text('Start Windows again', '重新启动 Windows');
+  button.onclick = async () => {
+    button.disabled = true;
+    await fetch('/start', {method: 'POST', headers: {'X-WebNT': '1'}}).catch(() => null);
+    for (;;) {
+      await new Promise(r => setTimeout(r, 1000));
+      const answer = await fetch('/state', {cache: 'no-store', signal: AbortSignal.timeout(10000)}).catch(() => null);
+      if (answer?.ok || answer?.status === 401) return location.reload();
+    }
+  };
+  return button;
+}
 // A connection that is dead often does not say so. The server answers every two seconds, unless the page is hidden.
 const kDead = 15000;
 let looked = performance.now();

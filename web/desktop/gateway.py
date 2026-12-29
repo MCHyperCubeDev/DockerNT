@@ -807,6 +807,14 @@ class Gateway:
             return await self.login(reader, writer, headers)
         if path == '/logout' and method == 'POST':
             return await self.answer(writer, 303, more=['Location: /', 'Set-Cookie: webnt=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0'])
+        if path == '/start' and method == 'POST' and self.name and self.known(headers) and 'x-webnt' in headers:
+            try:
+                Session(self.name).close()
+                return await self.answer(writer, 409)  # Windows runs
+            except OSError:
+                await self.answer(writer, 200)
+                writer.close()
+                os._exit(75)  # who started us starts Windows and us again (scripts/run_desktop_x64.sh)
         if method != 'GET':
             return await self.answer(writer, 405)
         if path in PUBLIC:

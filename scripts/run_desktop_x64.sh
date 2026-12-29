@@ -9,12 +9,37 @@ name=${WEBNT_SESSION:-webnt-$$}
 mkdir -p out
 # Programs draw with the GPU of the computer whose browser is there (web/desktop/gateway.py); WEBNT_GPU=0: never.
 [ "${WEBNT_GPU:-}" = 0 ] || export WEBNT_GPU=$name.gpu
-env -u WEBNT_PASSWORD -u WEBNT_COOKIE ./pocketnt --root rootfs --log out/desktop.log "${WEBNT_LOG:--v}" --no-console --session "$name" > out/desktop.txt 2>&1 < /dev/null &
-kernel=$!
-trap 'kill $kernel 2>/dev/null' EXIT
-for _ in $(seq 100); do
-    grep -q "@$name\$" /proc/net/unix && break
-    kill -0 $kernel 2>/dev/null || { cat out/desktop.txt; exit 1; }
-    sleep 0.1
+kernel='' gateway=''
+trap 'kill $kernel $gateway 2>/dev/null || true' EXIT
+# Windows ends with 75 when it is to be restarted (Start, Restart): then both begin again. After a shut down the page stays and
+# offers to turn it on: the gateway ends with 75 then.
+while :; do
+    for _ in $(seq 100); do  # the programs of the Windows that has ended may take a moment
+        grep -q "@$name\$" /proc/net/unix || break
+        sleep 0.1
+    done
+    env -u WEBNT_PASSWORD -u WEBNT_COOKIE ./pocketnt --root rootfs --log out/desktop.log "${WEBNT_LOG:--v}" --no-console --session "$name" > out/desktop.txt 2>&1 < /dev/null &
+    kernel=$!
+    for _ in $(seq 100); do
+        grep -q "@$name\$" /proc/net/unix && break
+        kill -0 $kernel 2>/dev/null || { cat out/desktop.txt; exit 1; }
+        sleep 0.1
+    done
+    python3 "$here/web/desktop/gateway.py" "$name" --run pntshell.exe "$@" &
+    gateway=$!
+    wait -n $kernel $gateway || true
+    sleep 0.2
+    kill -0 $gateway 2>/dev/null || { wait $gateway; exit; }
+    ended=0
+    wait $kernel || ended=$?
+    if ((ended == 75)); then
+        echo "Windows restarts."
+        kill $gateway
+        wait $gateway || true
+        continue
+    fi
+    ended=0
+    wait $gateway || ended=$?  # it stays, and says that Windows has ended
+    ((ended == 75)) || exit $ended
+    echo "Windows is turned on again."
 done
-python3 "$here/web/desktop/gateway.py" "$name" --run pntshell.exe "$@"

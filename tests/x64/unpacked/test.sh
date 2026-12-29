@@ -41,5 +41,12 @@ if [[ $out ]]; then
         exit 1
     }
     echo "ok      Windows installed and shown there, after $SECONDS s"
+    docker restart unpacked >/dev/null  # with nothing open that would ask before Windows ends
+    for _ in $(seq 40); do curl -sfo /dev/null http://127.0.0.1:9100/ && break; sleep 0.5; done
+    node "$here/../desktop/restart.mjs" http://127.0.0.1:9100/ build/browser-tool || {
+        docker logs unpacked 2>&1 | tail -20
+        docker exec unpacked grep -aE '\[session\]|\[system\]|pntshell' /home/container/data/out/desktop.log | tail -20 | cut -c1-250
+        exit 1
+    }
 fi
 echo "PASS: the image unpacked on a platform without root"
