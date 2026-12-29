@@ -23,6 +23,7 @@
 #include "../ke.hpp"
 #include "../log.hpp"
 #include "../oldlinux.hpp"
+#include "../pristine.hpp"
 #include "../syscall.hpp"
 #include "../vm.hpp"
 #include "../win32k/session.hpp"
@@ -325,6 +326,11 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
         PN_TRACE("    open %s: in use (access %x, share %x)", narrow(path).c_str(), access, share);
         ::close(fd);
         return s;
+    }
+    if (!dir && !as_link && (replaces || wants_write(access)) && !keep_pristine(fd)) {
+        const int e = errno;
+        ::close(fd);
+        return errno_status(e);
     }
     if (replaces) {
         if (ftruncate(fd, 0) != 0) {

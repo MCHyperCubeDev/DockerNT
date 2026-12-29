@@ -19,6 +19,7 @@
 #include "nls.hpp"
 #include "nt/disc.hpp"
 #include "nt/volume.hpp"
+#include "pristine.hpp"
 #include "nt/token.hpp"
 #include "selfcheck.hpp"
 #include "thread.hpp"
@@ -161,6 +162,7 @@ int main(int argc, char** argv) {
     spawn_init(kernel_args);
     disc_init(root);
     journal_init(root);
+    pristine_init(root);
     fs_init(root);
     if (!iso.empty() && !child)
         if (const NTSTATUS s = disc_mount(iso); !nt_success(s)) {
