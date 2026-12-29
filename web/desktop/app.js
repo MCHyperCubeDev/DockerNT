@@ -137,6 +137,14 @@ const app = !location.pathname.startsWith('/app/') ? null : (() => {
       case 'I':
         icon(rest);
         break;
+      case 'Y': {  // the program, of which the browser can make an app
+        const link = document.querySelector('link[rel=manifest]') ?? document.createElement('link');
+        link.rel = 'manifest';
+        link.crossOrigin = 'use-credentials';
+        link.href = `/app/${rest}.webmanifest`;
+        document.head.append(link);
+        break;
+      }
       case 'N': {
         const [, window, title] = /^(\d+) ?(.*)$/.exec(rest);
         another(window, title);

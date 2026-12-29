@@ -137,6 +137,14 @@ static int programs_for_display(const wchar_t *path) {
     return programs::write(file) && ui::to_android(L"programs", file.c_str()) ? 0 : 1;
 }
 
+// icon PATH: tells the display the icon of one of those, as large as there is. Something else may be on its way to the display.
+static int icon_for_display(const wchar_t *path) {
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    for (int tries = 0; tries < 10; ++tries, Sleep(100))
+        if (programs::icon_to_page(path)) return 0;
+    return 1;
+}
+
 // wallpaper: tells the display the picture of the desktop, now and whenever it changes. One such program is enough: another
 // has the first one tell it again.
 static LRESULT CALLBACK wallpaper_teller(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
@@ -293,6 +301,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR line, int) {
     if (args && count == 4 && !wcscmp(args[1], L"android")) return ui::to_android(args[2], args[3]) ? 0 : 1;  // open|share PATH
     if (args && count == 2 && !wcscmp(args[1], L"list")) return programs_for_display(nullptr);
     if (args && count == 2 && !wcscmp(args[1], L"wallpaper")) return wallpaper_for_display();
+    if (args && count == 3 && !wcscmp(args[1], L"icon")) return icon_for_display(args[2]);
     if (args && count == 3 && !wcscmp(args[1], L"launch")) return programs_for_display(args[2]);
     if (args && count == 3 && !wcscmp(args[1], L"run")) return run(args[2]);
     if (args && count == 3 && !wcscmp(args[1], L"start")) return start(args[2]);

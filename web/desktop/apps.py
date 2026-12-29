@@ -25,6 +25,7 @@ import zlib
 
 SLOW = 12           # seconds until somebody who waits for a window is told that this takes long
 SETTLED = 0.6       # seconds that a window has to be there before it gets a tab: some programs show a picture first
+ICONS = (192, 512)  # the sizes that browsers want for something that is installed
 SOON = 15           # seconds in which a program may put another window where its first one was
 
 
@@ -57,6 +58,37 @@ def programs_in(file):
             yield path, name, target, png(int(size), bytes.fromhex(pixels)) if int(size) else ''
 
 
+def large_icon(file):
+    """What pntshell.exe has written of one program: its path, and the size and BGRA of its icon. That is 256 pixels wide, but many
+    programs only have one of 48, which is in the corner then."""
+    with open(file, encoding='utf-8', errors='replace') as f:
+        path, _, icon = f.read().partition('\t')
+    size, _, pixels = icon.strip().partition(' ')
+    size, data = int(size or 0), bytes.fromhex(pixels)
+    rows = [data[y * size * 4:(y + 1) * size * 4] for y in range(size)]
+    for small in 32, 48, 64, 128:
+        if small < size and not any(any(r[small * 4:]) for r in rows[:small]) and not any(any(r) for r in rows[small:]):
+            return path, small, b''.join(r[:small * 4] for r in rows[:small])
+    return path, size, data
+
+
+def resized(size, pixels, to):
+    """BGRA of another size, with what is between two pixels in between."""
+    at = [(min(int(p), size - 1), min(int(p) + 1, size - 1), p - int(p)) for p in (max(0, (i + 0.5) * size / to - 0.5) for i in range(to))]
+    wide = []
+    for y in range(size):
+        r = pixels[y * size * 4:(y + 1) * size * 4]
+        s = [v if i & 3 == 3 else v * r[i | 3] / 255 for i, v in enumerate(r)]  # a colour counts as much as it is seen
+        wide.append([s[a * 4 + c] * (1 - f) + s[b * 4 + c] * f for a, b, f in at for c in range(4)])
+    out = bytearray()
+    for a, b, f in at:
+        row = [p * (1 - f) + q * f for p, q in zip(wide[a], wide[b])]
+        for i in range(0, to * 4, 4):
+            alpha = row[i + 3]
+            out += bytes((*(min(255, round(v * 255 / alpha)) if alpha else 0 for v in row[i:i + 3]), round(alpha)))
+    return bytes(out)
+
+
 def file_of(path):
     return path.rpartition('\\')[2].lower()
 
@@ -65,6 +97,7 @@ class Tab:
     def __init__(self, web):
         self.web, self.task = web, asyncio.current_task()
         self.window = 0         # which it shows
+        self.program = None     # the id of the program that was started for it
         self.hidden = self.listens = False
         self.draws = None       # whether the programs can draw with its GPU; None until it has said so
         self.said = asyncio.Event()  # it has
@@ -86,6 +119,8 @@ class Apps:
         self.hosts = {}         # by the number of what draws: the tab that does it, for all the tabs that show something of it
         self.programs = {}      # by id: path, name, target, icon
         self.known = asyncio.Event()  # the programs are
+        self.large = {}         # by the path of a program: a future for the size and pixels of its large icon
+        self.files = {}         # by path and size: the PNG made of that
         self.wallpaper = None   # its address, once it is known
         self.windows = {}       # by number: program, title, icon
         self.complete = False   # those that were there before have all been told
@@ -187,6 +222,8 @@ class Apps:
                     self.answered.set()
                 elif kind == 's' and rest.startswith('programs '):
                     await self.found(rest.partition(' ')[2])
+                elif kind == 's' and rest.startswith('icon '):
+                    await self.drawn(rest.partition(' ')[2])
                 elif kind == 's' and rest.startswith('wallpaper '):
                     await self.papered(rest.partition(' ')[2])
                 elif kind == 'p' and self.tabs and self.complete:
@@ -253,6 +290,52 @@ class Apps:
         self.known.set()
         for one in list(self.lists):
             await self.say(one, self.programs_told())
+
+    # ---- programs that are installed ----
+    # The browser can make an app of the list, and of each program: it gets a window of its own then, a name and an icon.
+
+    def manifest(self, path, sign):
+        if path == '/apps.webmanifest':
+            name, start, icons = 'dockerNT', '/apps', [f'/apps-{size}.png' for size in ICONS]
+        else:
+            id = path[5:-12]
+            if id not in self.programs:
+                return None
+            name, start, icons = self.programs[id]['name'], f'/app/start/{id}', [f'/app/icon/{id}-{sign(id)}-{size}.png' for size in ICONS]
+        # A tab soon has another address than the one that starts the program, so all of /app... is inside.
+        return json.dumps({'id': start, 'name': name, 'short_name': name, 'start_url': start, 'scope': '/app', 'display': 'standalone',
+                           'theme_color': '#f3f3f3', 'background_color': '#f3f3f3',
+                           'icons': [{'src': i, 'sizes': f'{size}x{size}', 'type': 'image/png'} for i, size in zip(icons, ICONS)]}).encode()
+
+    async def icon_file(self, id, size):
+        if id not in self.programs or not self.session or size not in ICONS:
+            return None
+        path = self.programs[id]['path']
+        if path not in self.large:
+            self.large[path] = asyncio.get_running_loop().create_future()
+            await self.session.send(f'r\tpntshell.exe\ticon\t{path}')
+        try:
+            has, pixels = await asyncio.wait_for(asyncio.shield(self.large[path]), 15)
+        except asyncio.TimeoutError:
+            self.large.pop(path, None)
+            return None
+        if has and (path, size) not in self.files:
+            address = await asyncio.get_running_loop().run_in_executor(None, lambda: png(size, resized(has, pixels, size)))
+            self.files[path, size] = base64.b64decode(address.partition(',')[2])
+        return self.files.get((path, size))
+
+    async def drawn(self, file):
+        try:
+            path, size, pixels = await asyncio.get_running_loop().run_in_executor(None, large_icon, file)
+        except (OSError, ValueError) as e:
+            return print(f'the icon of a program: {e}', flush=True)
+        if path in self.large and not self.large[path].done():
+            self.large[path].set_result((size, pixels))
+
+    def program_of(self, window):
+        """The id of the program in the Start menu that a window is of, if there is one."""
+        file = window and file_of(window['program'])
+        return next((id for id, p in self.programs.items() if file and p['target'] == file), None)
 
     async def papered(self, file):
         def read():
@@ -337,6 +420,7 @@ class Apps:
         if id not in self.programs:
             return await tab.web.send('U')
         program = self.programs[id]
+        tab.program = id
         await self.say(tab, 'T ' + program['name'])
         if program['icon']:
             await self.say(tab, 'I ' + program['icon'])
@@ -384,6 +468,8 @@ class Apps:
                 await tab.web.send('T ' + window['title'])
                 if icon := self.icon(window):
                     await tab.web.send('I ' + icon)
+            if program := tab.program or self.program_of(window):
+                await tab.web.send('Y ' + program)
             await self.tell()
             if not await self.gateway.show(tab.web, tab):
                 return

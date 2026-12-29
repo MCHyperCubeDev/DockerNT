@@ -180,14 +180,14 @@ std::string utf8(const std::wstring &s) {
     return out;
 }
 
-// The large icon, without the arrow of a shortcut: "48 " and its pixels, or "0 ".
-static std::string pixels(const std::wstring &path) {
+// The icon, without the arrow of a shortcut: "48 " (or 256) and its pixels, or "0 ".
+static std::string pixels(const std::wstring &path, int size = SHIL_EXTRALARGE) {
     static const IID kList = {0x46EB5926, 0x582E, 0x4017, {0x9F, 0xDF, 0xE8, 0x99, 0x8D, 0xAA, 0x09, 0x50}};  // IID_IImageList: no library has it
     SHFILEINFOW info{};
     IImageList *list = nullptr;
     HICON icon = nullptr;
     if (SHGetFileInfoW(path.c_str(), 0, &info, sizeof info, SHGFI_SYSICONINDEX) &&
-        SUCCEEDED(SHGetImageList(SHIL_EXTRALARGE, kList, reinterpret_cast<void **>(&list)))) {
+        SUCCEEDED(SHGetImageList(size, kList, reinterpret_cast<void **>(&list)))) {
         list->GetIcon(info.iIcon, ILD_NORMAL, &icon);
         list->Release();
     }
@@ -313,6 +313,7 @@ bool to_page(const wchar_t *what, const std::string &text) {
     return save(file, text) && ui::to_android(what, file.c_str());
 }
 
+bool icon_to_page(const std::wstring &path) { return to_page(L"icon", utf8(path) + "\t" + pixels(path, SHIL_JUMBO)); }
 bool to_page(const std::vector<Program> &found) { return to_page(L"programs", list(found)); }
 
 unsigned number_of(const std::wstring &path) {  // FNV-1a, of a to z for A to Z

@@ -70,7 +70,7 @@ from apps import Apps
 HERE = Path(__file__).resolve().parent
 SCRIPT = 'text/javascript; charset=utf-8'
 # For the page that asks for the password too. ui/ is what scripts/build_pages.sh makes of web/ui.
-PUBLIC = {'/text.js': ('text.js', SCRIPT)} | {
+PUBLIC = {'/text.js': ('text.js', SCRIPT), '/apps-192.png': ('apps-192.png', 'image/png'), '/apps-512.png': ('apps-512.png', 'image/png')} | {
     f'/ui/{f.name}': (f'ui/{f.name}', SCRIPT if f.suffix == '.js' else 'text/css; charset=utf-8')
     for f in (HERE / 'ui').glob('*') if f.suffix in ('.js', '.css')}
 # In the addresses of scripts and styles, another one whenever any of them changes. Some proxies (Cloudflare's, for one) let
@@ -736,6 +736,10 @@ class Gpus:
             writer.transport.abort()
 
 
+INSIDE = re.compile(r'/apps|/app/(?:start/)?\w+')  # the pages of the tabs (apps.py)
+ICON = re.compile(r'/app/icon/([0-9a-f]+)-([0-9a-f]+)-(\d+)\.png')
+
+
 class Gateway:
     PAGES = {'/': ('index.html', 'text/html; charset=utf-8'), '/desktop.js': ('desktop.js', SCRIPT), '/gpu.js': ('gpu.js', SCRIPT),
              '/apps': ('apps.html', 'text/html; charset=utf-8'), '/app.js': ('app.js', SCRIPT), '/sound.js': ('sound.js', SCRIPT), '/voice.js': ('voice.js', SCRIPT),
@@ -756,7 +760,7 @@ class Gateway:
         head = [f'HTTP/1.1 {status} {http.HTTPStatus(status).phrase}', f'Content-Type: {kind}', f'Content-Length: {len(body)}',
                 'Connection: close', f'Cache-Control: {cache}', 'X-Content-Type-Options: nosniff', 'X-Frame-Options: DENY',
                 'Referrer-Policy: no-referrer',
-                "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src data:; img-src data:; connect-src 'self'; "
+                "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src data:; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; "
                 "form-action 'self'; base-uri 'none'; frame-ancestors 'none'", *more]
         writer.write('\r\n'.join(head).encode() + b'\r\n\r\n' + body)
         await writer.drain()
@@ -773,6 +777,13 @@ class Gateway:
                     and hmac.compare_digest(value.encode(), self.pass_until(end).encode()):
                 return True
         return False
+
+    def sign(self, id):
+        return hmac.new(self.cookie.encode(), f'icon {id}'.encode(), 'sha256').hexdigest()[:32]
+
+    async def icon(self, writer, id, size):
+        body = await self.apps.icon_file(id, size)
+        await self.answer(writer, 200 if body else 404, body or b'', 'image/png')
 
     async def script(self, writer, name, kind, query, headers):
         """A file of ours. Under the address with its version the browser may keep it: from far away the page is there much sooner."""
@@ -811,9 +822,13 @@ class Gateway:
             name, kind = PUBLIC[path]
             return await self.script(writer, name, kind, headers['?'], headers)
         if not self.known(headers):
-            if path != '/':
+            # A browser may ask for the icons of what is installed without the cookie: their addresses are only known with it.
+            if (m := ICON.fullmatch(path)) and hmac.compare_digest(m[2], self.sign(m[1])):
+                return await self.icon(writer, m[1], int(m[3]))
+            # What was installed begins at a page inside. It is there again after the password (Login.vue).
+            if path != '/' and not (self.name and INSIDE.fullmatch(path)):
                 return await self.answer(writer, 401)
-            return await self.answer(writer, 200, page('login.html'), self.PAGES['/'][1])
+            return await self.answer(writer, 200 if path == '/' else 401, page('login.html'), self.PAGES['/'][1])
         if path == '/state':
             return await self.answer(writer, 200, json.dumps(self.told()).encode(), 'application/json')
         if path == '/session' and self.name:
@@ -837,6 +852,11 @@ class Gateway:
                 with self.twin(reader, writer) as web:
                     await self.apps.serve(web, path)
             return
+        if self.name and re.fullmatch(r'/apps\.webmanifest|/app/\w+\.webmanifest', path):
+            body = self.apps.manifest(path, self.sign)
+            return await self.answer(writer, 200 if body else 404, body or b'', 'application/manifest+json')
+        if self.name and (m := ICON.fullmatch(path)):
+            return await self.icon(writer, m[1], int(m[3]))
         if self.name and re.fullmatch(r'/app/(start/)?\w+', path):  # the desktop's page, which looks at its address: app.js
             path = '/'
         if path not in self.PAGES:
@@ -851,6 +871,9 @@ class Gateway:
         if not 0 <= length <= 4096:
             return await self.answer(writer, 413)
         form = urllib.parse.parse_qs((await asyncio.wait_for(reader.readexactly(length), 10)).decode('utf-8', 'replace'))
+        to = form.get('to', [''])[0]
+        if not re.fullmatch(f'(?:{INSIDE.pattern}|/)' + r'(?:\?[\w=&.-]*)?', to):
+            to = '/'
         # One try a second, whoever asks: the password cannot be guessed, and the user hardly notices.
         now = time.monotonic()
         self.wrong, wait = max(self.wrong, now) + 1, max(0.0, self.wrong - now)
@@ -859,11 +882,11 @@ class Gateway:
             return await self.answer(writer, 429, b'Too many tries. Wait a few seconds.')
         await asyncio.sleep(wait)
         if not hmac.compare_digest(form.get('password', [''])[0].encode(), self.password.encode()):
-            return await self.answer(writer, 303, more=['Location: /#wrong'])
+            return await self.answer(writer, 303, more=[f'Location: {to}#wrong'])
         # A proxy in front of this may be what has the certificate.
         secure = self.secure or headers.get('x-forwarded-proto', '').partition(',')[0].strip() == 'https'
         cookie = f'Set-Cookie: webnt={self.pass_until(int(time.time()) + STAY)}; Path=/; HttpOnly; SameSite=Strict; Max-Age={STAY}' + ('; Secure' if secure else '')
-        await self.answer(writer, 303, more=['Location: /', cookie])
+        await self.answer(writer, 303, more=[f'Location: {to}', cookie])
 
     async def upgrade(self, writer, headers, pack=False):
         """Makes a WebSocket of the connection; false when it is not to be one."""

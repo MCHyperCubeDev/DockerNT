@@ -162,6 +162,13 @@ class Painter:
 painter = None
 
 
+def icon(program):
+    """Of 48 pixels, in the corner of a picture of 256, as the shell gives small ones."""
+    with tempfile.NamedTemporaryFile('w', encoding='utf-8', suffix='.txt', delete=False) as f:
+        f.write(program + '\t256 ' + ('c04020ff' * 48 + '00000000' * 208) * 48 + '00000000' * 256 * 208)
+    tell(f's icon {f.name}')
+
+
 def start(program):
     if program == 'wallpaper':
         return papered(False)
@@ -263,7 +270,9 @@ class Client:
                 papered(True)
             elif line == 'k 116 1':  # F5: it is minimized
                 tell('m', self.c)
-        if line.startswith('r\t'):
+        if line.startswith('r\tpntshell.exe\ticon\t'):
+            icon(line.split('\t')[-1])
+        elif line.startswith('r\t'):
             threading.Thread(target=start, args=(line.split('\t')[-1],), daemon=True).start()
 
 
