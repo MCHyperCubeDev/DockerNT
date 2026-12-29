@@ -14,7 +14,7 @@ const letter_of = name => {
 // Start, as in Windows 11 25H2 (its measures: tests/win11): a field to search in, what is pinned and all programs on one page, and the
 // power button.
 import {computed, nextTick, ref, watch} from 'vue';
-import {Button, Flyout, FontIcon, MenuFlyout, ProgressRing, TextBox} from 'winuionweb';
+import {Button, Flyout, FontIcon, MenuFlyout, ProgressRing, ScrollViewer, TextBox} from 'winuionweb';
 import {act} from './Taskbar.vue';
 
 const keys = document.getElementById('keys');  // Windows has the keyboard again when Start goes
@@ -99,45 +99,47 @@ function end(how) {
         <TextBox v-model:Text="wanted" :PlaceholderText="text('Search for apps', '搜索应用')" HorizontalAlignment="Stretch" CornerRadius="16" Padding="42,5,12,6" />
         <FontIcon class="glass" :Glyph="'\uE721'" FontSize="16" />
       </div>
-      <div ref="body" class="body">
-        <p v-if="!programs" class="wait"><ProgressRing :IsActive="true" Width="20" Height="20" MinWidth="20" MinHeight="20" />{{ text('Reading the programs…', '正在读取程序…') }}</p>
-        <template v-else-if="words">
-          <p v-if="!listed.length" class="wait">{{ text('No results', '没有找到结果') }}</p>
-          <template v-else>
-            <div class="title"><h2>{{ text('Best match', '最佳匹配') }}</h2></div>
-            <div class="list">
-              <button v-for="(p, i) in listed" :key="p.id" type="button" :class="{chosen: i === chosen}" @click="launch(p)" @contextmenu.prevent="of_program($event, p)">
-                <img v-if="p.icon" :src="p.icon" alt=""><span>{{ p.name }}</span>
-              </button>
-            </div>
-          </template>
-        </template>
-        <template v-else>
-          <div class="title">
-            <h2>{{ text('Pinned', '已固定') }}</h2>
-            <Button v-if="pinned.length > (wide ? 16 : 12)" id="more" Style="SubtleButtonStyle" :Padding="'8,5,8,6'" @Click="more = !more">{{ more ? text('Show less', '显示更少') : text('Show all', '全部显示') }}</Button>
-          </div>
-          <div id="pinned" class="tiles">
-            <button v-for="p in more ? pinned : pinned.slice(0, (wide ? 16 : 12))" :key="p.id" type="button" :title="p.name" @click="launch(p)" @contextmenu.prevent="of_program($event, p)">
-              <img v-if="p.icon" :src="p.icon" alt=""><span>{{ p.name }}</span>
-            </button>
-          </div>
-          <div class="title">
-            <h2>{{ text('All', '全部') }}</h2>
-            <div ref="view"><Button id="view-as" Style="SubtleButtonStyle" :Padding="'8,5,8,6'" @Click="views.ShowAt(view, {Placement: 'Bottom'})"><span class="view-as">{{ grid ? text('View: Grid', '视图: 网格') : text('View: List', '视图: 列表') }}<FontIcon :Glyph="'\uE70D'" FontSize="10" /></span></Button></div>
-          </div>
-          <div id="everything">
-            <template v-for="g in lettered" :key="g.letter">
-              <h3>{{ g.letter }}</h3>
-              <div :class="grid ? 'tiles' : 'list'">
-                <button v-for="p in g.programs" :key="p.id" type="button" :title="p.name" @click="launch(p)" @contextmenu.prevent="of_program($event, p)">
+      <ScrollViewer class="body" VerticalScrollBarVisibility="Auto" :IsVerticalScrollChainingEnabled="false" Background="var(--LayerOnAcrylicFillColorDefaultBrush, #ffffff09)">
+        <div ref="body" class="page">
+          <p v-if="!programs" class="wait"><ProgressRing :IsActive="true" Width="20" Height="20" MinWidth="20" MinHeight="20" />{{ text('Reading the programs…', '正在读取程序…') }}</p>
+          <template v-else-if="words">
+            <p v-if="!listed.length" class="wait">{{ text('No results', '没有找到结果') }}</p>
+            <template v-else>
+              <div class="title"><h2>{{ text('Best match', '最佳匹配') }}</h2></div>
+              <div class="list">
+                <button v-for="(p, i) in listed" :key="p.id" type="button" :class="{chosen: i === chosen}" @click="launch(p)" @contextmenu.prevent="of_program($event, p)">
                   <img v-if="p.icon" :src="p.icon" alt=""><span>{{ p.name }}</span>
                 </button>
               </div>
             </template>
-          </div>
-        </template>
-      </div>
+          </template>
+          <template v-else>
+            <div class="title">
+              <h2>{{ text('Pinned', '已固定') }}</h2>
+              <Button v-if="pinned.length > (wide ? 16 : 12)" id="more" Style="SubtleButtonStyle" :Padding="'8,5,8,6'" @Click="more = !more">{{ more ? text('Show less', '显示更少') : text('Show all', '全部显示') }}</Button>
+            </div>
+            <div id="pinned" class="tiles">
+              <button v-for="p in more ? pinned : pinned.slice(0, (wide ? 16 : 12))" :key="p.id" type="button" :title="p.name" @click="launch(p)" @contextmenu.prevent="of_program($event, p)">
+                <img v-if="p.icon" :src="p.icon" alt=""><span>{{ p.name }}</span>
+              </button>
+            </div>
+            <div class="title">
+              <h2>{{ text('All', '全部') }}</h2>
+              <div ref="view"><Button id="view-as" Style="SubtleButtonStyle" :Padding="'8,5,8,6'" @Click="views.ShowAt(view, {Placement: 'Bottom'})"><span class="view-as">{{ grid ? text('View: Grid', '视图: 网格') : text('View: List', '视图: 列表') }}<FontIcon :Glyph="'\uE70D'" FontSize="10" /></span></Button></div>
+            </div>
+            <div id="everything">
+              <template v-for="g in lettered" :key="g.letter">
+                <h3>{{ g.letter }}</h3>
+                <div :class="grid ? 'tiles' : 'list'">
+                  <button v-for="p in g.programs" :key="p.id" type="button" :title="p.name" @click="launch(p)" @contextmenu.prevent="of_program($event, p)">
+                    <img v-if="p.icon" :src="p.icon" alt=""><span>{{ p.name }}</span>
+                  </button>
+                </div>
+              </template>
+            </div>
+          </template>
+        </div>
+      </ScrollViewer>
       <div class="foot">
         <div ref="power"><Button id="power" Style="SubtleButtonStyle" Width="40" Height="40" Padding="0" :aria-label="text('Power', '电源')" @Click="off.ShowAt(power, {Placement: 'Top'})"><FontIcon :Glyph="'\uE7E8'" FontSize="16" /></Button></div>
       </div>
@@ -166,7 +168,8 @@ function end(how) {
 h2 { margin: 0; font-size: 14px; line-height: 20px; font-weight: 600 }
 h3 { margin: 0; padding: 0 31px; font-size: 12px; line-height: 32px; font-weight: 600 }
 .view-as { display: inline-flex; align-items: center; gap: 10px }
-.body { flex: 1; min-height: 0; overflow-y: auto; padding: 0 32px 16px; background: var(--LayerOnAcrylicFillColorDefaultBrush, #ffffff09); scrollbar-width: thin; scrollbar-color: var(--ControlStrongFillColorDefaultBrush) transparent }
+.body { min-height: 0 }
+.page { padding: 0 32px 16px }
 .tiles { display: grid; grid-template-columns: repeat(auto-fill, 96px); justify-content: center }
 button:not(.win-btn) { border: 0; border-radius: var(--ControlCornerRadius, 4px); background: none; color: inherit; font: inherit; -webkit-tap-highlight-color: transparent }
 .tiles button { display: grid; justify-items: center; align-content: start; gap: 5px; width: 96px; height: 84px; padding: 12px 4px 0 }
@@ -187,7 +190,7 @@ button:not(.win-btn) { border: 0; border-radius: var(--ControlCornerRadius, 4px)
 .glass { left: 31px }
   .title { padding: 8px 8px 0 16px }
   h3 { padding: 0 16px }
-  .body { padding: 0 8px 8px }
+  .page { padding: 0 8px 8px }
   .list { padding: 0 4px }
   .foot { padding: 0 16px }
 }
