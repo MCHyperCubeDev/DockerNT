@@ -41,8 +41,15 @@ try {
     return most;
   });
   let n = 0;
-  for (let i = 0; i < 60 && (n = await colours()) < 20; ++i) await page.waitForTimeout(1000);
-  await page.waitForTimeout(8000);  // the rest of the desktop
+  // Until it stays: on a slow processor the desktop's window is white for a while before the wallpaper is in it.
+  for (const began = Date.now(); Date.now() - began < 90000;) {
+    if ((n = await colours()) < 20) await page.waitForTimeout(1000);
+    else {
+      await page.waitForTimeout(8000);  // the rest of the desktop
+      if ((n = await colours()) >= 20) break;
+      console.log(`the desktop had a picture and lost it, ${Math.round((Date.now() - began) / 1000)} s after the first look`);
+    }
+  }
   await picture(page, 'desktop');
   n = await colours();
   console.log(`${n} colours in one line, ${await page.evaluate(() => document.documentElement.dataset.pictures)} pictures, "${await page.textContent('#say')}"`);
