@@ -5,6 +5,7 @@ const version = new URL(document.currentScript.src).search;  // for the scripts 
 const canvas = document.getElementById('screen');
 const keys = document.getElementById('keys');
 const say = document.getElementById('say');
+say.textContent = text('Connecting …', '正在连接…');
 const paint = canvas.getContext('2d');
 const socket = new WebSocket(location.origin.replace(/^http/, 'ws') + (app ? app.address : '/session')), base = location.origin.replace(/^http/, 'ws');
 socket.binaryType = 'arraybuffer';
@@ -643,6 +644,7 @@ function closed() {
   last.then(async () => {
     if (app?.over) return;
     say.textContent = ended || (restarting ? text('Windows is restarting …', 'Windows 正在重启…') : text('The connection was lost. Connecting again …', '连接已断开，正在重新连接…'));
+    say.classList.toggle('still', !!ended);  // nothing that one could wait for
     if (off) say.append(turnOn());
     // Windows goes on meanwhile. The page begins anew: what it had been told may no longer be so.
     for (let wait = 500; !ended; wait = Math.min(wait * 1.5, 5000)) {
@@ -660,6 +662,7 @@ function turnOn() {
   button.textContent = text('Start Windows again', '重新启动 Windows');
   button.onclick = async () => {
     button.disabled = true;
+    say.classList.remove('still');
     await fetch('/start', {method: 'POST', headers: {'X-WebNT': '1'}}).catch(() => null);
     for (;;) {
       await new Promise(r => setTimeout(r, 1000));

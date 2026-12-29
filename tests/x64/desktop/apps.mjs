@@ -202,7 +202,7 @@ try {
   await until('the desktop ends the tabs', async () => (await notepad.locator('#note').textContent()).includes('桌面模式') && (await list.textContent('#ended')).includes('桌面'));
   await until('and shows itself', () => desktop.evaluate(() => document.getElementById('screen').width === 640));
   await notepad.click('#note button');
-  await until('a tab ends the desktop', async () => (await desktop.textContent('#say')).includes('另一个窗口') && await pixel(notepad, 400, 300) === '32,64,192,255');
+  await until('a tab ends the desktop', async () => (await desktop.textContent('#say')).includes('另一个窗口') && !await desktop.locator('#ring').isVisible() && await pixel(notepad, 400, 300) === '32,64,192,255');
   await list.reload();
   await until('the list is there again', async () => await list.locator('.grid a').count() === 3 && await list.locator('#windows li').count() === 3);
   await until('with the wallpaper', () => list.locator('#wallpaper').isVisible());

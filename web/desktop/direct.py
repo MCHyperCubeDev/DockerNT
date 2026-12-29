@@ -1,5 +1,5 @@
 """Whether a browser and this computer can reach each other with UDP, past whatever is between them: what WebRTC and VPNs such as
-Tailscale need, to do without TCP. Only a look at it (/direct): the desktop goes that way by udp.py.
+Tailscale need, to do without TCP. Only a look at it, from the page of the settings (web/ui/direct.js): the desktop goes that way by udp.py.
 
 A server on the Internet (STUN, RFC 8489) tells both sides from which address their packets come. Then both send to the other's until
 something gets through, as WebRTC does it (ICE, RFC 8445). The browser does its part by itself; this is the other one, as far as it is

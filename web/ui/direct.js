@@ -1,19 +1,14 @@
 // Whether this browser and the server reach each other with UDP (direct.py).
-'use strict';
-
-const by = id => document.getElementById(id);
-by('title').textContent = text('Direct connection test', '直连检测');
-by('about').textContent = text('Finds out whether this device and the server can reach each other with UDP. Both ask a public server (Cloudflare, Google) for their address on the Internet. It takes about 20 seconds.',
-                               '检测这台设备和服务器能不能用 UDP 直接连通。两边都会向公共服务器（Cloudflare、Google）询问自己的公网地址。大约需要 20 秒。');
-by('go').textContent = text('Start', '开始检测');
-
+const {webntText: text} = window;
 const kPatience = 14000, kEchoes = 100;
 const wait = ms => new Promise(done => setTimeout(done, ms));
 const ms = n => n == null ? '–' : `${Math.round(n)} ms`;
 
-async function test() {
+// Takes about 20 seconds. signal ends it before.
+export async function test(signal) {
   const found = {}, seen = [], echoes = [], silent = new Set();
   const socket = new WebSocket(location.origin.replace(/^http/, 'ws') + '/direct/session');
+  signal.addEventListener('abort', () => socket.close());
   const say = what => { if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(what)); };
   let peer = null, tell, measured, asked = false, asked_of = 0;
   const told = new Promise(done => { tell = done; }), all = new Promise(done => { measured = done; });
@@ -59,8 +54,8 @@ async function test() {
   await new Promise((done, fail) => { socket.onopen = done; socket.onerror = () => fail(new Error('no connection')); });
   socket.onclose = () => { tell(); measured(); };
   await Promise.race([Promise.all([told, Promise.race([all, wait(kPatience).then(() => found.reached && Promise.race([all, wait(8000)]))])]), wait(kPatience + 10000)]);
-  for (let i = 0; i < kEchoes; ++i) say({echo: performance.now()}), await wait(20);  // the same over TCP, by itself
-  await wait(1500);
+  for (let i = 0; i < kEchoes && !signal.aborted; ++i) say({echo: performance.now()}), await wait(20);  // the same over TCP, by itself
+  if (!signal.aborted) await wait(1500);
   peer?.close();
   socket.close();
   echoes.sort((a, b) => a - b);
@@ -70,16 +65,19 @@ async function test() {
           tcp: {median: echoes[echoes.length >> 1], slow: echoes[Math.floor((echoes.length - 1) * 0.95)], came: echoes.length}};
 }
 
-function show(r) {
-  const yes = text('yes', '可以'), no = text('no', '不行');
-  by('result').textContent =
-    r.way?.came ? text('They reach each other directly with UDP.', '可以用 UDP 直连。')
+// In a sentence.
+export function said(r) {
+  return r.way?.came ? text('They reach each other directly with UDP.', '可以用 UDP 直连。')
     : !r.rtc ? text('This browser has no WebRTC.', '这个浏览器不支持 WebRTC。')
     : !r.udp ? text('The server got no answer over UDP. Its platform does not seem to let UDP out.', '服务器发出的 UDP 没有收到回应，平台很可能不放行 UDP。')
     : !r.phone ? text('This device got no answer over UDP in this network. Try another one.', '这台设备在当前网络里收不到 UDP 回应，请换一个网络再试。')
     : r.relay === 'yes' ? text('They do not reach each other directly. The desktop uses the relay.', '不能直连，桌面会走中转。')
     : text('Both can send UDP, but they do not reach each other.', '两边都能发 UDP，但互相连不通。');
-  const rows = [
+}
+// And all that was found, as pairs.
+export function rows(r) {
+  const yes = text('yes', '可以'), no = text('no', '不行');
+  return [
     [text('Server: UDP out', '服务器能向外发 UDP'), r.udp ? yes : no],
     [text('Server: same port for everybody', '服务器的公网端口固定'), r.steady == null ? '–' : r.steady ? text('yes (easy to reach)', '是（容易直连）') : text('no (hard to reach)', '否（难直连）')],
     [text('Server: IPv6', '服务器有 IPv6'), r.six ? text('yes', '有') : text('no', '没有')],
@@ -92,22 +90,4 @@ function show(r) {
     [text('UDP: lost', 'UDP 丢包'), r.way ? `${((1 - r.way.came / r.way.sent) * 100).toFixed(1)} %` : '–'],
     [text('Now (TCP): round trip, median / slowest 5 %', '现在的线路（TCP）来回延迟，中位 / 最慢 5%'), `${ms(r.tcp.median)} / ${ms(r.tcp.slow)}`],
   ];
-  by('more').replaceChildren(...rows.map(cells => {
-    const row = document.createElement('tr');
-    for (const cell of cells) row.insertCell().textContent = cell;
-    return row;
-  }));
-  document.documentElement.dataset.result = JSON.stringify(r);
 }
-
-by('go').onclick = async () => {
-  by('go').disabled = true;
-  by('more').replaceChildren();
-  by('result').textContent = text('Testing…', '正在检测…');
-  try {
-    show(await test());
-  } catch {
-    by('result').textContent = text('The server does not answer. Load the page again.', '服务器没有回应，请重新打开这个页面。');
-  }
-  by('go').disabled = false;
-};
