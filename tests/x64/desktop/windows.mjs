@@ -142,17 +142,23 @@ try {
   console.log('ok      a button for Notepad, with its icon and its pictures');
   await page.mouse.move(900, 20);
   await page.waitForTimeout(500);
-  // Task Manager has one window: its button brings that and puts it away.
+  // The menu of the taskbar's empty part starts Task Manager, or brings it when it runs. It has one window: its button puts that
+  // away and brings it.
+  await page.mouse.click(60, 1056, {button: 'right'});
+  await page.getByRole('menuitem', {name: /^(Task Manager|任务管理器)$/}).click();
   const manager = page.locator('#taskbar .program', {has: page.locator('button[aria-label*="Task Manager"], button[aria-label*="任务管理器"]')}).first();
-  const state = () => page.evaluate(() => webntShell.windows.filter(w => /taskmgr/.test(w[2])).map(w => [w[3], w[0] === webntShell.front]).join());
-  for (const wanted of ['0,true', '1,false']) {
+  const state = () => page.evaluate(() => webntShell.windows.filter(w => /taskmgr/i.test(w[2])).map(w => [w[3], w[0] === webntShell.front]).join());
+  await page.waitForFunction(() => webntShell.windows.some(w => /taskmgr/i.test(w[2]) && w[0] === webntShell.front && !w[3]), null, {timeout: 60000});
+  await page.waitForTimeout(1000);
+  console.log('ok      Task Manager, from the menu of the taskbar');
+  for (const wanted of ['1,false', '0,true', '1,false']) {
     await manager.locator('button').click();
     for (let i = 0; i < 25 && await state() !== wanted; ++i) await page.waitForTimeout(200);
     if (await state() !== wanted) throw new Error(`the button of Task Manager: ${await state()}, not ${wanted}`);
   }
   await page.mouse.move(900, 20);
   await page.waitForTimeout(1500);
-  console.log('ok      a button brings its window and puts it away');
+  console.log('ok      a button puts its window away and brings it');
   let x = window[Math.floor(window.length / 2)][0] + 250;
   let y = window[0][1] - 15;  // its caption, a grey strip above the white of the menu
   await page.mouse.move(x, y);

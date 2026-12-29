@@ -1,7 +1,7 @@
 <script>
 const text = window.webntText, shell = window.webntShell;
 const kWidth = 208, kHeight = 124;
-// Asks Windows for a picture. One that is minimized has none any more: so it is asked for before, too.
+// Asks Windows for a picture. Of a window that is minimized it has what that looked like before.
 export const ask = id => shell.send(`O ${id} ${Math.min(999, Math.round(kWidth * devicePixelRatio))} ${Math.min(999, Math.round(kHeight * devicePixelRatio))}`);
 const known = new Map();  // by window: the last picture that Windows sent, for when it is minimized
 addEventListener('webnt-shell', ({detail: {picture, windows}}) => {
@@ -43,7 +43,8 @@ function look() {
   const seen = shell.picture(mine.id);
   if (seen) draw(seen, seen.width, seen.height);
   else if (known.has(mine.id)) sent(known.get(mine.id));
-  if (!mine.minimized && !shell.drawn_here(mine.id)) ask(mine.id);
+  // What is minimized does not change: its picture is asked for until there is one.
+  if (mine.minimized ? !seen && !known.has(mine.id) : !shell.drawn_here(mine.id)) ask(mine.id);
 }
 let timer = 0;
 onMounted(() => {

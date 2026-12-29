@@ -44,6 +44,7 @@ if that browser has WebGPU. Otherwise the processor draws, as it does with `?gpu
 that when they start: close them and open them again after changing it. The ball at the side of the page opens what says whether the card draws,
 and if not, why.
 On the desktop the ball keeps above the taskbar, which the page draws itself, with Start, as Windows 11 has them.
+A button of the taskbar shows what its window looks like, also while it is minimized.
 
 ## How the page gets the files of this computer
 
