@@ -459,6 +459,35 @@ bool privileged(const u8* p) {
     if (*p == 0x0F) return p[1] == 0x01 || (p[1] >= 0x20 && p[1] <= 0x23) || p[1] == 0x30 || p[1] == 0x32 || p[1] == 0x08 || p[1] == 0x09;
     return *p == 0xF4 || *p == 0xFA || *p == 0xFB || (*p >= 0x6C && *p <= 0x6F) || (*p >= 0xE4 && *p <= 0xE7) || (*p >= 0xEC && *p <= 0xEF);
 }
+
+// The length of an instruction that loads FS or GS, or 0 for any other, and what it takes from the stack.
+u32 loads_fs_or_gs(const u8* from, bool wide, u32& popped) {
+    const u8* p = from;
+    bool half = false;
+    for (;; ++p)
+        if (*p == 0x66) half = true;
+        else if (*p != 0x67 && *p != 0x2E && *p != 0x36 && *p != 0x3E && *p != 0x26 && *p != 0x64 && *p != 0x65) break;
+    if (wide && (*p & 0xF0) == 0x40) ++p;
+    popped = 0;
+    if (p[0] == 0x0F && (p[1] == 0xA1 || p[1] == 0xA9)) return popped = half ? 2 : wide ? 8 : 4, u32(p + 2 - from);
+    if (p[0] != 0x8E || (p[1] & 0x30) != 0x20) return 0;
+    const u8 mod = p[1] >> 6, rm = p[1] & 7;
+    p += 2;
+    if (mod == 3) return u32(p - from);
+    const bool sib = rm == 4;
+    const bool far = mod == 2 || (mod == 0 && (sib ? (*p & 7) == 5 : rm == 5));
+    return u32(p + sib + (far ? 4 : mod) - from);
+}
+
+// What kind of instruction a general protection fault is about, for the log.
+const char* kind_of(const u8* p) {
+    while (*p == 0x66 || *p == 0xF2 || *p == 0xF3 || (*p & 0xF0) == 0x40) ++p;
+    if (*p == 0x8E) return "a load of a segment register";
+    if (*p == 0xCB || *p == 0xCF || *p == 0xCA || (*p == 0xFF && (p[1] & 0x38) == 0x28)) return "a far jump or return";
+    if (p[0] == 0x0F && (p[1] == 0xAE || p[1] == 0xC7)) return "registers saved or restored";
+    if (p[0] == 0x0F && (p[1] == 0x28 || p[1] == 0x29 || p[1] == 0x6F || p[1] == 0x7F)) return "an access that has to be aligned";
+    return *p == 0xCD ? "an interrupt" : "another instruction";
+}
 }  // namespace
 
 void resume_stand(const Fault&) {}  // no instruction's work is done here
@@ -491,13 +520,17 @@ bool take_over(ucontext_t* uc, Fault& f) {
         return true;
     }
     // wow64cpu.dll loads FS as Windows' descriptor table has it. Here it is right already.
-    if (g_wow && p[0] == 0x8E && (p[1] & 0xF8) == 0xE0) {  // mov fs, r16
-        greg(uc, REG_RIP) = at + 2;
+    if (u32 popped = 0, n = g_wow ? loads_fs_or_gs(p, cs_of(uc) != kCs32, popped) : 0; n) {
+        greg(uc, REG_RIP) = at + n;
+        greg(uc, REG_RSP) += popped;
         return true;
     }
     if (p[0] == 0xCD && p[1] == 0x2C) f.sig = SIGTRAP;       // __int2c: an assertion failed
     else if (privileged(p)) f.sig = SIGILL;
-    else f.addr = ~0ull;                                     // an address no program can have
+    else {
+        f.addr = ~0ull;  // an address no program can have
+        if (g_verbose >= 1) logf("[exception] general protection: %s, stack at %llx", kind_of(p), (unsigned long long)greg(uc, REG_RSP));
+    }
     return false;
 }
 

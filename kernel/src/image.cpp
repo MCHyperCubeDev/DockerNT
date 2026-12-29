@@ -669,7 +669,9 @@ void images_init(const std::string& root, bool tidy) {
 NTSTATUS map_image(const std::shared_ptr<Section>& sec, u64& base, u64 zero_bits) {
     const ImageInfo& img = sec->img;
     // A 32-bit program that looks into a 64-bit file has to get it where its pointers reach.
-    const u64 below = img.wide ? zero_bits : 0;
+    // And so has a 32-bit program with an x64 DLL that is made for such an address: its ntdll.dll jumps into wow64cpu.dll.
+    const bool jumped_to = g_wow && arch::kMachine == IMAGE_FILE_MACHINE_AMD64 && sec->nt_path.ends_with(u"\\wow64cpu.dll");
+    const u64 below = !img.wide ? 0 : jumped_to ? 0x7FFFFFFF : zero_bits;
     Origin o;
     if (int fd = shared_image(*sec, o); fd >= 0) {
         NTSTATUS s = map_shared_image(sec, fd, o.base, base, below);
