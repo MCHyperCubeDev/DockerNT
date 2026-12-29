@@ -592,7 +592,7 @@ class Twin:
             if not text.startswith('~ '):
                 return text
             if self.udp:
-                await self.udp.heard(text)
+                self.udp.heard(text)
 
     async def second(self, web):
         little_waits(web.writer, 2048)

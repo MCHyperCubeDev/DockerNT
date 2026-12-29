@@ -6,6 +6,7 @@ import {strict as assert} from 'node:assert';
 import {spawn, execFileSync} from 'node:child_process';
 import {existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
+import net from 'node:net';
 import {networkInterfaces, tmpdir} from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -21,8 +22,8 @@ const until = async (what, test, seconds = 15, more) => {
 };
 
 const browser = await chromium.launch({args: ['--autoplay-policy=no-user-gesture-required']});
-async function desktop(label, {query = '', env = {}, udp = true, dead = false}, more) {
-  const name = `webnt-udp-${process.pid}-${label}`, port = 23000 + Math.floor(Math.random() * 3000), url = `http://127.0.0.1:${port}/`;
+async function desktop(label, {query = '', env = {}, udp = true, dead = false, through}, more) {
+  const name = `webnt-udp-${process.pid}-${label}`, port = 23000 + Math.floor(Math.random() * 3000), way = await through?.(port), url = `http://127.0.0.1:${way?.port ?? port}/`;
   const host = spawn('python3', [path.join(here, 'stand_in.py'), name], {stdio: ['ignore', 'ignore', 'inherit']});
   const gateway = spawn('python3', [path.join(here, '../../../web/desktop/gateway.py'), name, '--port', port],
                         {stdio: ['ignore', 'inherit', 'inherit'], env: {...process.env, WEBNT_PASSWORD: 'right & proper', WEBNT_STUN: '127.0.0.1:9', WEBNT_UDP_LOOPBACK: '1', ...env}});
@@ -61,10 +62,11 @@ async function desktop(label, {query = '', env = {}, udp = true, dead = false}, 
     await sounds('the sound');
     await corner(true);
     await corner(false);
-    await more?.({page, count, helper, up, corner, right, sounds});
+    await more?.({page, count, helper, up, corner, right, sounds, way});
     if (!udp) assert.equal(dead ? 0 : helper().length, 0);
   } finally {
     await context.close();
+    way?.close();
     const left = helper();
     gateway.kill();
     host.kill();
@@ -120,6 +122,33 @@ const relayed = async () => {
     rmSync(folder, {recursive: true});
   }
 };
+// A network that is 50 ms away, whose TCP connections can all stop without a word, while UDP goes on: that does not come through here.
+const far = async to => {
+  const open = new Set();
+  const server = net.createServer(here => {
+    const there = net.connect(to, '127.0.0.1'), one = {asked: '', stopped: false};
+    open.add(one);
+    for (const [from, into] of [[here, there], [there, here]]) {
+      from.on('data', data => {
+        if (from === here && !one.asked) one.asked = data.toString('latin1').split(' ')[1];
+        setTimeout(() => { if (!one.stopped && !into.destroyed) into.write(data); }, 25);
+      });
+      from.on('error', () => {});
+      from.on('close', () => { if (!one.stopped) setTimeout(() => into.destroy(), 30); open.delete(one); });
+    }
+  });
+  await new Promise(done => server.listen(0, '127.0.0.1', done));
+  return {port: server.address().port, close: () => server.close(), asked: () => [...open].map(one => one.asked), stop: () => open.forEach(one => { one.stopped = true; })};
+};
+const stopped = async ({page, up, corner, way}) => {
+  await until('there is a second connection over TCP, too', () => way.asked().some(a => a.startsWith('/twin/')));
+  assert.ok(await up());
+  await page.evaluate(() => { window.before = true; });
+  way.stop();
+  await until('TCP has stopped, UDP has not: the page connects again', () => page.evaluate(() => !window.before && !!window.webntUdp).catch(() => false), 30);
+  await corner(true);
+  await corner(false);
+};
 const film = async page => { await page.keyboard.press('F11'); };
 const drawn = page => page.evaluate(() => +document.documentElement.dataset.pictures);
 const speed = async page => {
@@ -155,6 +184,7 @@ try {
   await Promise.all([desktop('scrolls', {}, scrolled), desktop('off by the page', {query: '?udp=0', udp: false})]);
   await Promise.all([desktop('ends', {}, cut('SIGKILL')), desktop('off by the server', {env: {WEBNT_UDP: '0'}, udp: false})]);
   await desktop('stalls', {}, cut('SIGSTOP'));
+  await desktop('TCP stops', {through: far}, stopped);
   await relayed();
   console.log('PASS: the desktop over UDP, and without it');
 } finally {

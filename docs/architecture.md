@@ -308,6 +308,10 @@ Many mobile networks give each connection another port, so that the two do not f
 one: `relay.py`. Only the server knows how to get into it; the browser sends to its address as it would to the server's. What goes through it is
 counted in both directions, and at the month's limit it is given up for TCP.
 
+The second connection over TCP stays as well. What comes over UDP does not count as a sign that TCP is alive: when nothing has come for 15 s
+over the connection that brings the pictures, the page connects again. Sound goes back to TCP when UDP takes much longer, also where the user
+has chosen UDP.
+
 The user can choose in the ball: automatic, UDP without the relay, UDP only through it, or TCP. Each browser keeps its choice. `pntudp` is started
 anew for another one; until that way is there, or where it does not come, all of it goes over TCP.
 

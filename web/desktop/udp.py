@@ -9,6 +9,7 @@ import collections
 import contextlib
 import json
 import os
+import statistics
 import struct
 import time
 from pathlib import Path
@@ -40,27 +41,37 @@ class Udp:
         self.process = self.reading = None
         self.relayed = False
         self.way = 'auto'       # that the user has chosen: that, or direct, relay or tcp
-        self.starting = asyncio.Lock()
+        self.lines, self.working = collections.deque(maxlen=200), None  # what the page has said, until it is done
 
     async def start(self):
-        async with self.starting:
-            if self.process and self.process.returncode is None:
-                return
-            if self.reading:
-                await asyncio.gather(self.reading, return_exceptions=True)
-            relays = [] if self.way == 'direct' else await self.the_relay().there()
-            if self.way == 'tcp' or self.way == 'relay' and not relays:
-                return
-            env = {**os.environ, 'WEBNT_UDP_RELAYED': '1'} if self.way == 'relay' else None
-            self.process = await asyncio.create_subprocess_exec(PROGRAM, ','.join(SERVERS), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, env=env)
-            self.give('t', json.dumps(relays).encode())
-            self.reading = asyncio.ensure_future(self.read())
+        if self.process and self.process.returncode is None:
+            return
+        if self.reading:
+            await asyncio.gather(self.reading, return_exceptions=True)
+        relays = [] if self.way == 'direct' else await self.the_relay().there()
+        if self.way == 'tcp' or self.way == 'relay' and not relays:
+            return
+        env = {**os.environ, 'WEBNT_UDP_RELAYED': '1'} if self.way == 'relay' else None
+        self.process = await asyncio.create_subprocess_exec(PROGRAM, ','.join(SERVERS), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, env=env)
+        self.give('t', json.dumps(relays).encode())
+        self.reading = asyncio.ensure_future(self.read())
 
     def invitation(self):
         """For the page: whether there is a relay for it, and who tells it its own address."""
         return f'~ s {int(self.the_relay().wanted)} {",".join(SERVERS)}'
 
-    async def heard(self, text):
+    def heard(self, text):
+        """Does what the page says, one after the other. Nobody waits for that: Cloudflare may take seconds to answer."""
+        self.lines.append(text)
+        if not self.working or self.working.done():
+            self.working = asyncio.ensure_future(self.work())
+
+    async def work(self):
+        while self.lines:
+            with contextlib.suppress(OSError):  # then there is only TCP
+                await self.do(self.lines.popleft())
+
+    async def do(self, text):
         """What the page says over TCP to get here: ~, o or c, and an offer or an address as JSON; or w and the way that it is to take."""
         _, kind, what = (text.split(' ', 2) + ['', ''])[:3]
         if kind == 'w' and what in ('auto', 'direct', 'relay', 'tcp'):
@@ -76,10 +87,9 @@ class Udp:
             what = json.loads(what)
         except ValueError:
             return
-        with contextlib.suppress(OSError):  # then there is only TCP
-            if kind == 'o':
-                await self.start()
-            self.give(kind, (str(what) if kind == 'o' else json.dumps(what)).encode())
+        if kind == 'o':
+            await self.start()
+        self.give(kind, (str(what) if kind == 'o' else json.dumps(what)).encode())
 
     def give(self, kind, body):
         if self.process and self.process.returncode is None and not self.process.stdin.is_closing():
@@ -117,8 +127,12 @@ class Udp:
             self.lately.clear()
 
     def quick(self, away):
-        """Whether it is there, and takes about as long as TCP does, or less; or whether the user wants it all the same."""
-        return self.up and (self.way != 'auto' or min(self.lately, default=float('inf')) <= away * 1.25 + 0.03)
+        """Whether it is there, and takes about as long as TCP does, or less. Where the user has chosen it, it may take somewhat longer."""
+        if not self.up or not self.lately:
+            return False
+        if statistics.median(self.lately) > away * 2 + 0.2:  # things wait on it
+            return False
+        return self.way != 'auto' or min(self.lately) <= away * 1.25 + 0.03
 
     def small(self, message):
         if self.up:
@@ -129,6 +143,8 @@ class Udp:
             self.give('a', packet)
 
     def close(self):
+        if self.working:
+            self.working.cancel()
         if self.reading:
             self.up = False
             self.reading.cancel()

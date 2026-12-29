@@ -8,10 +8,12 @@ import json
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'web/desktop'))
 import relay  # noqa: E402
+import udp  # noqa: E402
 
 asked, status = [], 201
 
@@ -56,4 +58,28 @@ with contextlib.redirect_stderr(log):
     status = 401
     assert there(relay.Relay(env)) == [], 'a wrong key'
 assert '401' in log.getvalue() and 'topsecret' not in log.getvalue(), log.getvalue()
+
+
+async def slowly():
+    """Cloudflare does not answer for a while: what the page says is taken all the same, and a way that is slow is not used for sound."""
+    async def there():
+        await asyncio.sleep(0.5)
+        return []
+    one = udp.Udp(None, None)
+    one.the_relay = lambda: type('', (), {'there': staticmethod(there)})
+    begin = time.monotonic()
+    one.heard('~ w relay')
+    one.heard('~ o "an offer"')
+    one.heard('~ c {}')
+    assert time.monotonic() - begin < 0.1
+    await one.working
+    assert one.way == 'relay' and not one.process and time.monotonic() - begin >= 0.5
+    one.up = True
+    assert not one.quick(0.3), 'nothing is known yet'
+    one.lately.extend([0.4] * 40)
+    assert one.quick(0.3), 'chosen, and somewhat longer'
+    one.lately.extend([3.0] * 40)
+    assert not one.quick(0.3), 'things wait on it'
+
+asyncio.run(slowly())
 print('PASS: the relay for UDP')

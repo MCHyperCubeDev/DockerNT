@@ -23,9 +23,8 @@ function send(line) {
   }
   ++sent;
 }
-let last_heard = performance.now();
+let last_heard = performance.now(), picture_heard = last_heard;  // over TCP; over the connection that pictures come over
 function arrived_as(number, data) {
-  last_heard = performance.now();
   if (number < expected || early.has(number)) return;
   early.set(number, data);
   for (; early.has(expected); ++expected) {
@@ -35,10 +34,11 @@ function arrived_as(number, data) {
   }
 }
 function open_twin() {
-  if (twin || udp.up || !name || !(window.webntLine?.away > kFarAway)) return;
+  if (twin || !name || !(udp.up || window.webntLine?.away > kFarAway)) return;  // with UDP, how far TCP has to go is not known
   const mine = twin = new WebSocket(`${base}/twin/${name}`);
   mine.binaryType = 'arraybuffer';
   mine.onmessage = ({data}) => {  // its number, and whether it is text
+    last_heard = performance.now();
     here += data.byteLength;
     const head = new DataView(data), body = data.slice(5);
     arrived_as(head.getUint32(0, true), head.getUint8(4) ? new TextDecoder().decode(body) : body);
@@ -593,6 +593,7 @@ for (const type of ['pointerdown', 'pointerup', 'keydown']) addEventListener(typ
 // One after the other: a picture that is unpacked later must not go over a newer one.
 let last = Promise.resolve();
 socket.onmessage = ({data}) => {
+  last_heard = picture_heard = performance.now();
   here += data.byteLength ?? data.length;
   arrived_as(came++, data);
 };
@@ -668,7 +669,8 @@ function turnOn() {
   };
   return button;
 }
-// A connection that is dead often does not say so. The server answers every two seconds, unless the page is hidden.
+// A connection that is dead often does not say so. The server answers every two seconds, unless the page is hidden. What still comes
+// another way says nothing about the one for pictures: the page would wait for the next one for good.
 const kDead = 15000;
 let looked = performance.now();
 // A phone has often lost the connection while the page was not seen, or when it changed to another network. Then it is asked at once.
@@ -685,9 +687,9 @@ document.addEventListener('visibilitychange', there);
 addEventListener('online', there);
 setInterval(() => {
   const now = performance.now();
-  if (document.hidden || now - looked > 4000) last_heard = now;  // it was asleep, and has asked for nothing
+  if (document.hidden || now - looked > 4000) picture_heard = now;  // it was asleep, and has asked for nothing
   looked = now;
-  if (name && socket.readyState === WebSocket.OPEN && now - last_heard > kDead) socket.close(), closed();
+  if (name && socket.readyState === WebSocket.OPEN && now - picture_heard > kDead) socket.close(), closed();
 }, 1000);
 
 socket.onopen = () => {
