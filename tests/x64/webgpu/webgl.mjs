@@ -15,7 +15,7 @@ const result = (good, what) => { console.log(`${good ? 'PASS' : 'FAIL'}  ${what}
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
 fs.mkdirSync(pages, {recursive: true});
-for (const name of ['Edge', 'Chrome']) fs.writeFileSync(path.join(pages, `${name}.html`), `<!doctype html><title>WebGL ${name}</title><body style="margin:0"><canvas width="600" height="400"></canvas><script>
+for (const name of ['Edge', 'Chrome']) fs.writeFileSync(path.join(pages, `${name}.html`), `<!doctype html><title>WebGL ${name}</title><body style="margin:0"><canvas width="600" height="400"></canvas><canvas width="200" height="400"></canvas><canvas width="200" height="400"></canvas><script>
 const canvas = document.querySelector('canvas'), say = what => fetch('/gl?' + encodeURIComponent('${name} ' + what));
 canvas.addEventListener('webglcontextcreationerror', e => say('none: ' + e.statusMessage));
 canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); say('lost'); });
@@ -25,6 +25,21 @@ const two = document.createElement('canvas');
 two.addEventListener('webglcontextcreationerror', e => say('no WebGL 2: ' + e.statusMessage));
 if (two.getContext('webgl2')) say('has WebGL 2');
 if (window.RTCPeerConnection) say('has WebRTC');
+// A drawing that moves, and whether it is in step with the display: how much of the pictures begins a whole number of the display's later.
+// The second one goes to the display by a way of its own.
+const [, flat, quick] = [...document.querySelectorAll('canvas')].map((c, i) => i && c.getContext('2d', {desynchronized: i === 2})), begins = [];
+(function move(t) {
+  flat.fillStyle = '#000', flat.fillRect(0, 0, 200, 400);
+  flat.fillStyle = '#f0f', flat.fillRect(50, begins.length * 4 % 300, 100, 100);
+  quick.fillStyle = '#000', quick.fillRect(0, 0, 200, 400);
+  quick.fillStyle = '#0ff', quick.fillRect(50, begins.length * 4 % 300, 100, 100);
+  begins.push(t);
+  if (begins.length === 300) {
+    const steps = begins.slice(60).map((t, i) => (t - begins[59 + i]) * .06), off = steps.map(s => Math.abs(s - Math.round(s))).sort((a, b) => a - b);
+    say('moves: ' + Math.round(steps.length / steps.reduce((a, b) => a + b) * 60) + ' a second, ' + Math.round(off.filter(o => o < .15).length / off.length * 100) + '% in step, the worst ' + off.at(-1).toFixed(2));
+  }
+  requestAnimationFrame(move);
+})(performance.now());
 if (gl) {
   let frames = 0;
   (function draw() {
@@ -63,7 +78,17 @@ try {
   for (const [name, program] of [['Edge', 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'], ['Chrome', 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe']]) {
     await wait(2000);
     open(name, program, `http://127.0.0.1:8097/${name}.html`);
-    await until(() => said().includes(`${name} draws`));
+    await until(() => said().includes(`${name} draws`), 90000);
+    await until(() => said().some(s => s.startsWith(`${name} moves`)));
+    const [purple, blue] = await page.evaluate(async png => {
+      const image = await createImageBitmap(await (await fetch('data:image/png;base64,' + png)).blob()), c = new OffscreenCanvas(image.width, image.height).getContext('2d');
+      c.drawImage(image, 0, 0);
+      const {data} = c.getImageData(0, 0, image.width, image.height);
+      const n = [0, 0];
+      for (let i = 0; i < data.length; i += 4) if (data[i + 2] > 200) n[0] += data[i] > 200 && data[i + 1] < 60, n[1] += data[i] < 60 && data[i + 1] > 200;
+      return n;
+    }, (await page.screenshot({type: 'png'})).toString('base64'));
+    result(purple > 4000 && blue > 4000, `${name} shows drawings that move: ${purple} and ${blue} pixels; ${said().findLast(s => s.startsWith(`${name} moves`))}`);
     for (const what of ['WebGL 2', 'WebRTC']) result(said().includes(`${name} has ${what}`), `${name} has ${what}: ${JSON.stringify(said().filter(s => s.startsWith(name)))}`);
     for (let i = 0; i < 3; ++i) {  // twice the page is loaded again, and once the GPU goes by itself
       const lost = said().filter(s => s === `${name} lost`).length;

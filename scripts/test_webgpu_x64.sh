@@ -18,7 +18,7 @@ case $1 in
     zig c++ -target x86_64-windows-gnu -O1 -s -w -fno-exceptions -fno-rtti -o build/guest/x64/pieces.exe tests/guest/src/pieces.cpp -ld3d11 -ldcomp -luser32 -ldxguid
     zig c++ -target x86_64-windows-gnu -O1 -s -w -fno-exceptions -fno-rtti -o build/guest/x64/decode.exe tests/guest/src/decode.cpp -ld3d11 -ldxguid
     ;;
---live | --tabs | --traffic | --video | --webgl)
+--live | --tabs | --traffic | --video | --webgl | --why)
     dir=$(realpath "$2") tools=$(realpath "$3") work=tests/x64/webgpu
     mkdir -p "$dir/rootfs/t" "$dir/out"
     cp build/guest/x64/{gpu,layers,pieces,decode}.exe "$dir/rootfs/t/"
