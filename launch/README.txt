@@ -13,8 +13,8 @@ Linux（x64，Ubuntu 24.04）
   bash dockernt.sh --direct    不用 Docker
 
 桌面大小跟随浏览器窗口。页面边上有悬浮球，可以拖动，点开有全屏、手机输入法和运行状态。点一下页面后才有声音；录音是静音。浏览器支持 WebGPU 时，Edge 等程序用你这台电脑的显卡画；画面不对时，在网址末尾加 ?gpu=0 改用处理器。
-停止 stop，补装本机的 Edge 用 edge，给旧版装好的 Windows 补装 32 位程序支持用 x86，重装 reinstall，删除 uninstall，例如 dockernt.cmd stop 或 bash dockernt.sh stop
-请预留约 15 GB 空间。升级：关掉启动窗口，用新版覆盖原目录，再双击 dockernt.cmd，装好的 Windows 会保留。压缩包里没有微软的文件，你需要有 Windows 11 许可证。
+停止 stop，补装本机的 Edge 用 edge，重装 reinstall，删除 uninstall，例如 dockernt.cmd stop 或 bash dockernt.sh stop
+请预留约 15 GB 空间。升级：关掉启动窗口，用新版覆盖原目录，再双击 dockernt.cmd，装好的 Windows 会保留。1.1 之前装好的 Windows 缺少 32 位程序需要的文件，网页会先让你选从哪里补装，完成后才进入桌面。压缩包里没有微软的文件，你需要有 Windows 11 许可证。
 直接运行时，桌面里的程序能访问当前用户的文件；用 Docker 时只能访问容器内部。
 
 

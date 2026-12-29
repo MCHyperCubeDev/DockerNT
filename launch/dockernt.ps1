@@ -5,8 +5,8 @@
 # is 6 GB from Microsoft, FILE is an ISO, ESD or WIM file. Nothing of this computer's Windows is changed: the containers see its folders
 # read-only, and only while the files are copied into a volume of Docker's or into WSL.
 # "edge" adds the Edge of this Windows to a Windows that was installed without.
-# "x86" adds what 32-bit programs need to a Windows that was installed with a dockerNT before 1.1. -Source as above, "local" without
-# it: it has to be the same Windows.
+# A Windows that was installed with a dockerNT before 1.1 has no part for 32-bit programs. "start" asks for it in the same way before the
+# desktop comes, and "x86" adds it without a question, from "local" without -Source. It has to be the same Windows.
 # "hives -Folder DIR" is for dockernt.sh in WSL: only writes the copy of the registry.
 param([string]$Command = 'start', [string]$Source = '', [int]$Port = 8080, [switch]$NoBrowser, [switch]$Docker, [switch]$Direct,
       [string]$Distro = '', [string]$Folder)
@@ -106,12 +106,12 @@ function Install-Windows {
     if ($LASTEXITCODE) { Stop-With 'Windows could not be installed.' '安装 Windows 失败。' }
 }
 
-# Asks in the browser instead, and stays until Windows is installed. Then the container that sees this Windows' folders is gone.
-function Install-InBrowser {
+# Asks in the browser instead, with "setup" or "setup-x86" of launch/entry.sh, and stays until Windows is installed. Then the container that sees this Windows' folders is gone.
+function Install-InBrowser([string]$What = 'setup') {
     $told = 0
     $hives = New-Hives
     try {
-        Start-Container 'setup' (@('-e', 'WEBNT_LOCAL=1') + (Get-Mounts $hives))
+        Start-Container $What (@('-e', 'WEBNT_LOCAL=1') + (Get-Mounts $hives))
         Say 'Choose in the browser where Windows comes from. Leave this window open until the desktop is there.' '请在浏览器里选择系统文件来源。桌面出现之前不要关闭这个窗口。'
         while ("$(& docker inspect -f '{{.State.Running}}' $name)" -eq 'true') {
             if (Test-Path "$hives\request") {
@@ -141,10 +141,18 @@ function Install-InBrowser {
 # Docker writes what the container said to its own standard error, which PowerShell 5 would take for errors.
 function Get-Log { $ErrorActionPreference = 'Continue'; & docker logs $name 2>&1 | ForEach-Object { "$_" } }
 
-function Test-Installed { Docker-Quietly run --rm @limits --network none -v "${volume}:/data" $image installed }
+function Test-Installed { Docker-Quietly run --rm @limits --network none -v "${volume}:/data" $image installed }  # with all its parts
+function Test-Windows { Docker-Quietly run --rm @limits --network none -v "${volume}:/data" $image windows }
+# Whatever is missing comes before the desktop.
+function Get-WhatIsMissing {
+    if (Test-Installed) { return }
+    if (-not (Test-Windows)) { Get-Windows }
+    elseif ($Source) { Add-X86 }
+    else { Install-InBrowser 'setup-x86' }
+}
 function Get-Windows { if ($Source) { Install-Windows } else { Install-InBrowser } }
 
-# "run" or "setup" of launch/entry.sh
+# "run", "setup" or "setup-x86" of launch/entry.sh
 function Start-Container([string]$What, [string[]]$Options = @()) {
     Docker-Quietly rm -f $name | Out-Null
     & docker run -d --init --name $name @limits -p "127.0.0.1:${Port}:8080" @Options -v "${volume}:/data" $image $What | Out-Null
@@ -163,7 +171,7 @@ function Start-Container([string]$What, [string[]]$Options = @()) {
 function Add-Edge {
     $edge = Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application'
     if (-not (Test-Path "$edge\msedge.exe")) { Stop-With 'This Windows has no Edge.' '本机没有安装 Edge。' }
-    if (-not (Test-Installed)) { Stop-With 'Install Windows first: dockernt start' '请先安装 Windows：dockernt start' }
+    if (-not (Test-Windows)) { Stop-With 'Install Windows first: dockernt start' '请先安装 Windows：dockernt start' }
     Docker-Quietly rm -f $name | Out-Null
     Say 'Copying Edge.' '正在复制 Edge。'
     & docker run --rm @limits --network none -v "${volume}:/data" --mount "type=bind,source=$edge,target=/host/Program Files (x86)/Microsoft/Edge/Application,readonly" $image edge
@@ -171,16 +179,16 @@ function Add-Edge {
 }
 
 function Add-X86 {
-    if (-not (Test-Installed)) { Stop-With 'Install Windows first: dockernt start' '请先安装 Windows：dockernt start' }
+    if (-not (Test-Windows)) { Stop-With 'Install Windows first: dockernt start' '请先安装 Windows：dockernt start' }
     Docker-Quietly rm -f $name | Out-Null
     Say 'Adding what 32-bit programs need.' '正在补装 32 位程序需要的文件。'
     if (-not $Source -or $Source -eq 'local') {
-        & docker run --rm @limits --network none -v "${volume}:/data" --mount "type=bind,source=$($env:SystemRoot),target=/host/Windows,readonly" $image x86
+        & docker run --rm @limits --network none -v "${volume}:/data" --mount "type=bind,source=$($env:SystemRoot),target=/host/Windows,readonly" $image x86 local
     }
-    elseif ($Source -eq 'download') { & docker run --rm @limits -v "${volume}:/data" $image x86 }
+    elseif ($Source -eq 'download') { & docker run --rm @limits -v "${volume}:/data" $image x86 download }
     else {
         if (-not (Test-Path -PathType Leaf $Source)) { Stop-With "There is no file $Source." "找不到文件：$Source" }
-        & docker run --rm @limits --network none -v "${volume}:/data" --mount "type=bind,source=$((Resolve-Path $Source).Path),target=/image,readonly" $image x86
+        & docker run --rm @limits --network none -v "${volume}:/data" --mount "type=bind,source=$((Resolve-Path $Source).Path),target=/image,readonly" $image x86 image
     }
     if ($LASTEXITCODE) { Stop-With 'It could not be added. With another -Source it may work: it has to be the Windows that is installed.' '补装失败。可以换一个 -Source 再试：必须和已安装的 Windows 是同一版本。' }
 }
@@ -236,13 +244,14 @@ switch ($Command) {
     'start' {
         Test-Docker
         Install-Image
-        if (-not (Test-Installed)) { Get-Windows }
+        Get-WhatIsMissing
         Start-Desktop
     }
     'edge' {
         Test-Docker
         Install-Image
         Add-Edge
+        Get-WhatIsMissing
         Start-Desktop
     }
     'x86' {

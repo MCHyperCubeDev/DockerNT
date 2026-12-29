@@ -30,10 +30,11 @@ They show the address and the password of the page. `stop`, `reinstall` and `uni
 
 ## 32-bit programs
 
-They run like the others. Windows' part for them, about 1.5 GB, is installed with the rest. A Windows that was installed before 1.1 does not have it:
-`dockernt.cmd x86` or `./dockernt.sh x86` adds it, from this computer's Windows or, with `--source download` (`-Source download`), from
-Microsoft. It has to be the same Windows as the installed one; if that was updated since, `reinstall`. On a platform that runs images, set `DOCKERNT_X86` to `1` and start again: it
-downloads 6.2 GB and needs that much room for a while.
+They run like the others. Windows' part for them, about 1.5 GB, is installed with the rest. A Windows that was installed before 1.1 does not
+have it: after the update the page asks where to take it from, before there is a desktop again. Programs and files stay. The choices are
+those of the installation: this computer's Windows, Microsoft (6.2 GB, and that much room for a while) or an image. It has to be the same
+Windows as the installed one; if that is from elsewhere, or was updated since, the page can install Windows anew, which deletes what is in
+the old one. `dockernt.cmd x86` or `./dockernt.sh x86`, with `--source` (`-Source`) as above, does the same without the page.
 
 ## A tab for each program
 
@@ -99,7 +100,6 @@ then on. Of the sources a platform has `download` and an uploaded file.
 | `DOCKERNT_PASSWORD` | the page's password: 12 characters or more, not only digits, 6 different ones; without it one is made up and written to the log |
 | `TZ` | the time zone, such as `Asia/Shanghai`; without it UTC |
 | `DOCKERNT_GPU` | `0`: the processor always draws |
-| `DOCKERNT_X86` | `1`: adds the part for 32-bit programs to a Windows that was installed before 1.1 |
 | `DOCKERNT_ADDRESS` | the page's address, only if the log says that a proxy hides it |
 
 The project was WebNT before 1.0: the settings are also taken as `WEBNT_PASSWORD` and so on, and the container, the volume and the
