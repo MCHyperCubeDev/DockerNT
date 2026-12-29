@@ -294,6 +294,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR line, int) {
     if (args && count == 2 && !wcscmp(args[1], L"list")) return programs_for_display(nullptr);
     if (args && count == 2 && !wcscmp(args[1], L"wallpaper")) return wallpaper_for_display();
     if (args && count == 3 && !wcscmp(args[1], L"launch")) return programs_for_display(args[2]);
+    if (args && count == 3 && !wcscmp(args[1], L"pin")) return programs::pin(args[2]);
     if (args && count == 3 && !wcscmp(args[1], L"run")) return run(args[2]);
     if (args && count == 3 && !wcscmp(args[1], L"start")) return start(args[2]);
     if (args && count == 3 && !wcscmp(args[1], L"user")) return as_user(args[2]);
@@ -324,6 +325,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR line, int) {
     if (!first || GetShellWindow()) return 1;
     SetProcessDPIAware();
     if (FAILED(OleInitialize(nullptr))) return 2;
+
+    // Where Explorer keeps the icons of the notification area. Installers made with Squirrel look into it, and fail without it.
+    HKEY icons = nullptr;
+    if (!RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\TrayNotify", 0,
+                         nullptr, 0, KEY_READ, nullptr, &icons, nullptr))
+        RegCloseKey(icons);
 
     using CreateDesktop = HANDLE(WINAPI *)(DeskTray *);
     using DesktopMessageLoop = BOOL(WINAPI *)(HANDLE);

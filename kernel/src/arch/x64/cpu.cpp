@@ -21,6 +21,7 @@
 #include "../../image.hpp"
 #include "../../log.hpp"
 #include "../../oldcpu.hpp"
+#include "../../syscall.hpp"
 #include "../../thread.hpp"
 #include "../../vm.hpp"
 #include "../syscall_stubs.hpp"
@@ -91,6 +92,7 @@ void pieces_mapped(u64, u64) {}
 void pieces_unmapped(u64) {}
 void leave_piece(ucontext_t*) {}
 void leave_detour(ucontext_t*, bool) {}
+void room_for_detours(u64, u64) {}
 unsigned long processor_features() { return 0; }
 void take_atomics_away(void*, size_t) {}
 void debug_image_mapped(const std::string&, u64) {}
@@ -414,8 +416,6 @@ NTSTATUS go_to_callback(Start& s, u64 below, u32 api, const void* in, u32 len) {
 // The return address of a guest_call: hands rax back through NtCallbackReturn.
 static u64 guest_return_stub() {
     static u64 stub = [] {
-        const u64 fn = pe_export(g_ntdll.base, "NtCallbackReturn");
-        if (!fn || !service_of_stub(fn)) fatal("ntdll has no NtCallbackReturn");
         u8 code[] = {0x48, 0x83, 0xEC, 0x38,              // sub rsp, 38h
                      0x48, 0x89, 0x44, 0x24, 0x28,        // mov [rsp+28h], rax
                      0x4C, 0x8D, 0x54, 0x24, 0x28,        // lea r10, [rsp+28h]
@@ -423,7 +423,9 @@ static u64 guest_return_stub() {
                      0x45, 0x31, 0xC0,                    // xor r8d, r8d
                      0xB8, 0x00, 0x00, 0x00, 0x00,        // mov eax, NtCallbackReturn
                      0x0F, 0x05, 0xCC};                   // syscall; int3
-        std::memcpy(code + 23, gp<void>(fn + 4), 4);  // as it is there, hidden or not
+        // Not read from ntdll: programs put hooks there. With a higher bit set, as hide_service does it.
+        const u32 number = syscall_number("NtCallbackReturn") | 0x10000;
+        std::memcpy(code + 23, &number, 4);
         u64 base = 0, size = kPage;
         auto& as = AddressSpace::get();
         if (!nt_success(as.allocate(base, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)))
@@ -491,6 +493,8 @@ const char* kind_of(const u8* p) {
 }  // namespace
 
 void resume_stand(const Fault&) {}  // no instruction's work is done here
+
+bool pass_over(ucontext_t*, u64) { return false; }  // takes a decoder of x64's instructions
 
 bool take_over(ucontext_t* uc, Fault& f) {
     // Windows has the TEBs in its descriptor table, Linux nothing: after a load of FS or GS the next use fails. Both are right again.

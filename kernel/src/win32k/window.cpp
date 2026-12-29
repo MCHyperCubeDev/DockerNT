@@ -540,6 +540,14 @@ void raise_window(Window* w) {
     }
 }
 
+Rect beside_maximized(Window* w, int side) {
+    if ((w->style() & (WS_CAPTION | WS_MAXIMIZE | WS_MINIMIZE)) != (WS_CAPTION | WS_MAXIMIZE) || w->view_w || w->has_shape || w->server_proc) return {};
+    const Rect work = work_area(), r = w->rect();
+    if (r.left > work.left || r.right < work.right || r.left < 0 || r.right > screen_w()) return {};
+    return side ? Rect{work.right, std::max(r.top, 0), screen_w(), std::min(r.bottom, work.bottom)}
+                : Rect{0, std::max(r.top, 0), work.left, std::min(r.bottom, work.bottom)};
+}
+
 Window* window_from_point(i32 x, i32 y, bool all) {
     auto inside = [&](const Rect& r) { return x >= r.left && y >= r.top && x < r.right && y < r.bottom; };
     Window* found = nullptr;
@@ -547,7 +555,8 @@ Window* window_from_point(i32 x, i32 y, bool all) {
     for (;;) {
         Window* hit = nullptr;
         for (Window* k = level->first_child(); k; k = k->next()) {
-            if (!k->visible() || k->destroying || !inside(k->rect())) continue;
+            if (!k->visible() || k->destroying) continue;
+            if (!inside(k->rect()) && !(level == desktop() && (inside(beside_maximized(k, 0)) || inside(beside_maximized(k, 1))))) continue;
             if (level == desktop() && !in_front_view(k)) continue;
             if (!all && level != desktop() && (k->style() & WS_DISABLED)) continue;
             if ((k->exstyle() & 0x80020) == 0x80020) continue;  // layered and transparent: mouse goes through
@@ -984,6 +993,14 @@ void thread_gone(u32 tid) {
 
 bool set_window_pos(Call& c, Window* w, u64 hafter, i32 x, i32 y, i32 cx, i32 cy, u32 flags) {
     if (!w || w == state().desktop || w->dead) return false;
+    if (w->maximized_bare && (flags & 0x23) == 0x23 && (w->style() & (WS_MAXIMIZE | WS_CAPTION)) == (WS_MAXIMIZE | WS_CAPTION)) {
+        // It has got its caption since, as Visual Studio's window does: now it leaves the taskbar free.
+        w->maximized_bare = false;
+        const MinMaxInfo mm = min_max_info(c, w);
+        if (w->dead) return false;
+        x = mm.max_pos[0], y = mm.max_pos[1], cx = mm.max_size[0], cy = mm.max_size[1];
+        flags &= ~3u;
+    }
     u64 h = w->hwnd;
     Rect before = w->rect();
     Rect before_client = w->client();
@@ -1099,6 +1116,20 @@ static Rect minimized_place(Window* w) {
     }
 }
 
+// Programs open their windows as large as suits a monitor. On a phone, above all upright and with everything drawn large, the
+// buttons of such a window are off the screen, and its edges, too: one that can be sized gets a size and a place that fit. True if they
+// are others.
+bool fit_screen(Window* w, Rect& r) {
+    if (!w->top_level() || !(w->style() & WS_THICKFRAME) || (w->style() & WS_CAPTION) != WS_CAPTION || (w->exstyle() & WS_EX_TOOLWINDOW) || w->view_w) return false;
+    const Rect work = work_area();
+    const i32 edge = 2 * frame_width(w);  // most of the frame cannot be seen
+    if (r.left >= work.left - edge && r.top >= work.top - edge && r.right <= work.right + edge && r.bottom <= work.bottom + edge) return false;
+    const i32 cx = std::min(r.width(), work.width()), cy = std::min(r.height(), work.height());
+    const i32 x = std::max(work.left, std::min(r.left, work.right - cx)), y = std::max(work.top, std::min(r.top, work.bottom - cy));
+    r = Rect{x, y, x + cx, y + cy};
+    return true;
+}
+
 bool show_window(Call& c, Window* w, u32 cmd) {
     if (!w || w->dead) return false;
     bool was = w->visible();
@@ -1139,6 +1170,7 @@ bool show_window(Call& c, Window* w, u32 cmd) {
             MinMaxInfo mm = min_max_info(c, w);
             if (w->dead) return was;
             w->style() = (st | WS_MAXIMIZE) & ~WS_MINIMIZE;
+            w->maximized_bare = top && (st & WS_CAPTION) != WS_CAPTION && !w->view_w;
             r = Rect{mm.max_pos[0], mm.max_pos[1], mm.max_pos[0] + mm.max_size[0], mm.max_pos[1] + mm.max_size[1]};
             if (!top && w->parent()) {  // an MDI child fills its parent
                 Rect pc = w->parent()->client();
@@ -1148,7 +1180,10 @@ bool show_window(Call& c, Window* w, u32 cmd) {
         } else if (normal && (st & (WS_MINIMIZE | WS_MAXIMIZE))) {
             w->style() &= ~(WS_MINIMIZE | WS_MAXIMIZE);
             if (w->have_normal) r = w->normal;
+            fit_screen(w, r);
             flags = (flags & ~3u) | 0x20;
+        } else if (w->tell_size && !minimize && !(st & (WS_MINIMIZE | WS_MAXIMIZE)) && fit_screen(w, r)) {
+            flags &= ~3u;
         }
         if (cmd == 4 || cmd == 8 || cmd == 7 || (!top && !(w->exstyle() & 0x40 /*WS_EX_MDICHILD*/))) flags |= 0x10;
     }
@@ -1294,6 +1329,12 @@ NTSYS(NtUserGetCPD) { return call_proc_handle(c, c.arg(2), (c.arg32(1) & 2) != 0
 
 // NtUserSetWindowLongPtr / NtUserSetWindowLong(hwnd, index, value, bAnsi) -> old value
 static u64 set_window_long(Call& c, Window* w, i32 index, u64 v, bool ptr, bool ansi) {
+    // 64-bit Windows rejects SetWindowLong (non-Ptr) on pointer-sized indices so a 32-bit call
+    // cannot truncate a 64-bit WndProc or handle; 32-bit WOW64 processes use 32-bit pointers.
+    if (!ptr && !g_wow && (index == -4 || index == -6 || index == -8 || index == -21)) {
+        set_last_error(c, 1413);  // ERROR_INVALID_INDEX
+        return 0;
+    }
     u64 old = 0;
     switch (index) {
     case -4: {  // GWLP_WNDPROC

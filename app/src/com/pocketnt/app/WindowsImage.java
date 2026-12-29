@@ -38,15 +38,15 @@ final class WindowsImage {
     /** Another one takes a line here, from Microsoft's catalogue (docs/windows-image.md), and a run of scripts/test_language.sh. */
     static final WindowsImage[] ALL = {
             new WindowsImage(VERSION, BUILD_26H2, "en", "English", "English", "a59019b7-e04b-4a43-8182-4b30dbd9e1f2", "en-us", 6439436127L,
-                    "72a1aa95966f4b077f97a048dcdbdc09166a9bb0b8a43effd384f3976783c77a", "ce3a21e81870f04c3a1513720945b02568165668"),
+                    "72a1aa95966f4b077f97a048dcdbdc09166a9bb0b8a43effd384f3976783c77a", "215df904092c17b0163b94b1d229f285fd09c092"),
             new WindowsImage(VERSION, BUILD_26H2, "zh", "简体中文", "Chinese-Simplified", "46ffa33a-ee7f-4ca7-83c8-1505e8816c76", "zh-cn", 6661209114L,
-                    "b67c917daca0104ec1c01e35048f569026539d7f4ed082997d9200b7b055a795", "ba78411af7992462e79a5b2fc803c870c1cc4e9e"),
+                    "b67c917daca0104ec1c01e35048f569026539d7f4ed082997d9200b7b055a795", "4d15dd8ad1ef6b996fe770ef08284e8205508275"),
             new WindowsImage(VERSION, BUILD_26H2, "cs", "Čeština", "Czech", "d92b1ee1-4bbe-4281-b9b6-004e64028c81", "cs-cz", 6340174013L,
                     "e974ab13e42a1ede215644d3866fb3496e52dc906269337e0bc3b2af6393d08e", null),
             new WindowsImage(VERSION, BUILD_26H2, "de", "Deutsch", "German", "a5341bd8-e05a-461c-931a-7191a97b8cff", "de-de", 6469342677L,
                     "f3edbd771e9999ba9ad546b6f67d8064c3f1275866fad9bdcbcd770a0b09d082", null),
             new WindowsImage(VERSION, BUILD_26H2, "es", "Español", "Spanish", "c28d1a93-6df8-48e5-b904-a8d0d7d6aa4f", "es-es", 6472373109L,
-                    "ac16534403a3ffd83823090d0eed03b4f7db6ee8ea6d0fe9c90bb344603a97ac", "02c65f012f326a846a98e04ec2572cee52bbc512"),
+                    "ac16534403a3ffd83823090d0eed03b4f7db6ee8ea6d0fe9c90bb344603a97ac", "174cd1b8e1a9ed4d38221850d11f448d3180c656"),
             new WindowsImage(VERSION, BUILD_26H2, "fr", "Français", "French", "5957d0b6-ace4-4fb7-91d8-030be41ec3dc", "fr-fr", 6489542634L,
                     "a5df3a17177b51e7448dd14daa98b5a2e471bd10355f49e9c50106ebb4e72323", null),
             new WindowsImage(VERSION, BUILD_26H2, "it", "Italiano", "Italian", "b493fa05-4ff4-48d3-8b3c-c64d9caabaf0", "it-it", 6374838915L,
@@ -190,8 +190,11 @@ final class WindowsImage {
         boolean at(long done, long total, boolean waiting);
     }
 
+    /** For so long without anything new it tries again by itself. */
+    private static final long PATIENCE = 30 * 60_000_000_000L;
+
     /** Downloads what is missing. The file stays pending, which other apps do not see, until it is checked. */
-    Uri download(Context ctx, Progress progress) throws IOException, InterruptedException {
+    Uri download(Context ctx, Flow flow, Progress progress) throws IOException, InterruptedException {
         Uri file = find(ctx, true);
         if (file == null) {
             ContentValues v = new ContentValues();
@@ -206,10 +209,12 @@ final class WindowsImage {
             if (f == null) throw new IOException(FOLDER);
             long at = f.getStatSize(), moved = System.nanoTime();
             if (at > size) at = 0;
-            while (at < size) {
+            for (int fails = 0; at < size; fails++) {
                 if (!progress.at(at, size, false)) throw new InterruptedException();
                 final long before = at;
                 try {
+                    // Away from the Wi-Fi it began with, the mobile network would take over, unasked.
+                    if (!flow.paid && Flow.metered(ctx)) throw new IOException("metered");
                     at = fetch(f, at, progress);
                 } catch (Gone | Full e) {
                     throw e;
@@ -217,13 +222,20 @@ final class WindowsImage {
                     Log.i(Kernel.TAG, "download: " + e);
                     at = Math.min(f.getStatSize(), size);
                 }
-                if (at > before) moved = System.nanoTime();
+                if (at > before) {
+                    moved = System.nanoTime();
+                    fails = 0;
+                }
                 if (at >= size) break;
-                if (System.nanoTime() - moved > 180e9) throw new NoConnection();
-                for (int i = 0; i < 15; i++) {
+                if (System.nanoTime() - moved > PATIENCE) throw new NoConnection();
+                // 3 seconds, then longer, up to 30; at once when there is a connection again, or the user says so.
+                boolean online = Flow.online(ctx);
+                for (int i = 0, n = Math.min(150, 15 << Math.min(fails, 4)); i < n && !flow.now; i++) {
                     if (!progress.at(at, size, true)) throw new InterruptedException();
                     Thread.sleep(200);
+                    if (i % 5 == 4 && online != (online = Flow.online(ctx)) && online) break;
                 }
+                flow.now = false;
             }
             f.getFileDescriptor().sync();
         }

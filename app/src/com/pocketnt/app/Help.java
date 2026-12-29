@@ -30,23 +30,29 @@ final class Help {
                 Toast.makeText(a, R.string.gpu_next_start, Toast.LENGTH_LONG).show();
             });
         }
+        names.add(a.getString(R.string.kept_title));
+        does.add(() -> Kept.show(a));
         names.add(a.getString(R.string.help_updates, Updates.version(a)));
         does.add(() -> Updates.lookNow(a));
         names.add(a.getString(R.string.help_discord));
         does.add(() -> open(a, DISCORD));
         names.add(a.getString(R.string.help_telegram));
         does.add(() -> open(a, TELEGRAM));
+        names.add(a.getString(R.string.about));
+        does.add(() -> About.show(a));
         new AlertDialog.Builder(a).setTitle(R.string.help)
                 .setItems(names.toArray(new CharSequence[0]), (d, i) -> does.get(i).run())
                 .setNegativeButton(R.string.close, null).show();
     }
 
-    /** Opens a web page in the browser, or the app that has it. */
-    static void open(Activity a, String page) {
+    /** Opens a web page in the browser, or the app that has it. False if there is none. */
+    static boolean open(Activity a, String page) {
         try {
             a.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(page)));
+            return true;
         } catch (ActivityNotFoundException e) {
             Toast.makeText(a, a.getString(R.string.error_no_browser, page), Toast.LENGTH_LONG).show();
+            return false;
         }
     }
 }

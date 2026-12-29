@@ -186,6 +186,7 @@ void parts(Entry& root, const Node& image, const std::string& lang, std::span<co
 }
 
 // What 32-bit programs need beside the rest. It is added to a root made without it.
+// The app knows this part by a number (WindowsImage.java), which changes with it: scripts/check_images.py --x86 says the new one.
 constexpr const char* kX86Parts[] = {"Windows/SysWOW64/en-US", "Windows/SysWOW64/{lang}", "Windows/SysWOW64/WindowsPowerShell", "Windows/SysWOW64/wbem",
                                      "Windows/Microsoft.NET/Framework", "Windows/Microsoft.NET/assembly/GAC_32", "Windows/assembly/GAC_32",
                                      "Program Files (x86)/Common Files", "Windows/UUS/x86"};

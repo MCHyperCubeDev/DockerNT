@@ -267,11 +267,12 @@ run)
         end_public || { note "What was done while this was public could not be undone. It stays."; rm -rf "$root.pristine"; }
     fi
     system=$root/Windows/System32
-    cp --preserve=timestamps "$here/pntshell.exe" "$here/pntaudio.dll" "$here/pntd3d.dll" "$system/"  # those of this version
+    cp --preserve=timestamps "$here/pntshell.exe" "$here/pntaudio.dll" "$here/pntd3d.dll" "$here/pntsxs.dll" "$system/"  # those of this version
     narrow=$root/Windows/SysWOW64
     cp --preserve=timestamps "$here/pntshell.exe" "$narrow/"
     cp --preserve=timestamps "$here/pntaudio32.dll" "$narrow/pntaudio.dll"
     cp --preserve=timestamps "$here/pntd3d32.dll" "$narrow/pntd3d.dll"
+    cp --preserve=timestamps "$here/pntsxs32.dll" "$narrow/pntsxs.dll"
     ln -sfn "$here/pocketnt" "$data/pocketnt"
     ln -sfn "$here/pntgpu" "$data/pntgpu"
     secrets_of_page

@@ -98,6 +98,8 @@ struct Fault {
     bool stood = false;  // while the kernel did an instruction's work
 };
 void resume_stand(const Fault& f);             // does not return if the kernel was doing an instruction's work
+// The kernel itself reads or writes where the program has no memory. true: that instruction is done, as if there were zeros.
+bool pass_over(ucontext_t* uc, u64 addr);
 bool take_over(ucontext_t* uc, Fault& f);      // true: the program can go on
 u64 access_kind(const ucontext_t* uc, const Fault& f);  // 0 read, 1 write, 8 execute
 bool trap(ucontext_t* uc, const Fault& f, ExceptionRecord& rec);  // a breakpoint and the like. true: go on
