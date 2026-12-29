@@ -50,6 +50,28 @@ try {
   await until('Notepad fills its tab', notepad, async () => { const l = await look(notepad); return l.white > 0.7 && l.size === '1100x700'; });
   await notepad.waitForTimeout(1500);
   console.log(`"${await notepad.title()}" at ${new URL(notepad.url()).pathname}`);
+  // The browser can install both, with the icons that Windows has of them.
+  for (const [page, what] of [[list, 'list'], [notepad, 'notepad']])
+    await until(`the ${what} can be installed`, page, async () => {
+      const cdp = await context.newCDPSession(page), {installabilityErrors} = await cdp.send('Page.getInstallabilityErrors'), {data} = await cdp.send('Page.getAppManifest');
+      await cdp.detach();
+      const why = installabilityErrors.map(e => e.errorId).filter(e => e !== 'in-incognito'), manifest = JSON.parse(data || '{}');
+      console.log(`${manifest.name}: ${manifest.start_url} ${why}`);
+      if (why.length || !manifest.icons) return false;
+      const icon = await context.newPage();
+      await icon.setViewportSize({width: 512, height: 512});
+      const answer = await icon.goto(new URL(manifest.icons[1].src, page.url()).href);
+      await picture(icon, `installed-${what}`);
+      const colours = !answer.ok() ? 0 : await icon.evaluate(async () => {
+        const c = new OffscreenCanvas(512, 512).getContext('2d');
+        c.drawImage(document.images[0], 0, 0);
+        return new Set(new Uint32Array(c.getImageData(0, 0, 512, 512).data.buffer)).size;
+      });
+      await icon.close();
+      console.log(`its icon: ${answer.status()}, ${colours} colours`);
+      return colours > 3;
+    });
+  await notepad.bringToFront();
   await notepad.mouse.click(500, 300);
   await notepad.keyboard.type('Hello from a tab of its own. ', {delay: 40});
   await notepad.waitForTimeout(1500);

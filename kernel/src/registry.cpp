@@ -1547,6 +1547,8 @@ void registry_init(const std::string& root, const std::u16string& user_sid) {
     // Its last window takes the browser with it: a phone has no memory to spare for some forty processes in waiting.
     set_dword(*edge, u"BackgroundModeEnabled", 0);
     set_dword(*edge, u"StartupBoostEnabled", 0);
+    // It stops drawing a window that another one covers. Where each window is shown by itself all are in the same place, and seen.
+    set_dword(*edge, u"WindowOcclusionEnabled", 0);
     set_sz(ensure(ensure(*edge, u"WebView2", false), u"AdditionalBrowserArguments", false), u"*", u"--disable-features=RendererAppContainer");
     // The image has WebView2, with which programs show pages, in a folder of its own, with the same files as Edge. We install
     // Edge's only (setup/main.cpp), and WebView2 does not start from there: it gets a folder of links to them. One link for
@@ -1589,6 +1591,7 @@ void registry_init(const std::string& root, const std::u16string& user_sid) {
     set_dword(*chrome, u"DefaultBrowserSettingEnabled", 0);
     set_dword(*chrome, u"RendererAppContainerEnabled", 0);
     set_dword(*chrome, u"BackgroundModeEnabled", 0);
+    set_dword(*chrome, u"WindowOcclusionEnabled", 0);
 
     // What Windows writes here as it starts. Installers read it to choose their files, letter by letter.
     RegNode* vars = system.get();

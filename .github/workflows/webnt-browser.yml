@@ -51,6 +51,7 @@ jobs:
           node tests/x64/desktop/direct.mjs build/browser-tool
           node tests/x64/desktop/udp.mjs build/browser-tool
           node tests/x64/desktop/apps.mjs build/browser-tool
+          node tests/x64/desktop/apps_gpu.mjs build/browser-tool
           node tests/x64/desktop/taskbar.mjs build/browser-tool
           node tests/x64/webgpu/late.mjs build/browser-tool
           node tests/x64/webgpu/phone.mjs build/browser-tool

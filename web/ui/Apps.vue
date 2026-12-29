@@ -25,7 +25,8 @@ const found = computed(() => {
   return (programs.value ?? []).filter(p => p.name.toLowerCase().includes(words));
 });
 const again = () => location.reload();
-const desktop = () => { location.href = '/'; };
+const options = location.search;  // of the address (?gpu=0), for the pages that this one opens, too
+const desktop = () => { location.href = `/${options}`; };
 const shut = id => socket.send(`close ${id}`);
 </script>
 
@@ -54,7 +55,7 @@ const shut = id => socket.send(`close ${id}`);
       <h2>{{ text('Open', '已打开') }}</h2>
       <ul>
         <li v-for="w in windows" :key="w.id">
-          <a :href="`/app/${w.id}`" target="_blank" rel="opener" :title="w.title">
+          <a :href="`/app/${w.id}${options}`" target="_blank" rel="opener" :title="w.title">
             <img v-if="w.icon" :src="w.icon" alt=""><i v-else />
             <span>{{ w.title }}</span>
             <span v-if="w.open" class="soft">{{ text('in a tab', '在标签页中') }}</span>
@@ -71,7 +72,7 @@ const shut = id => socket.send(`close ${id}`);
       <p v-if="!programs && !ended" class="soft wait"><ProgressRing :IsActive="true" Width="20" Height="20" MinWidth="20" MinHeight="20" />{{ text('Reading the Start menu…', '正在读取开始菜单…') }}</p>
       <p v-else-if="programs && !found.length" class="soft">{{ text('No program has this name.', '没有找到这个程序。') }}</p>
       <div class="grid">
-        <a v-for="p in found" :key="p.id" :href="`/app/start/${p.id}`" target="_blank" rel="opener" :title="p.name">
+        <a v-for="p in found" :key="p.id" :href="`/app/start/${p.id}${options}`" target="_blank" rel="opener" :title="p.name">
           <img v-if="p.icon" :src="p.icon" alt=""><i v-else />
           <span>{{ p.name }}</span>
         </a>

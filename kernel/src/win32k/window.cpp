@@ -1006,6 +1006,11 @@ bool set_window_pos(Call& c, Window* w, u64 hafter, i32 x, i32 y, i32 cx, i32 cy
         if (flags & 0x2) { wp.x = cur.left; wp.y = cur.top; }
         x = wp.x; y = wp.y; cx = wp.cx; cy = wp.cy;
     }
+    if (fills_view(w)) {  // Chromium goes to the work area when that changes, and leaves room for a taskbar that is not there
+        const Rect r = rect_in_view(w);
+        x = r.left; y = r.top; cx = r.width(); cy = r.height();
+        flags &= ~3u;
+    }
     cx = std::clamp(cx, 0, 32767);
     cy = std::clamp(cy, 0, 32767);
     bool top = w->top_level();
