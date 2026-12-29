@@ -39,6 +39,9 @@ the windows are on it as they were. Behind the list is the desktop's wallpaper, 
   Allow pop-ups for this address to have them open at once.
 - In tabs programs are drawn by the server's processor, not by your graphics card. Edge and Chrome are faster on the desktop.
 
+A touch screen is a touch screen to Windows too: programs get up to ten fingers. Older programs that ask for WM_TOUCH or WM_GESTURE
+get clicks and the wheel.
+
 ## The graphics card
 
 Programs that use Direct3D 11, such as Edge and Chrome, draw with the graphics card of the computer whose browser shows the desktop,
