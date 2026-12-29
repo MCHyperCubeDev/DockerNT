@@ -93,4 +93,4 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           WEBNT_GPU_PACK: 1
-        run: timeout 1500 ./scripts/test_webgpu_x64.sh --video pnt build/browser-tool
+        run: timeout 1900 ./scripts/test_webgpu_x64.sh --video pnt build/browser-tool

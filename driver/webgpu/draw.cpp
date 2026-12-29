@@ -219,8 +219,17 @@ struct Ahead {
     u32 presents = 0, drawn = 0;
     u32 beats = 0;
     Clock::time_point beat;
-    double quickest[2] = {1e9, 1e9};  // seconds, in this span of time and in the one before
-    Clock::time_point since, cut;
+    struct Quickest {  // answer, in seconds: in this span of time and in the one before
+        double now = 1e9, before = 1e9;
+        Clock::time_point since;
+        void came(double took, Clock::time_point at, std::chrono::seconds span) {
+            if (at - since > span) before = now, now = took, since = at;
+            now = std::min(now, took);
+        }
+        double least() const { return std::min(now, before); }
+    } lately, nearest;  // in few seconds, and in a minute: what waits longer and longer is not taken for a longer way there
+    Clock::time_point cut;
+    static constexpr double kLate = .25;
     double room = 1;  // how much of what the way there takes may be used
 
     void went(u32 submission, size_t size, bool present, bool draws) {
@@ -233,20 +242,20 @@ struct Ahead {
             const Sent& s = sent.front();
             bytes -= s.bytes, presents -= s.present, drawn -= s.draws;
             const double took = std::chrono::duration<double>(now - s.when).count();
-            if (now - since > std::chrono::seconds(5)) quickest[1] = quickest[0], quickest[0] = took, since = now;
-            quickest[0] = std::min(quickest[0], took);
-            // Later than the way there needs: something waits on it, and more of that would only wait too.
-            if (took > std::min(quickest[0], quickest[1]) + .08) {
-                if (now - cut > std::chrono::duration<double>(took)) room = std::max(.2, room * .75), cut = now;  // once for all that were on the way
-            } else {
-                room = std::min(1.1, room + .01);
-            }
+            lately.came(took, now, std::chrono::seconds(5));
+            nearest.came(took, now, std::chrono::seconds(30));
+            // Later than the way there needs: something waits on it, and more of that would only wait too. But lines are uneven, and
+            // some pictures are much bigger than others: that alone must not cost pictures.
+            if (took <= nearest.least() + kLate) room = std::min(1.1, room + .05);
+            // If all is that late for seconds, though little is on its way, then the way itself has become longer.
+            else if (room <= .2 && lately.least() > nearest.least() + kLate) nearest = lately, room = 1;
+            else if (now - cut > std::chrono::duration<double>(took)) room = std::max(.2, room * .75), cut = now;  // once for all that were on the way
         }
     }
     bool too_far(u32 times) const {
-        // With a video it may be more: too few pictures would be seen of one, from far away.
-        const double way = std::min({quickest[0], quickest[1], 1.});
-        const u32 hertz = std::clamp(u32(g_header->hertz), 60u, 120u), more = quickest[0] > 1e8 ? 0 : u32(way * hertz * room);
+        // It is a little more, so that pictures go on when an answer comes late. With a video nobody waits for one.
+        const double way = std::min(nearest.least() + (plays() ? .2 : .1), 1.);
+        const u32 hertz = std::clamp(u32(g_header->hertz), 60u, 120u), more = lately.now > 1e8 ? 0 : u32(way * hertz * room);
         return drawn > (6 + more * 6) * times || presents > (2 + more) * times || (bytes > (4u << 20) * times && sent.size() > 1);
     }
     // Who waits for the display draws less often when told so, and is stopped only when that does not help. A video wants to be asked
@@ -255,7 +264,7 @@ struct Ahead {
     Clock::time_point video;
     bool plays() const { return Clock::now() - video < std::chrono::seconds(1); }
     // The program goes on with the display's next picture after that: of 60 a second, 10 makes 30, and 40 makes 20.
-    void tell() const { behind(!too_far(1) ? 0 : !plays() ? 200 : too_far(2) ? 40 : 10); }
+    void tell() const { behind(!too_far(1) ? 0 : !too_far(2) ? 10 : plays() ? 40 : 200); }
     bool hold() {
         tell();
         if (g_header->beats != beats) beats = g_header->beats, beat = Clock::now();
