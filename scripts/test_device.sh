@@ -129,6 +129,8 @@ else
     echo "zig is not installed: the graphics and gpu tests use the programs that are on the device, if any"
 fi
 
+native=ARM64
+[[ $(adb shell uname -m) != x86_64 ]] || native=AMD64
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 pass=0 fail=0
@@ -146,7 +148,8 @@ for n in "${names[@]}"; do
             echo "recorded $n"
             break
         fi
-        if diff -a -u "tests/guest/$n.expected" "$tmp/$n.out" >"$tmp/$n.diff"; then
+        # The files are from a phone. Windows names the computer's processor, whatever a program is made for.
+        if diff -a -u --label "$n.expected" <(sed "s/ARM64\$/$native/" "tests/guest/$n.expected") "$tmp/$n.out" >"$tmp/$n.diff"; then
             pass=$((pass + 1))
             echo "ok   $n${REPEAT:+ #$r}"
         else

@@ -79,7 +79,9 @@ jobs:
           sudo sysctl -q -w kernel.core_pattern=/tmp/core.%p
           ./scripts/test_x64_x86.sh pnt console
       - name: The kernel's tests as 32-bit programs
-        run: BASELINE=1 ./scripts/test_x64_x86.sh pnt guest
+        run: |
+          sudo prlimit --pid $$ --nice=40
+          BASELINE=1 ./scripts/test_x64_x86.sh pnt guest
       - name: On the desktop
         run: |
           export WEBNT_PASSWORD=$(openssl rand -hex 12)
