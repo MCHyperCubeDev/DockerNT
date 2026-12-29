@@ -28,7 +28,8 @@ static u8* cpu_area(void) {
 static __attribute__((noreturn)) void run_x86(u8* c) {
     if (((u64)c & 15) != 4 || *(u16*)(c - 2) != 0x14C || *(u32*)(c + 0xBC) != 0x23) end(0xE0000009);
     u64 frame[5] = {*(u32*)(c + 0xB8), 0x23, *(u32*)(c + 0xC0), *(u32*)(c + 0xC4), 0x2B};
-    __asm__ volatile("movl $0x53, %%ecx\n movw %%cx, %%fs\n"  // which only Windows has
+    __asm__ volatile("movl $0x2B, %%ecx\n movw %%cx, %%gs\n"  // which takes the TEB away
+                     "movl $0x53, %%ecx\n movw %%cx, %%fs\n"  // which only Windows has
                      "leaq -0x100(%%rsp), %%rcx\n andq $-16, %%rcx\n movq %%rcx, %%gs:0x1480\n"
                      "movq %0, %%rsp\n iretq" ::"r"(frame), "a"(*(u32*)(c + 0xB0)), "b"(*(u32*)(c + 0xA4)) : "rcx", "memory");
     __builtin_unreachable();

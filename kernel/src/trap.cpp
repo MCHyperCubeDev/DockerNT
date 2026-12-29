@@ -283,9 +283,20 @@ struct Thread::Callout {
     NTSTATUS status = 0;
 };
 
-constexpr size_t kAltStack = 512 * 1024;
+constexpr size_t kAltStack = 512 * 1024;  // enter_regs.S knows it, too
 
-static void set_signal_stack(void* p) {
+// Aligned to its size, so that code running on it finds where it begins.
+static void* new_signal_stack() {
+    void* p = mmap(nullptr, 2 * kAltStack, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (p == MAP_FAILED) return nullptr;
+    const u64 from = reinterpret_cast<u64>(p), at = align_up(from, kAltStack);
+    if (at != from) munmap(p, at - from);
+    munmap(reinterpret_cast<void*>(at + kAltStack), from + kAltStack - at);
+    return reinterpret_cast<void*>(at);
+}
+
+static void set_signal_stack(void* p, u64 teb) {
+    *static_cast<u64*>(p) = teb;  // for pn_signal
     stack_t ss{};
     ss.ss_sp = p;
     ss.ss_size = kAltStack;
@@ -302,8 +313,8 @@ NTSTATUS user_callback(Call& c, u32 api, const void* in, u32 len, std::vector<u8
     // that is running now was entered with its stack disarmed (SS_AUTODISARM), which is
     // what lets us register another; its sigreturn brings its own back.
     while (th->callout_stacks.size() <= depth) {
-        void* p = mmap(nullptr, kAltStack, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (p == MAP_FAILED) return st::NO_MEMORY;
+        void* p = new_signal_stack();
+        if (!p) return st::NO_MEMORY;
         th->callout_stacks.push_back(p);
     }
     arch::Start start;
@@ -316,7 +327,7 @@ NTSTATUS user_callback(Call& c, u32 api, const void* in, u32 len, std::vector<u8
     u32 locked = win32k::user_unlock_all();  // user code runs without the user lock
     ucontext_t* call = th->in_call.exchange(nullptr);  // it is in its program for as long
     if (sigsetjmp(co.back, 1) == 0) {
-        set_signal_stack(th->callout_stacks[depth]);
+        set_signal_stack(th->callout_stacks[depth], th->teb);
         arch::enter(start);
     }
     ENTER_HOST();
@@ -333,8 +344,8 @@ u64 guest_call(Call& c, u64 fn, std::initializer_list<u64> args) {
     size_t depth = th->callouts.size();
     if (depth >= 64) return 0;
     while (th->callout_stacks.size() <= depth) {
-        void* p = mmap(nullptr, kAltStack, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (p == MAP_FAILED) return 0;
+        void* p = new_signal_stack();
+        if (!p) return 0;
         th->callout_stacks.push_back(p);
     }
     arch::Start start;
@@ -345,7 +356,7 @@ u64 guest_call(Call& c, u64 fn, std::initializer_list<u64> args) {
     th->callouts.push_back(&co);
     u32 locked = win32k::user_unlock_all();  // user code runs without the user lock
     if (sigsetjmp(co.back, 1) == 0) {
-        set_signal_stack(th->callout_stacks[depth]);
+        set_signal_stack(th->callout_stacks[depth], th->teb);
         arch::enter(start);
     }
     ENTER_HOST();
@@ -669,9 +680,9 @@ void trap_init() {
 }
 
 void trap_thread_init(Thread* th) {
-    void* p = mmap(nullptr, kAltStack, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (p == MAP_FAILED) fatal("no memory for a signal stack");
-    set_signal_stack(p);
+    void* p = new_signal_stack();
+    if (!p) fatal("no memory for a signal stack");
+    set_signal_stack(p, th->teb);
     th->altstack = p;
     sigset_t all;
     sigemptyset(&all);

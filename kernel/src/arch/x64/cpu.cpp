@@ -161,6 +161,8 @@ namespace {
 constexpr u8 kFsUsed = 1, kFsBase = 2, kFsNoLdt = 4;  // pn_fs_mode; kFsBase: the processor lets programs set the base
 // What enter_regs.S takes from the thread's memory, behind the 32-bit TEB.
 constexpr u32 kFsTeb = 0x3FE0, kFsSelector = 0x3FE8, kFsHost = 0x3FF0;
+constexpr u32 kFsLost = 0x3FF8;  // a byte: the program had loaded FS or GS with something else, and the signal put it right
+thread_local u64 t_teb = 0;
 std::mutex g_ldt_mu;
 std::vector<bool> g_ldt;
 
@@ -177,6 +179,7 @@ bool set_descriptor(u32 entry, u64 base) {
 void own_teb(u64 teb) {
     if (syscall(SYS_arch_prctl, ARCH_SET_GS, teb) != 0) fatal("cannot set the TEB");
     if (!g_wow) return;
+    t_teb = teb;
     asm("movq %%fs:0, %0" : "=r"(*gp<u64>(teb + kFsHost)));
     *gp<u64>(teb + kFsTeb) = teb + kWowTeb;
     std::lock_guard lk(g_ldt_mu);
@@ -461,6 +464,13 @@ bool privileged(const u8* p) {
 void resume_stand(const Fault&) {}  // no instruction's work is done here
 
 bool take_over(ucontext_t* uc, Fault& f) {
+    // Windows has the TEBs in its descriptor table, Linux nothing: after a load of FS or GS the next use fails. Both are right again.
+    if (g_wow && f.sig == SIGSEGV && t_teb && std::exchange(*gp<u8>(t_teb + kFsLost), 0) && AddressSpace::get().readable(pc(uc), 4)) {
+        const u8* p = gp<u8>(pc(uc));
+        for (int i = 0; i < 4; ++i)
+            if (p[i] == 0x64 || p[i] == 0x65) return true;
+            else if (p[i] != 0x66 && p[i] != 0xF0 && p[i] != 0xF2 && p[i] != 0xF3) break;
+    }
     if (f.sig != SIGSEGV || f.code != kFromKernel) return false;
     const u64 at = pc(uc);
     if (!AddressSpace::get().readable(at, 3)) return false;
