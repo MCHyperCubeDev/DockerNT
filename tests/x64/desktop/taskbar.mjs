@@ -56,6 +56,11 @@ try {
   const colour = n => previews.nth(n).locator('canvas').evaluate(c => c.width > 9 ? [...c.getContext('2d').getImageData(c.width >> 1, c.height * 3 >> 2, 1, 1).data].slice(0, 3).join() : '');
   await until('what the session says they look like', async () => await colour(0) === '243,119,243' && await colour(1) === '224,119,240');
   await shot('previews');
+  // One that has been minimized since before the page was there, with what Windows kept.
+  await program(3).hover();
+  await until('a picture of a minimized window', async () => await previews.count() === 1 && await colour(0) === '48,119,80');
+  await program(0).hover();
+  await until('and of the others again', async () => await previews.count() === 2);
   let from = told.length;
   await previews.nth(1).click();
   await until('a click on it brings the window', said(from, 'U 2 102\n'));
