@@ -21,11 +21,11 @@ dockerNT es un núcleo NT en modo usuario: responde a las llamadas al sistema de
 - **Tres orígenes de Windows.** La descarga de Microsoft, el Windows de tu equipo (solo se lee) o tu archivo ISO, ESD o WIM.
 - **No incluye archivos de Microsoft.** Necesitas una licencia de Windows 11.
 
-**En la versión de desarrollo, para la próxima publicación:** página de ajustes, relé TURN y elección entre UDP y TCP, menos calidad antes que menos fotogramas en redes débiles, y órdenes de dibujo como experimento.
+Página de ajustes, relé TURN y elección entre UDP y TCP, menos calidad antes que menos fotogramas en redes débiles, y órdenes de dibujo como experimento.
 
-| Una pestaña por programa | Ajustes (próxima versión) |
+| Una pestaña por programa | Ajustes |
 | --- | --- |
-| ![Una pestaña por programa](../images/programs.jpg) | ![Ajustes (próxima versión)](../images/settings.jpg) |
+| ![Una pestaña por programa](../images/programs.jpg) | ![Ajustes](../images/settings.jpg) |
 
 | Edge | Bola flotante |
 | --- | --- |
@@ -35,7 +35,7 @@ Probado hasta ahora: Edge, Chrome, Explorador, Bloc de notas, Administrador de t
 
 ## Instalación
 
-Necesitas un procesador x64, 4 GB de memoria y unos 15 GB libres. Descarga `dockernt-1.0.1-x64.zip` de las [versiones publicadas](https://github.com/MCHyperCubeDev/DockerNT/releases) y descomprímelo.
+Necesitas un procesador x64, 4 GB de memoria y unos 15 GB libres. Descarga `dockernt-1.0.2-x64.zip` de las [versiones publicadas](https://github.com/MCHyperCubeDev/DockerNT/releases) y descomprímelo.
 
 ### Windows
 
@@ -55,7 +55,7 @@ bash dockernt.sh --direct   # sin Docker
 ```sh
 docker run -d --name dockernt -p 127.0.0.1:8080:8080 -v dockernt:/data \
   --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges \
-  -e DOCKERNT_PASSWORD='...' ghcr.io/mchypercubedev/dockernt:1.0.1
+  -e DOCKERNT_PASSWORD='...' ghcr.io/mchypercubedev/dockernt:1.0.2
 ```
 
 Después abre <http://127.0.0.1:8080>.
@@ -64,7 +64,7 @@ Después abre <http://127.0.0.1:8080>.
 
 | Campo | Valor |
 | --- | --- |
-| Imagen | `ghcr.io/mchypercubedev/dockernt:1.0.1` |
+| Imagen | `ghcr.io/mchypercubedev/dockernt:1.0.2` |
 | Puerto | `8080` (HTTP y WebSocket) |
 | Carpeta de datos | `/data`, 15 GB |
 | Memoria | 4 GB |
@@ -86,7 +86,6 @@ Abre la dirección de la aplicación, inicia sesión y elige la descarga. Si el 
 
 - No hay aplicaciones de la Store, y Direct3D 12 no usa la tarjeta gráfica; la grabación de sonido queda en silencio.
 - El dibujo por WebGPU se prueba con un adaptador por software; en tarjetas reales y móviles se ha probado poco.
-- En 1.0.1 el vídeo puede ir a saltos cuando se usa UDP: añade `?udp=0` a la dirección.
 - Dentro no se imponen los límites de seguridad propios de Windows, como los permisos de archivos. No abras nada en lo que no confíes. Sin Docker, los programas pueden acceder a tus archivos; con Docker, solo a los del contenedor.
 
 ## Recomendado: WinUIonWeb

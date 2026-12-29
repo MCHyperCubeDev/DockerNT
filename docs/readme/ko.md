@@ -21,11 +21,11 @@ dockerNT는 사용자 모드 NT 커널입니다. Windows 자체 DLL의 시스템
 - **Windows 원본 세 가지.** Microsoft 다운로드, 내 컴퓨터의 Windows(읽기만), 또는 ISO·ESD·WIM 파일.
 - **Microsoft 파일은 포함되지 않습니다.** Windows 11 라이선스가 필요합니다.
 
-**개발 버전에 있고 다음 릴리스에 포함:** 설정 페이지, TURN 중계와 UDP/TCP 선택, 약한 회선에서 프레임보다 화질을 먼저 낮추기, 실험 기능인 그리기 명령 전송.
+설정 페이지, TURN 중계와 UDP/TCP 선택, 약한 회선에서 프레임보다 화질을 먼저 낮추기, 실험 기능인 그리기 명령 전송.
 
-| 프로그램마다 탭 | 설정(다음 릴리스) |
+| 프로그램마다 탭 | 설정 |
 | --- | --- |
-| ![프로그램마다 탭](../images/programs.jpg) | ![설정(다음 릴리스)](../images/settings.jpg) |
+| ![프로그램마다 탭](../images/programs.jpg) | ![설정](../images/settings.jpg) |
 
 | Edge | 플로팅 볼 |
 | --- | --- |
@@ -35,7 +35,7 @@ dockerNT는 사용자 모드 NT 커널입니다. Windows 자체 DLL의 시스템
 
 ## 설치
 
-x64 프로세서, 메모리 4 GB, 약 15 GB의 여유 공간이 필요합니다. [릴리스](https://github.com/MCHyperCubeDev/DockerNT/releases)에서 `dockernt-1.0.1-x64.zip`을 받아 압축을 풉니다.
+x64 프로세서, 메모리 4 GB, 약 15 GB의 여유 공간이 필요합니다. [릴리스](https://github.com/MCHyperCubeDev/DockerNT/releases)에서 `dockernt-1.0.2-x64.zip`을 받아 압축을 풉니다.
 
 ### Windows
 
@@ -55,7 +55,7 @@ bash dockernt.sh --direct   # Docker 없이 실행
 ```sh
 docker run -d --name dockernt -p 127.0.0.1:8080:8080 -v dockernt:/data \
   --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges \
-  -e DOCKERNT_PASSWORD='...' ghcr.io/mchypercubedev/dockernt:1.0.1
+  -e DOCKERNT_PASSWORD='...' ghcr.io/mchypercubedev/dockernt:1.0.2
 ```
 
 그런 다음 <http://127.0.0.1:8080>을 엽니다.
@@ -64,7 +64,7 @@ docker run -d --name dockernt -p 127.0.0.1:8080:8080 -v dockernt:/data \
 
 | 항목 | 값 |
 | --- | --- |
-| 이미지 | `ghcr.io/mchypercubedev/dockernt:1.0.1` |
+| 이미지 | `ghcr.io/mchypercubedev/dockernt:1.0.2` |
 | 포트 | `8080` (HTTP와 WebSocket) |
 | 데이터 폴더 | `/data`, 15 GB |
 | 메모리 | 4 GB |
@@ -86,7 +86,6 @@ docker run -d --name dockernt -p 127.0.0.1:8080:8080 -v dockernt:/data \
 
 - 스토어 앱은 실행되지 않고, Direct3D 12는 그래픽 카드를 쓰지 못합니다. 녹음은 무음입니다.
 - WebGPU 그리기는 주로 소프트웨어 어댑터로 시험했으며 실제 GPU와 휴대폰에서는 거의 시험하지 않았습니다.
-- 1.0.1에서는 UDP 연결 중 동영상이 끊길 수 있습니다. 주소에 `?udp=0`을 붙이세요.
 - 파일 권한 같은 Windows 자체의 보안 경계는 내부에서 강제되지 않습니다. 신뢰할 수 없는 것은 열지 마세요. 직접 실행하면 프로그램이 내 파일에 접근할 수 있고, Docker에서는 컨테이너 안만 접근합니다.
 
 ## 추천: WinUIonWeb

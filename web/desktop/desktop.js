@@ -442,6 +442,7 @@ function program(number) {
   worker.addEventListener('message', ({data}) => {
     if (data === 'shown') counted(number);
     if (data.ways) ways = data.ways;
+    if (data.lost) ++losses.times, losses.why = data.lost, say_who_draws();
     if (data !== 'ended') return;
     drawing.delete(worker);
     say_who_draws();
@@ -453,9 +454,10 @@ function program(number) {
 // For the ball over the desktop (web/ui/Ball.vue): why the graphics card does not draw, or for how many programs it does.
 let card = 'asking';
 const drawing = new Set();
+const losses = {times: 0, why: ''};  // of the graphics card, by itself: when the browser ran out of memory for example
 function say_who_draws(now = card) {
   card = now;
-  window.webntCard = {card, programs: drawing.size || (app?.helped ? 1 : 0)};
+  window.webntCard = {card, programs: drawing.size || (app?.helped ? 1 : 0), losses};
   dispatchEvent(new Event('webnt-card'));
 }
 
