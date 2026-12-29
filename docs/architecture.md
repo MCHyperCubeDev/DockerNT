@@ -362,7 +362,9 @@ first, and better when nothing else has changed for a while. Without that progra
 
 **Lines that are slow or lose packets.** Everything goes over TCP, because hosters pass nothing else on, and TCP stops for each lost
 packet. The gateway measures what the line carries (`Line`) and keeps only so much on the way that an answer to the mouse does not wait
-behind old pictures: first there are fewer pictures, then coarser ones. Messages of up to 4 KB, the keyboard's and the mouse's too, go
+behind old pictures. When pictures have to wait for that, photographs and what moves like a film become rougher, step by step: a lower
+JPEG quality, then half as many pixels across and down. Only at the end of that there are fewer pictures. They become better again when
+the line has room, and what no longer moves is sent well. Messages of up to 4 KB, the keyboard's and the mouse's too, go
 over a second connection as well when the server is far away (`Twin`). When the connection is lost, the page comes back by itself.
 
 **Pictures a second.** Programs are told the refresh rate of the user's screen, 60 to 120 (`H` in `win32k/host.cpp`), and `pntgpu`
@@ -428,7 +430,9 @@ goes with the pointer at once, over what was behind it, and one that is clicked 
 page under the pointer at once too (`scroll.js`): how far a turn goes is learned from the first one in each place, and what comes
 into view is empty until it is there. For windows drawn with the GPU the worker does that, which compares each picture with the
 one before. A window that was put away is shown as it was when its button on the taskbar is pressed; the shell tells where the buttons
-are (the window property `PntButton`). All of this is a guess, which the server's picture replaces when it comes, or after a round trip and a little more.
+are (the window property `PntButton`). All of this is a guess, which the server's picture replaces when it comes. The page asks
+the server something right after the mouse, and gives the guess up only when that was answered and nothing has happened for a while: on a
+busy line the answer comes as late as all else, and a window that was dragged must not jump back meanwhile.
 
 The same is done for a finger that scrolls, and for what rolls on after it was let go (`ahead.js`: finger). The page does what
 the kernel will make of the finger, from the same numbers. How far a program scrolls is learned apart from the wheel, and

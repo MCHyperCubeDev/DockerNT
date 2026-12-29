@@ -12,7 +12,7 @@
 //
 // The descriptor is of memory that the gateway puts pixels into (BGRX, as many a row as the part is wide). On descriptor 0 it asks, with
 // eight numbers of 32 bits: 1, x, y, width, height, the screen's width and height, how good photographs have to be at first: a JPEG
-// quality, or 0 when they may not lose anything.
+// quality, or 0 when they may not lose anything; 100 more: also with half as many pixels across and down.
 // Or 2 and how many tiles may be sent better now. Or 3: the browser has nothing of what was sent before, nor of what it was to keep. On descriptor 1 comes, except
 // after 3: how long the message is, 0 when there is nothing to send; whether there is more to send better later; the message.
 //
@@ -58,9 +58,12 @@ constexpr int kTile = 64;
 constexpr int kLevel = 3;        // of deflate
 constexpr int kFineQuality = 95;
 constexpr int kSettled = 3;      // times that it is asked for better ones that a tile has to stay as it is before it is sent better
-constexpr int kAcross = 16;      // tiles a row in a JPEG
+constexpr int kAcross = 16;      // tiles a row in a JPEG, when they are not a rectangle
 constexpr int kKept = 2048;      // tiles that the browser keeps, 16 KB each: desktop.js has the same number
 constexpr int kStays = 700;      // ms that a tile has to have been as it is, to be kept
+constexpr int kFilm = 250;       // ms: what changes again so soon is a film, also where it has few colors
+constexpr int kText = 24;        // colors that such a tile may have and still be sent as it is, when the line is slow
+constexpr int kUsual = 75;       // the quality below which the line is slow
 constexpr int kLittle = 512;     // pixels: where less is new, it is sent
 
 struct Tile {
@@ -316,11 +319,21 @@ struct Failure {
     jmp_buf back;
 };
 
+// How many tiles a row the JPEG has: as they are on the screen when they are a rectangle, so that nothing strange is next to one.
+int across_of(const std::vector<Tile>& tiles) {
+    const int wide = tiles.back().column - tiles.front().column + 1, high = tiles.back().row - tiles.front().row + 1;
+    if (wide > 0 && size_t(wide) * high == tiles.size() &&
+        std::all_of(tiles.begin(), tiles.end(), [&](const Tile& t) { return t.column >= tiles.front().column && t.column <= tiles.back().column; })) return wide;
+    return std::min<int>(kAcross, int(tiles.size()));
+}
+
 // All of these tiles as one picture. Where a tile ends at the screen's edge its last pixels are repeated. False: it was not possible.
 bool photograph(Pictures& s, const std::vector<Tile>& tiles, int quality, u8** data, unsigned long* bytes) {
-    const int across = std::min<int>(kAcross, int(tiles.size())), down = (int(tiles.size()) + across - 1) / across;
+    const int across = across_of(tiles), down = (int(tiles.size()) + across - 1) / across;
+    const int shrunk = quality > 100 ? 2 : 1;  // so many pixels across and down are one
+    quality -= shrunk > 1 ? 100 : 0;
     const bool fine = quality >= kFineQuality;
-    std::vector<u32> line(size_t(across) * kTile);
+    std::vector<u32> line(size_t(across) * kTile), other(shrunk > 1 ? line.size() : 0);
     jpeg_compress_struct j;
     Failure failure;
     j.err = jpeg_std_error(&failure.base);
@@ -331,8 +344,8 @@ bool photograph(Pictures& s, const std::vector<Tile>& tiles, int quality, u8** d
     }
     jpeg_create_compress(&j);
     jpeg_mem_dest(&j, data, bytes);
-    j.image_width = JDIMENSION(across * kTile);
-    j.image_height = JDIMENSION(down * kTile);
+    j.image_width = JDIMENSION(across * kTile / shrunk);
+    j.image_height = JDIMENSION(down * kTile / shrunk);
     j.input_components = 4;
     j.in_color_space = JCS_EXT_BGRX;
     jpeg_set_defaults(&j);
@@ -341,8 +354,8 @@ bool photograph(Pictures& s, const std::vector<Tile>& tiles, int quality, u8** d
     j.dct_method = JDCT_IFAST;
     if (fine) j.dct_method = JDCT_ISLOW;
     jpeg_start_compress(&j, TRUE);
-    while (j.next_scanline < j.image_height) {
-        const int y = int(j.next_scanline), first = y / kTile * across;
+    auto fill = [&](int y, std::vector<u32>& line) {
+        const int first = y / kTile * across;
         for (int i = 0; i < across; ++i) {
             u32* to = &line[size_t(i) * kTile];
             if (size_t(first + i) >= tiles.size()) {
@@ -354,6 +367,20 @@ bool photograph(Pictures& s, const std::vector<Tile>& tiles, int quality, u8** d
             const int there = std::min(kTile, s.width - t.column * kTile);
             memcpy(to, from, size_t(there) * 4);
             std::fill(to + there, to + kTile, from[there - 1]);
+        }
+    };
+    while (j.next_scanline < j.image_height) {
+        fill(int(j.next_scanline) * shrunk, line);
+        if (shrunk > 1) {
+            fill(int(j.next_scanline) * shrunk + 1, other);
+            for (size_t i = 0; i < line.size(); i += 2) {
+                u32 one = 0;
+                for (int bits = 0; bits < 24; bits += 8) {
+                    const auto of = [&](u32 p) { return p >> bits & 255; };
+                    one |= (of(line[i]) + of(line[i + 1]) + of(other[i]) + of(other[i + 1]) + 2) / 4 << bits;
+                }
+                line[i / 2] = one;
+            }
         }
         auto* one = reinterpret_cast<JSAMPROW>(line.data());
         jpeg_write_scanlines(&j, &one, 1);
@@ -370,7 +397,7 @@ bool finish(Pictures& s, const std::vector<Move>& moves, const std::vector<Tile>
     unsigned long jpeg_bytes = 0;
     if (!photos.empty() && !photograph(s, photos, quality, &jpeg, &jpeg_bytes)) return free(jpeg), false;
     s.out.clear();
-    put16(s.out, {65535, int(moves.size()), 1 + int(keeps.size()), int(photos.size()), std::min<int>(kAcross, int(photos.size())), int(shows.size())});
+    put16(s.out, {65535, int(moves.size()), 1 + int(keeps.size()), int(photos.size()), photos.empty() ? 0 : across_of(photos), int(shows.size())});
     const size_t lengths = s.out.size();
     s.out.resize(lengths + 8);
     for (const Move& m : moves) put16(s.out, {m.x, m.y, m.w, m.h, m.to});
@@ -427,12 +454,23 @@ bool picture(Pictures& s, const u32* now, int x, int y, int w, int h, int width,
             } else if (!news) {
                 continue;
             }
+            bool film = false;
             if (s.known[at] && (box[2] - box[0]) * (box[3] - box[1]) >= kLittle) {
+                film = quality && (quality < kUsual || quality > 100) && time - s.since[at] < kFilm;
                 s.since[at] = time;
                 if (auto it = s.places.find(hash_tile(s, t)); it != s.places.end()) {
                     s.used[it->second] = time;
                     s.rough[at] = 0;
                     shows.push_back({c, r, it->second});
+                    continue;
+                }
+            }
+            if (film && !see_through(s, all)) {
+                u8 numbers[kTile * kTile];
+                Palette own;
+                if (!own.add(s, box, numbers) || own.count > kText) {
+                    photos.push_back(t);
+                    s.rough[at] = 1;
                     continue;
                 }
             }

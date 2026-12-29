@@ -254,6 +254,21 @@ try {
   while (await guessed()) assert.equal(await seen(), '400 320 500 400 8000');
   assert.equal(await seen(), '400 320 500 400 8000');
   assert.equal(await page.evaluate(() => document.getElementById('screen').style.mask), '');
+  // Nor does it go back when all that the server says comes seconds late, though the line was quick before.
+  await page.mouse.move(450, 330);
+  await page.mouse.down();
+  await page.mouse.move(350, 230);
+  await page.mouse.up();
+  await page.evaluate(() => { last = last.then(() => new Promise(done => setTimeout(done, 4000))); });
+  const let_go = Date.now();
+  while (await guessed()) assert.equal(await seen(), '300 220 400 300 8000', 'it stays where it was let go');
+  assert.equal(await seen(), '300 220 400 300 8000');
+  assert.ok(Date.now() - let_go > 3500);
+  await page.mouse.move(350, 230);
+  await page.mouse.down();
+  await page.mouse.move(450, 330);
+  await page.mouse.up();
+  await until('back again', async () => !await guessed() && await seen() === '400 320 500 400 8000');
   // One that the server does not move goes back.
   await page.evaluate(() => { const now = socket.send.bind(socket); socket.send = line => { if (!line.startsWith('m ')) now(line); }; });
   await page.mouse.move(450, 330);

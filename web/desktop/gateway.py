@@ -363,13 +363,21 @@ class Session:
 class Line:
     """How much is on the way to the browser. What waits there is old when it is seen, and what the user does is answered behind it.
     So no more is sent than the line takes in the time that it needs for the way there and back, and a little to keep it busy. Both
-    are found out from when the browser says that it has a picture: the shortest time lately, and the most bytes a second."""
+    are found out from when the browser says that it has a picture: the shortest time lately, and the most bytes a second.
+
+    When pictures have to wait for that, photographs and videos become rougher, so that as many as before go through a line that
+    takes less. Only when they are as rough as they may be, fewer are sent."""
 
     LEAST, FIRST = 1 << 14, 1 << 17   # bytes on the way: always, and as long as nothing is known
     MOST_PICTURES = 120
     WAIT = 0.04         # seconds that pictures may wait on the way, to keep the line busy
     LATELY = 10         # seconds
     FAR = 0.03          # seconds for an answer: from there on photographs come roughly first
+    # Of photographs, for JPEG: 0, nothing is lost; a quality; or HALF and a quality, with half as many pixels across and down.
+    HALF = 100
+    ROUGHER = 0, 90, 75, 60, 45, 35, HALF + 60, HALF + 45, HALF + 30, HALF + 20
+    USUAL = 2           # which of them is the best for a line that is far away
+    JUDGED = 0.4        # seconds over which it is looked at how long pictures had to wait
 
     def __init__(self):
         self.sent = collections.deque()  # when, how many bytes, and how many had arrived, when
@@ -379,6 +387,12 @@ class Line:
         self.fastest = [(0.0, 0.0)] * 2               # bytes a second, the same
         self.grows = True    # nothing has waited lately: there may be room for more
         self.judged = 0.0
+        self.good = time.monotonic()     # when a picture last came in time
+        self.rough = 0                   # which of ROUGHER
+        self.held = 0.0                  # seconds that pictures have waited here since `began`
+        self.holds = None                # since when one does
+        self.began = self.calm = time.monotonic()  # `calm`: since when none had to wait for long
+        self.patience, self.tried = 2.0, 0.0       # seconds of that until it is tried whether better ones go through; when it was
 
     def way(self):
         return min(q for _, q in self.quickest)
@@ -392,11 +406,36 @@ class Line:
         return self.way() > self.FAR
 
     def quality(self):
-        """Of photographs at first, for JPEG: the less, the slower the line. 0: they come as they are."""
-        if not self.far():
-            return 0
-        rate = self.rate() * 8e-6
-        return 75 if not rate or rate > 6 else 55 if rate > 2.5 else 35
+        """Of photographs at first: one of ROUGHER."""
+        return self.ROUGHER[max(self.rough, self.USUAL if self.far() else 0)]
+
+    def hold(self):
+        """There is a new picture, and the line is not ready for it."""
+        if self.holds is None:
+            self.holds = time.monotonic()
+
+    def judge(self, now):
+        """After a picture was sent: whether the next ones have to be rougher, or may be better."""
+        if self.holds is not None:
+            self.held, self.holds = self.held + now - self.holds, None
+        since = now - self.began
+        if since < self.JUDGED:
+            return
+        share, self.held, self.began = self.held / since, 0.0, now
+        best = self.USUAL if self.far() else 0
+        self.rough = max(self.rough, best)
+        if share > 0.2:
+            if now - self.tried < 3:  # better ones were too much: that is not tried again so soon
+                self.patience = min(30.0, self.patience * 2)
+            self.rough = min(self.rough + (1 if share < 0.5 else 2), len(self.ROUGHER) - 1)
+            self.calm = now
+        elif share > 0.05:
+            self.calm = now
+        elif self.rough > best and now - self.calm > self.patience:
+            self.rough -= 1
+            self.calm = self.tried = now
+        elif now - self.tried > 60:
+            self.patience = 2.0
 
     def budget(self):
         if not self.rate():
@@ -415,6 +454,7 @@ class Line:
         self.sent.append((now, size, self.there, self.when))
         self.bytes += size
         self.last = size
+        self.judge(now)
 
     def drawn(self):
         if not self.sent:
@@ -432,10 +472,13 @@ class Line:
         late = took - self.way() - size / self.rate()
         if late > self.WAIT:
             self.grows = False
-            if late > self.WAIT * 4 and now - self.judged > took:  # once for all that were on the way
+            # Once for all that were on the way, and not for a line that only stood still for a moment.
+            if late > self.WAIT * 4 and now - self.judged > took and now - self.good > max(0.3, self.way()):
                 self.fastest, self.judged = [(at, r * 0.75) for at, r in self.fastest], now
-        elif now - self.judged > 1:
-            self.grows = True
+        else:
+            self.good = now
+            if now - self.judged > 1:
+                self.grows = True
 
     def newer(self, spans, now, value, better):
         if now - spans[0][0] > self.LATELY / 2:
@@ -1269,6 +1312,7 @@ class Gateway:
             nonlocal dirty, layout, plan, packing, lift_dirty, lift_there, lift_shown
             due = 0.0
             better, quiet = False, 0.0  # something was sent only roughly; from when on it may be sent better
+            between = 0.0               # when some of it was last, though other things go on: a film does not end soon
             while True:
                 try:
                     await asyncio.wait_for(wake.wait(), QUIET if better else None)
@@ -1285,7 +1329,10 @@ class Gateway:
                     else:
                         quiet = time.monotonic() + QUIET
                     continue
-                if not (dirty or lift_dirty) or not session.memory or not web.line.ready():
+                if not (dirty or lift_dirty) or not session.memory:
+                    continue
+                if not web.line.ready():
+                    web.line.hold()
                     continue
                 if saving:  # what changes meanwhile comes with the next one
                     now = time.monotonic()
@@ -1340,6 +1387,11 @@ class Gateway:
                                 await web.send('B 1' + holes)
                             await web.send(f'M 1 {place}' if number else 'M 1 0')
                         await web.picture(data)
+                        if better and time.monotonic() - between > 0.5:
+                            between = time.monotonic()
+                            data, _ = await packer.better(4)
+                            if data:
+                                await web.picture(data)
                     else:  # it has another size now, and all of it is to be drawn
                         if packer:
                             packer.forget()

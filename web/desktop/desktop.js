@@ -176,9 +176,15 @@ async function changes(data) {
       }
       ahead.moved(places[4] - places[1], [l, t, r, b]);
     }
-    for (let i = 0; i < photos; ++i) {
+    const wide = photo ? photo.width / across : 0;  // of a tile in there: on a slow line there are fewer pixels
+    // Enlarged, a tile must not take colours from what is next to it in there but not on the screen. A rectangle has all in its place.
+    const at_photo = i => [places[moves * 5 + i * 2], places[moves * 5 + i * 2 + 1]], [left, top] = photos ? at_photo(0) : [];
+    const whole = photos % across === 0 && Array.from({length: photos}, (_, i) => at_photo(i)).every(([x, y], i) => x === left + i % across && y === top + Math.floor(i / across));
+    const edge = wide < kTile ? 0.5 : 0;
+    if (photos && whole) paint.drawImage(photo, left * kTile, top * kTile, across * kTile, photos / across * kTile);
+    for (let i = 0; i < photos && !whole; ++i) {
       const x = places[moves * 5 + i * 2] * kTile, y = places[moves * 5 + i * 2 + 1] * kTile;
-      paint.drawImage(photo, i % across * kTile, Math.floor(i / across) * kTile, kTile, kTile, x, y, kTile, kTile);
+      paint.drawImage(photo, i % across * wide + edge, Math.floor(i / across) * wide + edge, wide - 2 * edge, wide - 2 * edge, x, y, kTile, kTile);
     }
     photo?.close();
     for (const [image, x, y] of tiles) paint.putImageData(image, x, y);
