@@ -431,6 +431,15 @@ void wheel(i32 delta, bool sideways = false) {
     Window* w = window(in.capture);
     if (!w) w = window_from_point(in.x, in.y);
     if (!w || !w->tid) w = keyboard_target();
+    {
+        Queue* q = find_queue(foreground_thread());
+        Window* z = desktop()->first_child();
+        while (z && !z->view_w) z = z->next();
+        ::pn::logf("[wheel] %d at %d %d to %llx (its top %llx, view %llx), capture %llx, front %llx, active %llx, focus %llx, tid %u of %u, topmost view %llx, waiting %zu", delta, in.x, in.y,
+                (unsigned long long)(w ? w->hwnd : 0), (unsigned long long)(w ? w->top()->hwnd : 0), (unsigned long long)(w ? view_of(w) : 0), (unsigned long long)in.capture,
+                (unsigned long long)display().front, (unsigned long long)(q ? q->active : 0), (unsigned long long)(q ? q->focus : 0), w ? w->tid : 0, foreground_thread(),
+                (unsigned long long)(z ? z->hwnd : 0), w ? queue_of(w->tid).input.size() : 0);
+    }
     u64 wp = (u64(u32(delta) & 0xFFFF) << 16) | mouse_keys();
     u64 lp = u64(u32(in.x) & 0xFFFF) | (u64(u32(in.y) & 0xFFFF) << 16);
     post_input(w, sideways ? 0x20E /*WM_MOUSEHWHEEL*/ : 0x20A /*WM_MOUSEWHEEL*/, wp, lp);

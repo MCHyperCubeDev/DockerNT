@@ -131,6 +131,20 @@ try {
     await one.mouse.move(500, 400);
     for (let i = 0; i < 5; ++i) await one.mouse.wheel(0, 100), await wait(120);
     await until(`the first window of ${name} scrolls while the user was in the other`, one, async () => !still.equals(await one.screenshot({clip: text})), 5);
+    const turn = async (what, page, before) => {
+      const was = await page.screenshot({clip: text});
+      await before();
+      for (let i = 0; i < 5; ++i) await page.mouse.wheel(0, 100), await wait(120);
+      await wait(1000);
+      console.log(`[try] ${what}: ${was.equals(await page.screenshot({clip: text})) ? 'still' : 'scrolls'}`);
+    };
+    await turn('again', one, async () => {});
+    await turn('moved', one, () => one.mouse.move(510, 410));
+    await turn('in front of the browser', one, () => one.bringToFront());
+    await turn('clicked', one, () => one.mouse.click(500, 400));
+    await turn('the other, moved', two, () => two.mouse.move(520, 420));
+    await turn('the other, clicked', two, () => two.mouse.click(500, 400));
+    await turn('the first, clicked again', one, () => one.mouse.click(500, 400));
     // As when the tabs are on two screens: the program must not think that one window covers the other.
     await one.evaluate(() => { window.pictures = []; addEventListener('webnt-fps', ({detail}) => window.pictures.push(detail)); });
     await two.mouse.click(500, 400);
