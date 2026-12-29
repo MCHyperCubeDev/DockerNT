@@ -73,6 +73,9 @@ struct Layer {
     bool operator==(const Layer&) const = default;
 };
 
+// What a new surface is filled with: white to the eye, and no colour that programs use.
+constexpr u32 kUndrawn = 0x00FFFEFF;
+
 struct Window {
     u64 hwnd = 0, pwnd = 0;
     WndClass* cls = nullptr;
@@ -81,14 +84,17 @@ struct Window {
     u64 text_buf = 0;  // the window text in the desktop heap, for user32
     Rect update;               // what is to be painted (screen coordinates); see set_update
     bool erase = false, ncpaint = false;
+    bool internal_paint = false;  // a program wants WM_PAINT though nothing is to be painted (RDW_INTERNALPAINT)
     bool destroying = false, dead = false;
     bool telling = false;  // WM_DESTROY is with its procedure, which may destroy the window itself
     bool tell_size = false;  // WM_SIZE and WM_MOVE are due when it is first shown
     bool thin = false;         // of a program older than Windows Vista: fixed frames have no padding
     bool server_proc = false;  // messages are handled by the kernel (menus)
     bool own_fingers = false;  // of a top-level window: its program has done by itself what the last finger wanted
+    bool frame_ours = true;    // WM_NCPAINT came to us; otherwise uxtheme draws the frame, but for the scroll bars
     bool nc_active = false;    // the caption shows the window as active
     bool dark = false;         // the program wants a dark caption
+    bool dark_bars = false;    // scroll bars, see match_scroll_bars
     u8 pressed = 0;            // the caption button that is held down, as a hit test code
     // Where it can be taken to drag it, from its corner: asked of the program when the pointer is there (message.cpp), and
     // told to the display, which then need not wait for us to begin.
@@ -122,6 +128,7 @@ struct Window {
     // While it is minimized: what it looked like before, small, for the taskbar (host.cpp: keep_look).
     svector<u32> look;
     i32 look_w = 0, look_h = 0;
+    u64 blank_until = 0;       // milliseconds; until then it waits for the program's first picture (host.cpp), 1: that has come
     // What DirectComposition puts over the client area, colours multiplied by alpha (dcomp.cpp).
     u32* over = nullptr;
     i32 over_w = 0, over_h = 0;
@@ -239,6 +246,7 @@ struct Msg {
     u32 time = 0;
     i32 x = 0, y = 0;
     bool raw = false;  // a mouse event whose window part (hit test) is still to be asked, or a finger's
+    bool still = false;  // the mouse has not moved, the windows have (look_under_mouse)
     Finger finger{};
 };
 
@@ -281,8 +289,10 @@ struct Queue {
     sdeque<LlKey> ll_keys;  // low-level keyboard hook events (WH_KEYBOARD_LL) for this thread
     svector<Sent*> handling;  // taken off sent, being answered
     svector<Timer> timers;
+    svector<u64> idle;  // windows that want to hear when nothing else is left here
     bool quit = false;
     char16_t accent = 0;  // a dead key that waits for its letter
+    char16_t packet = 0;  // what the last VK_PACKET stands for
     i32 exit_code = 0;
     u32 wake = 0;  // QS_* bits not yet looked at
     u64 timers_seen = 0;  // when the program last looked; timers that ran out before are not news
@@ -346,7 +356,8 @@ void find_narrow_procedures();  // those of a 32-bit program, once
 void repaint_children(Window* w, const Rect& area);  // before w is drawn
 void invalidate(Window* w, const Rect* r, bool erase, bool children);
 // A window of the thread that needs painting, or null.
-Window* window_to_paint(u32 tid);
+Window* window_to_paint(Call& c, u32 tid);
+void paint_frame(Call& c, Window* w);  // by who draws it
 // Draws the non-client area: frame, caption, menu bar, scroll bars.
 void draw_frame(Window* w);
 Rect& work_area();  // of the screen: what the taskbar leaves
@@ -415,9 +426,13 @@ struct ScrollState {
     i32 min = 0, max = 0, page = 0, pos = 0, track = 0;
     bool tracking = false;
     bool disabled = false;
+    bool stale = false;  // changed, and not drawn yet
 };
 ScrollState& scroll_state(u64 hwnd, u32 bar);  // SB_HORZ 0, SB_VERT 1, SB_CTL 2
+void scroll_share(Window* w, bool changed);
 void scroll_forget(u64 hwnd);
+void draw_scroll_bars(Window* w);
+void match_scroll_bars(Window* w);  // light or dark, once it is painted
 void draw_scroll_bar(Painter& p, Window* w, u32 bar, const Rect& r);
 Rect scroll_bar_rect(Window* w, u32 bar);
 // The mouse went down on a scroll bar: follows it until it is let go.
@@ -454,6 +469,7 @@ struct Input {
     i32 click_x = 0, click_y = 0;
     u64 cursor = 0;
     u64 over = 0;        // the window the pointer was last on
+    u64 under = 0, layout = 0;  // the topmost one there, and layout_generation, when look_under_mouse last looked
     bool alt_alone = false;  // Alt went down and nothing else since
     bool win_alone = false;  // the same for the Windows key
     u8 eaten = 0;            // a hot key that is still down
@@ -491,6 +507,8 @@ bool raw_key(u8 vk, u32 scan, bool down);
 void raw_gone(u32 tid);
 // One line of input from outside (host.cpp): see the format there.
 void input_line(const std::string& line);
+void check_leave(i32 x, i32 y, Window* now);  // the pointer is on `now`: tells the window it was on, if that asked
+void look_under_mouse();
 
 void mouse_input(i32 x, i32 y, u32 buttons);
 void wheel_input(i32 delta, bool sideways, bool ctrl);
@@ -592,6 +610,7 @@ struct Display {
     std::atomic<u32> reading{0};  // a program looks at the screen's pixels
     std::atomic<u32> event_log{0};  // the event log service: 1 when a program wants it, 2 when it was started
     std::atomic<u32> workstation{0};  // the same for the one that knows the names of the computer and its workgroup
+    std::atomic<u32> scheduler{0};    // the same for the Task Scheduler; 3 when that is done
     std::atomic<u32> services{0};  // Windows' services: 1 when a program wants them, 2 lsass runs, 3 all started
     std::atomic<u32> accounts{0};  // nt/accounts.cpp: kAccounts...
     std::atomic<u32> theme{0};     // the visual style: 1 wanted, 2 being loaded, 3 done

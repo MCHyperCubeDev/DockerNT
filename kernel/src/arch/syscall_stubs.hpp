@@ -7,7 +7,8 @@
 
 namespace pn::arch {
 inline std::optional<std::uint32_t> arm64_service(std::uint32_t instruction) {
-    if ((instruction & 0xFFE0001F) != 0xD4000001) return {};
+    // svc #number, or hvc where the first does not get to the kernel (syscall.hpp: g_untrapped)
+    if ((instruction & 0xFFE0001F) != 0xD4000001 && (instruction & 0xFFE0001F) != 0xD4000002) return {};
     return (instruction >> 5) & 0xFFFF;
 }
 

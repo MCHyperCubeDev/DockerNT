@@ -16,6 +16,7 @@ namespace pn {
 struct Apc;
 struct Call;
 struct Thread;
+bool host_pc(u64 pc);  // whether that is the kernel's own code (trap.cpp)
 }  // namespace pn
 
 namespace pn::arch {
@@ -97,6 +98,9 @@ struct Fault {
     u64 addr;
     bool stood = false;  // while the kernel did an instruction's work
 };
+// Where a DLL's system calls were made another instruction (g_untrapped): whether this fault is one. It counts as done then.
+bool replaced_call(ucontext_t* uc, int sig);
+bool standing();                               // the kernel is doing an instruction's work
 void resume_stand(const Fault& f);             // does not return if the kernel was doing an instruction's work
 // The kernel itself reads or writes where the program has no memory. true: that instruction is done, as if there were zeros.
 bool pass_over(ucontext_t* uc, u64 addr);

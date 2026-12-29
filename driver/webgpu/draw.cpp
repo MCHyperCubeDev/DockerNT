@@ -626,7 +626,7 @@ void flush_clears() {
     if (g_clears.empty()) return;
     end_pass();
     while (!g_clears.empty()) {
-        auto v = g_clears.back().view;
+        auto v = g_clears.front().view;  // in their order: two can be of views of the same image
         Attachments a;
         if (v->is.kind == ViewKind::Depth) a.depth = v;
         else a.color[0] = v, a.n = 1;
@@ -926,7 +926,8 @@ u32 plan(u32 a, u32 b) {  // a pipeline layout
 bool g_first_pass = false;
 
 // Blending with two sources, on a GPU that has not got it, as in ../gpu/server.cpp: first what is there times its factor,
-// for which the shader's second colour comes out as its first, then the first colour is added.
+// for which the shader's second colour comes out as its first, then the first colour is added. If that one has the second as its
+// factor, the shader multiplies them.
 bool two_passes() {
     if (can("dual-source-blending")) return false;
     auto& x = *g_ctx;
@@ -937,8 +938,8 @@ bool two_passes() {
     auto& b = blend->target[0];
     auto second = [](u32 f) { return f >= 16; };
     auto fixed = [](u32 f) { return f == 1 || f == 2 || f == 14 || f == 15; };
-    auto own = [&](u32 f) { return fixed(f) || (f >= 3 && f <= 6); };
-    if (!second(b.dst) && !second(b.dst_alpha)) return false;
+    auto own = [&](u32 f) { return fixed(f) || second(f) || (f >= 3 && f <= 6); };
+    if (!second(b.dst) && !second(b.dst_alpha) && !second(b.src) && !second(b.src_alpha)) return false;
     if (b.op > 1 || b.op_alpha > 1 || !own(b.src) || !own(b.src_alpha)) return false;
     if (!(second(b.dst) || fixed(b.dst)) || !(second(b.dst_alpha) || fixed(b.dst_alpha))) return false;
     auto* d = g_depths.get(x.depth);
@@ -1078,6 +1079,9 @@ bool prepare(bool indexed) {
             pk.second_first = true;
         } else {
             b.dst = b.dst_alpha = 2;
+            if (b.src >= 16) pk.weigh[0] = u8(b.src), b.src = 2;
+            if (b.src_alpha >= 16) pk.weigh[1] = u8(b.src_alpha), b.src_alpha = 2;
+            if (View* v = g_views.get(x.targets.target[0])) pk.weigh_clamped = v->format.find("unorm") != std::string::npos;
         }
     }
     if (View* v = g_views.get(x.targets.depth); v && v->image) {

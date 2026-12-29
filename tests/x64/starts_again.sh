@@ -9,7 +9,7 @@ app=$to/app data=$to/data windows=$to/data/rootfs/Windows
 mkdir -p "$app/scripts" "$app/web/desktop" "$windows/System32/config" "$windows/SysWOW64"
 cp "$repo"/launch/{entry.sh,public.py} "$app/"
 cp "$repo"/web/desktop/*.py "$app/web/desktop/"
-touch "$app"/{pntshell.exe,pocketnt,pntgpu} "$app"/pnt{audio,d3d,sxs}{,32}.dll "$windows/SysWOW64/ntdll.dll" "$windows/System32/config/POCKETNT.JOURNAL"
+touch "$app"/{pntshell.exe,pocketnt,pntgpu} "$app"/pnt{audio,d3d,sxs,ui}{,32}.dll "$windows/SysWOW64/ntdll.dll" "$windows/System32/config/POCKETNT.JOURNAL"
 echo first > "$windows/file"
 # Each start says how it was started, leaves a program behind that does not want to end, and does the next line of what there is to do.
 cat > "$app/scripts/run_desktop_x64.sh" <<'S'
