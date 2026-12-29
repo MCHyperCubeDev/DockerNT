@@ -1021,6 +1021,23 @@ NTSTATUS connect(Call& c, u64 out, const std::u16string& name, u64 port_attrs, u
 
 void alpc_reads_events() { g_reads_events = true; }
 
+// What is under way between ports, for the log. Nothing in here calls it: scripts/stuck_x64.py does, in a program that hangs.
+__attribute__((used, noinline)) void alpc_under_way() {
+    Guard g;
+    for (auto& [id, m] : alpc().messages) {
+        Port* c = m->client;
+        Port* at = c ? c->connection : nullptr;
+        Port* q = c ? queue_port(m) : nullptr;
+        bool queued = q && std::find(q->queue.begin(), q->queue.end(), m) != q->queue.end();
+        logf("[alpc] message %x type %x to the %s, %zu bytes, from %llu.%llu to %s%s%s%s%s%s%s", id, m->type, m->to_server ? "server" : "client",
+             m->data.size(), static_cast<unsigned long long>(c ? c->pid : 0), static_cast<unsigned long long>(c ? c->tid : 0),
+             at && at->cell ? narrow(str(at->cell->name)).c_str() : "a port that is closed", queued ? ", in the queue" : ", taken",
+             m->waited[0] ? ", the client waits" : "", m->waited[1] ? ", the server waits" : "", m->arrived ? ", arrived" : "",
+             m->failed ? ", failed" : "", c && c->disconnected ? ", disconnected" : "");
+    }
+    logf("[alpc] these are all");
+}
+
 void alpc_event_log() {
     alpc_reads_events();
     wait_for_service(u"\\RPC Control\\eventlog");

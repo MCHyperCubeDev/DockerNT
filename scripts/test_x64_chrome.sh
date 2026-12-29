@@ -46,9 +46,17 @@ end_chrome() {
     echo "FAIL  taskkill left $(pgrep -xc chrome.exe) processes of Chrome before time $1, and said:"
     tail -n 30 "$said"
     # It asks services, and has been seen to wait for an answer: what do they do?
-    for name in taskkill.exe svchost.exe services.exe; do
+    for name in taskkill.exe svchost.exe services.exe wmiprvse.exe; do
         sudo ./scripts/stuck_x64.sh "$name" | cut -c1-900 | head -1500
     done
+    echo '--- messages between programs that are under way'
+    local from
+    from=$(wc -l < "$dir/out/desktop.log")
+    sudo timeout 60 gdb -q -nx -batch -p "$(pgrep -xo taskkill.exe)" -ex 'call (void) pn::alpc_under_way()' 2>&1 | tail -n 3
+    tail -n "+$((from + 1))" "$dir/out/desktop.log" | grep -a '\[alpc\]' | head -400
+    echo '--- the services, and how they ended'
+    grep -aE '\[process\] (started .*(svchost|wmiprvse|dllhost|taskkill)|child .* exited)' -i "$dir/out/desktop.log" | tail -60 | cut -c1-400
+    ps -eo pid,lstart,stat,nlwp,comm | grep -iE 'svchost|wmiprvse|dllhost|taskkill|services|lsass'
     return 1
 }
 for i in $(seq 25); do
