@@ -12,8 +12,9 @@ let failed = 0;
 const result = (good, what) => { console.log(`${good ? 'PASS' : 'FAIL'}  ${what}`); if (!good) failed = 1; return good; };
 const wait = ms => new Promise(r => setTimeout(r, ms));
 fs.mkdirSync(pages, {recursive: true});
-const article = (title, color) => `<!doctype html><title>${title}</title><body style="font:20px/1.6 Georgia,serif;margin:0 2em;background:${color}"><h1>${title}</h1>` +
-  Array.from({length: 80}, (_, i) => `<h2>Part ${i + 1}</h2><p>${'Each window of a program is in a tab of its own, and one of them draws for all. '.repeat(6)}</p>`).join('');
+const article = (title, color) => `<!doctype html><title>${title}</title><body style="font:20px/1.6 Georgia,serif;margin:0 2em;background:${color}"><b style="position:fixed;top:8px;left:950px">0</b><h1>${title}</h1>` +
+  Array.from({length: 80}, (_, i) => `<h2>Part ${i + 1}</h2><p>${'Each window of a program is in a tab of its own, and one of them draws for all. '.repeat(6)}</p>`).join('') +
+  '<script>const n = document.querySelector("b"); setInterval(() => { ++n.textContent; }, 200)</script>';  // something always moves
 fs.writeFileSync(path.join(pages, 'one.html'), article('First article', '#c0ffc0'));
 fs.writeFileSync(path.join(pages, 'two.html'), article('Second article', '#c0c0ff'));
 const server = spawn('python3', ['-m', 'http.server', '8098', '--bind', '127.0.0.1', '--directory', pages], {stdio: 'ignore'});
@@ -69,7 +70,7 @@ try {
   })) {
     const open = async file => {
       const page = context.waitForEvent('page', {timeout: 120000});
-      run([program, '--no-first-run', '--no-default-browser-check', `--user-data-dir=C:\\Users\\Public\\${name}tabs`, '--new-window', `http://127.0.0.1:8098/${file}`].join('\t'));
+      run([program, '--no-first-run', '--no-default-browser-check', ...(name === 'Edge' ? ['--disable-features=CalculateNativeWinOcclusion'] : []), `--user-data-dir=C:\\Users\\Public\\${name}tabs`, '--new-window', `http://127.0.0.1:8098/${file}`].join('\t'));
       return page;
     };
     // Some tab has to be there before the program looks for a GPU. That is the one that draws.
@@ -93,22 +94,34 @@ try {
     if (!await until(`another window of ${name} is in another tab`, two, async () => await canvases(two) > 0 && await share(two, kBlue) > 0.4, 90)) continue;
     const tabs = [prompt, one, two];
     result(tabs.reduce((n, t) => n + draws(t), 0) === 1, `one tab draws for ${name}: ${tabs.map(draws).join(' ')}`);
-    const host = tabs.find(draws), before = await two.screenshot();
+    const host = tabs.find(draws), text = {x: 0, y: 200, width: 900, height: 500}, before = await two.screenshot({clip: text});
     console.log(`${name}, scrolled in the ${draws(two) ? 'tab that draws' : 'other tab'}: ${await scroll(two)} pictures a second`);
-    result(!before.equals(await two.screenshot()) && await share(two, kBlue) > 0.4, `${name} scrolls there`);
+    result(!before.equals(await two.screenshot({clip: text})) && await share(two, kBlue) > 0.4, `${name} scrolls there`);
     await picture(two, `${name}-second-tab`);
+    // As when the tabs are on two screens: the program must not think that one window covers the other.
+    await one.evaluate(() => { window.pictures = []; addEventListener('webnt-fps', ({detail}) => window.pictures.push(detail)); });
+    await two.mouse.click(500, 400);
+    await wait(6000);
+    const behind = (await one.evaluate(() => window.pictures)).slice(2);
+    result(behind.filter(n => n > 0).length * 2 > behind.length, `what moves in the first window of ${name} goes on while the user is in the other: ${behind.join(' ')} pictures a second`);
     await one.bringToFront();
     await until(`the first window of ${name} is still there`, one, async () => await share(one, kGreen) > 0.4, 15);
     if (host) {
-      const other = host === one ? two : one, color = host === one ? kBlue : kGreen, third = host === prompt && two;
       await host.close();
+      // The one that the user was in last goes on drawing.
+      const left = [one, two].filter(t => t !== host);
+      await until(`another tab draws for ${name} when the one that did is closed`, left[0], async () => left.some(draws), 60);
+      const other = left.find(draws) ?? left[0], color = other === two ? kBlue : kGreen, third = left.find(t => t !== other);
       await other.bringToFront();
-      await until(`${name} goes on when the tab that draws is closed`, other, async () => draws(other) > 0 && await canvases(other) > 0 && await share(other, color) > 0.4, 60);
+      await other.mouse.click(500, 400);
+      await until(`${name} is seen there, with its text`, other, async () => await canvases(other) > 0 && await share(other, color) > 0.4 && await share(other, [0, 0, 0], text) > 0.001, 60);
+      await picture(other, `${name}-after`);
       if (third) {
         await third.bringToFront();
-        await until(`${name}'s other window gets its pictures from there`, third, async () => !draws(third) && await canvases(third) > 0 && await share(third, kBlue) > 0.4, 30);
+        await third.mouse.click(500, 400);
+        await until(`${name}'s other window gets its pictures from there`, third, async () => !draws(third) && await canvases(third) > 0 && await share(third, third === two ? kBlue : kGreen) > 0.4 && await share(third, [0, 0, 0], text) > 0.001, 30);
+        await picture(third, `${name}-after-other`);
       }
-      await picture(other, `${name}-after`);
     }
     run(`taskkill.exe\t/f\t/im\t${path.win32.basename(program)}`);
     await wait(3000);
