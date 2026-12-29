@@ -35,6 +35,19 @@ const share = async (page, [r, g, b], clip) => {
   return n * 3 / d.length;
 };
 const kGreen = [0xc0, 0xff, 0xc0], kBlue = [0xc0, 0xc0, 0xff];
+// What the worker that draws knows of the other tabs (gpu.js), and what these have got and answered.
+const inside = async tabs => {
+  const all = [];
+  for (const t of tabs) for (const w of t.workers().filter(w => w.url().includes('gpu.js'))) {
+    await w.evaluate(() => { const f = Gpu.prototype.send_soon; Gpu.prototype.send_soon = function() { self.drawing = this; return f.call(this); }; });
+    await wait(1000);
+    all.push(await w.evaluate(() => self.drawing ? {serial: drawing.serial, asked: drawing.asked.length, first: drawing.asked[0], sending: drawing.sending,
+      surfaces: [...drawing.surfaces.keys()], tabs: [...drawing.tabs].map(([n, t]) => [n, t.rests]), afar: [...drawing.afar.values()],
+      kept: [...drawing.kept].map(([n, k]) => [n, k.heard, ...k.map(p => p.serial)])} : 'nothing is new'));
+  }
+  for (const t of tabs) all.push(await t.evaluate(() => ({hidden: document.hidden, layers: document.querySelectorAll('#behind canvas').length, ...window.between})));
+  return all.map(a => JSON.stringify(a)).join('\n    ');
+};
 const canvases = page => page.evaluate(() => document.querySelectorAll('#behind canvas').length);
 const draws = page => page.workers().filter(w => w.url().includes('gpu.js')).length;
 const until = async (what, page, test, seconds = 60) => {
@@ -68,6 +81,12 @@ try {
     }));
     p.on('pageerror', e => console.log(`[page] ${e}`));
     p.on('crash', () => result(false, `a tab crashed: ${p.url()}`));
+  });
+  await context.addInitScript(() => {
+    const p = BroadcastChannel.prototype, say = p.postMessage, hear = Object.getOwnPropertyDescriptor(p, 'onmessage');
+    window.between = {got: 0, answered: 0, said: []};
+    p.postMessage = function(m) { m.seen ? ++between.answered : between.said = [...between.said, m].slice(-6); return say.call(this, m); };
+    Object.defineProperty(p, 'onmessage', {set(f) { hear.set.call(this, e => { if (e.data.pixels) ++between.got, between.last = e.data.show; f(e); }); }});
   });
   const list = await context.newPage();
   await list.goto(`${address}apps?gpu=any`);
@@ -113,7 +132,8 @@ try {
     await wait(6000);
     console.log(`meanwhile, by surface: ${JSON.stringify([...news])}; the first window has ${surfaces.get(one)}, the other ${surfaces.get(two)}`);
     const behind = (await one.evaluate(() => window.pictures)).slice(2);
-    result(behind.filter(n => n > 0).length * 2 > behind.length, `what moves in the first window of ${name} goes on while the user is in the other: ${behind.join(' ')} pictures a second`);
+    if (!result(behind.filter(n => n > 0).length * 2 > behind.length, `what moves in the first window of ${name} goes on while the user is in the other: ${behind.join(' ')} pictures a second`))
+      console.log(`the tabs:\n    ${await inside(tabs)}`);
     await one.bringToFront();
     await until(`the first window of ${name} is still there`, one, async () => await share(one, kGreen) > 0.4, 15);
     if (host) {
