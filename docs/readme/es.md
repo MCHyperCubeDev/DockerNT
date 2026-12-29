@@ -23,7 +23,7 @@ dockerNT es un núcleo NT en modo usuario: responde a las llamadas al sistema de
 
 ## Instalación
 
-Necesitas un procesador x64, 4 GB de memoria y unos 15 GB libres. Descarga `dockernt-1.0.0-x64.zip` de las [versiones publicadas](https://github.com/MCHyperCubeDev/DockerNT/releases) y descomprímelo.
+Necesitas un procesador x64, 4 GB de memoria y unos 15 GB libres. Descarga `dockernt-1.0.1-x64.zip` de las [versiones publicadas](https://github.com/MCHyperCubeDev/DockerNT/releases) y descomprímelo.
 
 ### Windows
 
@@ -43,7 +43,7 @@ bash dockernt.sh --direct   # sin Docker
 ```sh
 docker run -d --name dockernt -p 127.0.0.1:8080:8080 -v dockernt:/data \
   --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges \
-  -e DOCKERNT_PASSWORD='...' ghcr.io/mchypercubedev/dockernt:1.0.0
+  -e DOCKERNT_PASSWORD='...' ghcr.io/mchypercubedev/dockernt:1.0.1
 ```
 
 Después abre <http://127.0.0.1:8080>.
@@ -52,7 +52,7 @@ Después abre <http://127.0.0.1:8080>.
 
 | Campo | Valor |
 | --- | --- |
-| Imagen | `ghcr.io/mchypercubedev/dockernt:1.0.0` |
+| Imagen | `ghcr.io/mchypercubedev/dockernt:1.0.1` |
 | Puerto | `8080` (HTTP y WebSocket) |
 | Carpeta de datos | `/data`, 15 GB |
 | Memoria | 4 GB |
@@ -72,7 +72,7 @@ Abre la dirección de la aplicación, inicia sesión y elige la descarga. Si el 
 
 ## Límites
 
-- No hay programas de 32 bits ni aplicaciones de la Store, y Direct3D 12 no usa la tarjeta gráfica; la grabación de sonido queda en silencio.
+- No hay aplicaciones de la Store, y Direct3D 12 no usa la tarjeta gráfica; la grabación de sonido queda en silencio.
 - El dibujo mediante WebGPU solo se ha probado con un adaptador por software, aún no con tarjetas reales.
 - Dentro no se imponen los límites de seguridad propios de Windows, como los permisos de archivos. No abras nada en lo que no confíes. Sin Docker, los programas pueden acceder a tus archivos; con Docker, solo a los del contenedor.
 

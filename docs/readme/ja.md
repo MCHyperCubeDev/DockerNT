@@ -23,7 +23,7 @@ dockerNT はユーザーモードで動く NT カーネルです。Windows 自�
 
 ## インストール
 
-x64 プロセッサ、4 GB のメモリ、約 15 GB の空き容量が必要です。[リリース](https://github.com/MCHyperCubeDev/DockerNT/releases)から `dockernt-1.0.0-x64.zip` をダウンロードして展開します。
+x64 プロセッサ、4 GB のメモリ、約 15 GB の空き容量が必要です。[リリース](https://github.com/MCHyperCubeDev/DockerNT/releases)から `dockernt-1.0.1-x64.zip` をダウンロードして展開します。
 
 ### Windows
 
@@ -43,7 +43,7 @@ bash dockernt.sh --direct   # Docker を使わない
 ```sh
 docker run -d --name dockernt -p 127.0.0.1:8080:8080 -v dockernt:/data \
   --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges \
-  -e DOCKERNT_PASSWORD='...' ghcr.io/mchypercubedev/dockernt:1.0.0
+  -e DOCKERNT_PASSWORD='...' ghcr.io/mchypercubedev/dockernt:1.0.1
 ```
 
 その後 <http://127.0.0.1:8080> を開きます。
@@ -52,7 +52,7 @@ docker run -d --name dockernt -p 127.0.0.1:8080:8080 -v dockernt:/data \
 
 | 項目 | 値 |
 | --- | --- |
-| イメージ | `ghcr.io/mchypercubedev/dockernt:1.0.0` |
+| イメージ | `ghcr.io/mchypercubedev/dockernt:1.0.1` |
 | ポート | `8080`（HTTP と WebSocket） |
 | データフォルダー | `/data`、15 GB |
 | メモリ | 4 GB |
@@ -72,7 +72,7 @@ docker run -d --name dockernt -p 127.0.0.1:8080:8080 -v dockernt:/data \
 
 ## 制限
 
-- 32 ビットのプログラムとストアアプリは動きません。Direct3D 12 は GPU を使えません。録音は無音になります。
+- ストアアプリは動きません。Direct3D 12 は GPU を使えません。録音は無音になります。
 - WebGPU での描画はソフトウェアアダプターでのみ試験済みで、実際の GPU ではまだ確認していません。
 - ファイルのアクセス許可など、Windows 自身の境界は内部では強制されません。信頼できないものは開かないでください。直接実行ではプログラムがあなたのファイルにアクセスできます。Docker ではコンテナー内だけです。
 

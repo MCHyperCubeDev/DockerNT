@@ -23,7 +23,7 @@ dockerNT — это ядро NT, работающее в режиме польз
 
 ## Установка
 
-Нужны процессор x64, 4 ГБ памяти и около 15 ГБ свободного места. Скачайте `dockernt-1.0.0-x64.zip` со страницы [выпусков](https://github.com/MCHyperCubeDev/DockerNT/releases) и распакуйте.
+Нужны процессор x64, 4 ГБ памяти и около 15 ГБ свободного места. Скачайте `dockernt-1.0.1-x64.zip` со страницы [выпусков](https://github.com/MCHyperCubeDev/DockerNT/releases) и распакуйте.
 
 ### Windows
 
@@ -43,7 +43,7 @@ bash dockernt.sh --direct   # без Docker
 ```sh
 docker run -d --name dockernt -p 127.0.0.1:8080:8080 -v dockernt:/data \
   --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges \
-  -e DOCKERNT_PASSWORD='...' ghcr.io/mchypercubedev/dockernt:1.0.0
+  -e DOCKERNT_PASSWORD='...' ghcr.io/mchypercubedev/dockernt:1.0.1
 ```
 
 Затем откройте <http://127.0.0.1:8080>.
@@ -52,7 +52,7 @@ docker run -d --name dockernt -p 127.0.0.1:8080:8080 -v dockernt:/data \
 
 | Поле | Значение |
 | --- | --- |
-| Образ | `ghcr.io/mchypercubedev/dockernt:1.0.0` |
+| Образ | `ghcr.io/mchypercubedev/dockernt:1.0.1` |
 | Порт | `8080` (HTTP и WebSocket) |
 | Папка данных | `/data`, 15 ГБ |
 | Память | 4 ГБ |
@@ -72,7 +72,7 @@ docker run -d --name dockernt -p 127.0.0.1:8080:8080 -v dockernt:/data \
 
 ## Ограничения
 
-- Нет 32-битных программ и приложений из Store, Direct3D 12 не использует видеокарту; запись звука даёт тишину.
+- Нет приложений из Store, Direct3D 12 не использует видеокарту; запись звука даёт тишину.
 - Рисование через WebGPU проверено только с программным адаптером, но ещё не на настоящих видеокартах.
 - Собственные границы безопасности Windows, например права на файлы, внутри не соблюдаются. Не открывайте то, чему не доверяете. При прямом запуске программам доступны ваши файлы, в Docker — только файлы контейнера.
 

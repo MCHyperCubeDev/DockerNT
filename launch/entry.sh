@@ -295,7 +295,10 @@ run)
     trap 'kill -TERM -- -$desktop 2>/dev/null || true' TERM INT
     ended=0
     wait $desktop || ended=$?
-    echo "The desktop has ended ($ended)."
+    case $ended in
+    130 | 143) echo "dockerNT was stopped from outside: a restart, a new deployment or the stop button ($ended)." ;;
+    *) echo "The desktop has ended ($ended)." ;;
+    esac
     ;;
 *)
     echo "usage: serve | run | setup | local LANGUAGE | download LANGUAGE | image | edge | x86 [SOURCE] | setup-x86 | installed | windows" >&2
