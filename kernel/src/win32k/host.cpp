@@ -1208,7 +1208,7 @@ i64 now_us() {
             say(numbers('x', {how == 2}));
             if (path) write_bmp(path);
             ke::kill_all();
-            _exit(0);
+            _exit(how == 2 ? 75 : 0);  // 75: restart, as whoever started us takes it (scripts/run_desktop_x64.sh)
         }
         u64 t = now_ms();
         if (path && unwritten && t - written >= 200) {

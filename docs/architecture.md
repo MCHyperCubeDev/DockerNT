@@ -288,6 +288,9 @@ samples, 1.5 Mbit/s. `sound.js` keeps as much as the line's unevenness asks for.
 leaves out a few milliseconds where the sound is like itself, so that the pitch stays. Where that is much, a second connection carries the
 same sound, and what comes first is played. Programs that record get silence there.
 
+All of that is TCP, where one lost packet holds up what comes after it. The page `/direct` (`direct.py`) finds out whether the
+browser and the server reach each other with UDP, as WebRTC or a VPN would need it. Nothing of the desktop goes that way yet.
+
 ## Graphics
 
 Direct3D, DXGI, Direct2D, DirectWrite and DirectComposition are Microsoft's DLLs. What they

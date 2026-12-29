@@ -45,6 +45,7 @@ jobs:
           node tests/x64/desktop/gateway.mjs build/browser-tool
           node tests/x64/desktop/finger.mjs build/browser-tool
           node tests/x64/desktop/pitch.mjs
+          node tests/x64/desktop/direct.mjs build/browser-tool
           node tests/x64/desktop/apps.mjs build/browser-tool
           node tests/x64/desktop/apps_gpu.mjs build/browser-tool
           node tests/x64/desktop/taskbar.mjs build/browser-tool
