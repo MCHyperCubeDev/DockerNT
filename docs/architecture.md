@@ -276,7 +276,8 @@ On a Linux computer there is no AAudio. There `pntsound` leaves the mix in the s
 the sound, and who shows the session asks the host for it (`S` in `win32k/host.cpp`): `web/desktop/gateway.py` sends
 it to the browser over connections of their own (`/sound/<name>`), so that it does not wait behind pictures. `pntopus`
 (`web/native/sounds.cpp`) packs it to 32 to 96 kbit/s; without that program, or for a browser without WebCodecs, it goes as plain
-samples, 1.5 Mbit/s. `sound.js` keeps as much as the line's unevenness asks for. Where that is much, a second connection carries the
+samples, 1.5 Mbit/s. `sound.js` keeps as much as the line's unevenness asks for. To have more or less of it, it repeats or
+leaves out a few milliseconds where the sound is like itself, so that the pitch stays. Where that is much, a second connection carries the
 same sound, and what comes first is played. Programs that record get silence there.
 
 ## Graphics
