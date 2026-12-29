@@ -276,7 +276,8 @@ On a Linux computer there is no AAudio. There `pntsound` leaves the mix in the s
 the sound, and who shows the session asks the host for it (`S` in `win32k/host.cpp`): `web/desktop/gateway.py` sends
 it to the browser over connections of their own (`/sound/<name>`), so that it does not wait behind pictures. `pntopus`
 (`web/native/sounds.cpp`) packs it to 32 to 96 kbit/s; without that program, or for a browser without WebCodecs, it goes as plain
-samples, 1.5 Mbit/s. `sound.js` keeps as much as the line's unevenness asks for. Where that is much, a second connection carries the
+samples, 1.5 Mbit/s. `sound.js` keeps as much as the line's unevenness asks for. To have more or less of it, it repeats or
+leaves out a few milliseconds where the sound is like itself, so that the pitch stays. Where that is much, a second connection carries the
 same sound, and what comes first is played. Programs that record get silence there.
 
 ## Graphics
@@ -390,6 +391,13 @@ page under the pointer at once too (`scroll.js`): how far a turn goes is learned
 into view is empty until it is there. For windows drawn with the GPU the worker does that, which compares each picture with the
 one before. A window that was put away is shown as it was when its button on the taskbar is pressed; the shell tells where the buttons
 are (the window property `PntButton`). All of this is a guess, which the server's picture replaces when it comes, or after a round trip and a little more.
+
+The same is done for a finger that scrolls, and for what rolls on after it was let go (`ahead.js`: finger). The page does what
+the kernel will make of the finger, from the same numbers. How far a program scrolls is learned apart from the wheel, and
+guessed until then. A program that scrolls with the finger by itself, as browsers do, goes exactly as far as the finger; the
+host says which do (`W`), as it sees whether they leave the finger to `DefWindowProc`. How far these roll on is learned. While a
+finger scrolls the page asks the server every 300 ms how far it is, so that a line that stops for a moment does not pull the
+page back.
 
 Tiles of the desktop's picture that go away after a while are kept by the page, up to 32 MB of them, in memory. When the same tile comes
 again, as with a menu or a window that was behind another one, `pntpicture` only says where it is kept.

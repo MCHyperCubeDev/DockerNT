@@ -31,6 +31,7 @@ struct Contact {
     u32 outside = 0, id = 0, tid = 0;
     u64 hwnd = 0;  // once its thread has said which window it is
     bool lifted = false, primary = false;
+    bool left = false;  // to DefWindowProc, by the program
     i32 x = 0, y = 0;
 };
 
@@ -406,7 +407,7 @@ bool resolve_pointer(Call& c, Queue& q, Msg& m) {
             return false;
         }
         m.hwnd = w->hwnd;
-        if (up) forget(id);
+        if (up) w->top()->own_fingers = !t->left, forget(id);
         touch_retrieved(q, m);
         return true;
     }
@@ -467,6 +468,7 @@ u64 default_pointer(Call& c, Window* w, u32 msg, u64 wp, u64 lp) {
     const Msg* seen = w->tid == static_cast<u32>(c.th->tid) ? seen_finger(q, id) : nullptr;
     if (!seen || seen->message != msg) return 0;
     const Msg m = *seen;
+    if (Contact* t = contact(id)) t->left = true;
     if (msg == WM_POINTERDOWN) finger_came(c, w, m, id);
     else if (msg == WM_POINTERUPDATE) finger_moved(q, m, id);
     else finger_went(m, id);

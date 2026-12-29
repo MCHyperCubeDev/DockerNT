@@ -1146,6 +1146,10 @@ class Gpu {
   page(message) {
     if (message.turn) return this.turn(message);
     if (message.tab && this.of_tab(message)) return;
+    if (message.answered) {
+      for (const s of this.shown.values()) s.panes?.current?.answered(message.answered - performance.timeOrigin, performance.now());
+      return;
+    }
     this.asked.push(message);
     this.look();
     if (this.deaf) this.go();
@@ -1267,11 +1271,11 @@ class Gpu {
   // ---- the wheel (scroll.js) ----
   // While it turns, each picture is compared with the one before, by numbers for 32 pixels in a row at a time. It is shown when
   // that is known, so a copy is made: another one may have come by then.
-  turn({turn, show, x, y, away}) {
+  turn({turn, show, x, y, away, how}) {
     const s = this.shown.get(show);
     if (!s || !this.surfaces.has(s.surface)) return;
     s.panes ??= new Panes();
-    s.panes.at(x + s.x, y + s.y).turn(turn, performance.now(), away);
+    s.panes.at(x + s.x, y + s.y).turn(turn, performance.now(), away, how);
     s.pointer = Math.floor((x + s.x) / 32);
     if (!this.soon) this.soon = frame(() => this.refresh());
   }

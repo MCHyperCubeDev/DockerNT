@@ -160,7 +160,7 @@ std::string numbers(char what, std::initializer_list<i32> v) {
 //   M <number> <x> <y> <1 if it follows the pointer> <x> <y> <top> <bottom>, and l t r b of each window in front: where its
 //                               picture is; where it is from the pointer, and how far up and down it goes.  M 0: it is back
 //   W <1 if a d follows that belongs to it> <how far down a window can be dragged> <n>, and <id> <l> <t> <r> <b> of n buttons on
-//                               the taskbar, each for a window; then for each window that is seen, from the front to the back: <id> <l> <t> <r> <b> <its shadow's width> <1 mixed with what is behind it | 2 cannot be clicked | 4 always in front>
+//                               the taskbar, each for a window; then for each window that is seen, from the front to the back: <id> <l> <t> <r> <b> <its shadow's width> <1 mixed with what is behind it | 2 cannot be clicked | 4 always in front | 8 its program scrolls with the finger by itself>
 //                               <how many of b's pictures are in it> <n>, and l t r b, from its corner, of n places to drag it by.
 //                               Not told while a window is apart (L)
 //   n <windows>, p <text>, a 1 (a program records), y <0|1> (the screen has to stay on), s <verb> <path> (`programs`, `wallpaper`, `icon`: what pntshell.exe has written when it was started with `list`, `wallpaper` or `icon`; `shell`: what is pinned and in the notification area; `menu`: Start), x <1 to start again>
@@ -663,7 +663,7 @@ std::string plan() {
         const bool free = can_lift(w) && w->grabs_w == r.width() && w->grabs_h == r.height() && !(w->style() & (WS_MINIMIZE | WS_MAXIMIZE));
         const u32 grabs = free ? w->grab_count : 0;
         out += " " + std::to_string(static_cast<u32>(w->hwnd));
-        for (i32 n : {s.left, s.top, s.right, s.bottom, casts_shadow(w) ? dp(kShadow) : 0, (w->layered || w->has_shape ? 1 : 0) | (enabled(w) ? 0 : 2) | (w->exstyle() & WS_EX_TOPMOST ? 4 : 0),
+        for (i32 n : {s.left, s.top, s.right, s.bottom, casts_shadow(w) ? dp(kShadow) : 0, (w->layered || w->has_shape ? 1 : 0) | (enabled(w) ? 0 : 2) | (w->exstyle() & WS_EX_TOPMOST ? 4 : 0) | (w->own_fingers ? 8 : 0),
                       static_cast<i32>(std::count(pictures.begin(), pictures.end(), ' ') / 16), static_cast<i32>(grabs)})
             out += " " + std::to_string(n);
         for (u32 i = 0; i < grabs; ++i) {
