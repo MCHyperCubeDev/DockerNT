@@ -73,7 +73,10 @@ async function toggle_panel() {
 function closed() {
   open.value = false;
   rest();
-  if (!document.activeElement || document.activeElement === document.body || document.activeElement === ball.value) keys.focus({preventScroll: true});
+  setTimeout(() => {  // the menu in it gives the focus back to its button first
+    const has = document.activeElement;
+    if (!open.value && (!has || has === document.body || has === ball.value || has.closest('#panel'))) keys.focus({preventScroll: true});
+  });
 }
 function close() {
   panel.value.Hide(false);
@@ -123,6 +126,16 @@ const drawn = computed(() => {
   }
   return '';
 });
+// The way that sound and input take: the user's choice, and what of it there is.
+const WAYS = [['auto', text('Automatic', '自动')], ['direct', text('UDP, direct', 'UDP 直连')], ['relay', text('UDP, relayed', 'UDP 中转')], ['tcp', 'TCP']];
+const ways = () => ({chosen: window.webntWay.chosen, able: window.webntWay.able, relay: window.webntWay.relay});
+const way = ref(ways());
+addEventListener('webnt-line', () => { way.value = ways(); });
+const can_go = id => id === 'relay' ? way.value.relay : id !== 'direct' || way.value.able;
+function turn_way(id) {
+  window.webntWay.turn(id);
+  way.value = ways();
+}
 const line = ref(window.webntLine);
 const udp = ref(window.webntUdp);
 addEventListener('webnt-line', () => { line.value = window.webntLine, udp.value = window.webntUdp; });
@@ -159,6 +172,17 @@ const facts = computed(() => [
       </div>
       <ToggleSwitch v-if="touched" id="typing" :Header="text('Touch keyboard', '触摸键盘')" :IsOn="typing" :OnContent="text('On', '开')" :OffContent="text('Off', '关')" @update:IsOn="turn_typing" />
       <ToggleSwitch id="saving" :Header="text('Save mobile data', '移动数据优化')" :IsOn="saving" :OnContent="text('On', '开')" :OffContent="text('Off', '关')" @update:IsOn="turn_saving" />
+      <StackPanel v-if="way.able" :Spacing="8">
+        <TextBlock :Text="text('Way for sound and input', '声音和操作的线路')" />
+        <DropDownButton id="ways" :Content="WAYS.find(([id]) => id === way.chosen)[1]">
+          <DropDownButton.Flyout>
+            <MenuFlyout Placement="BottomEdgeAlignedLeft">
+              <RadioMenuFlyoutItem v-for="[id, name] in WAYS" :key="id" GroupName="ways" :IsChecked="id === way.chosen" :IsEnabled="can_go(id)"
+                                   :Text="id === 'relay' && !way.relay ? `${name}${text(' (not set up)', '（未配置）')}` : name" @Click="turn_way(id)" />
+            </MenuFlyout>
+          </DropDownButton.Flyout>
+        </DropDownButton>
+      </StackPanel>
       <form ref="leave" class="buttons" method="post" action="/logout" @submit.prevent>
         <Button v-if="can" id="full" @Click="toggle_full">{{ full ? text('Leave full screen', '退出全屏') : text('Full screen', '全屏') }}</Button>
         <Button id="apps" @Click="go('/apps')">{{ tab ? text('All programs', '全部程序') : text('Tabs mode', '多标签页模式') }}</Button>

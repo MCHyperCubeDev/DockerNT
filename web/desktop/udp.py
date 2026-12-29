@@ -39,6 +39,7 @@ class Udp:
         self.lately = collections.deque(maxlen=40)  # seconds there and back, for 10 seconds
         self.process = self.reading = None
         self.relayed = False
+        self.way = 'auto'       # that the user has chosen: that, or direct, relay or tcp
         self.starting = asyncio.Lock()
 
     async def start(self):
@@ -47,14 +48,28 @@ class Udp:
                 return
             if self.reading:
                 await asyncio.gather(self.reading, return_exceptions=True)
-            relays = await self.the_relay().there()
-            self.process = await asyncio.create_subprocess_exec(PROGRAM, ','.join(SERVERS), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
+            relays = [] if self.way == 'direct' else await self.the_relay().there()
+            if self.way == 'tcp' or self.way == 'relay' and not relays:
+                return
+            env = {**os.environ, 'WEBNT_UDP_RELAYED': '1'} if self.way == 'relay' else None
+            self.process = await asyncio.create_subprocess_exec(PROGRAM, ','.join(SERVERS), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, env=env)
             self.give('t', json.dumps(relays).encode())
             self.reading = asyncio.ensure_future(self.read())
 
+    def invitation(self):
+        """For the page: whether there is a relay for it, and who tells it its own address."""
+        return f'~ s {int(self.the_relay().wanted)} {",".join(SERVERS)}'
+
     async def heard(self, text):
-        """What the page says over TCP to get here: ~, o or c, and an offer or an address as JSON."""
+        """What the page says over TCP to get here: ~, o or c, and an offer or an address as JSON; or w and the way that it is to take."""
         _, kind, what = (text.split(' ', 2) + ['', ''])[:3]
+        if kind == 'w' and what in ('auto', 'direct', 'relay', 'tcp'):
+            if what != self.way:
+                self.way, self.up = what, False
+                if self.process and self.process.returncode is None:  # the next offer starts another one
+                    self.process.kill()
+                    await self.process.wait()
+            return
         if kind not in ('o', 'c') or len(what) > 1 << 16:
             return
         try:
@@ -102,8 +117,8 @@ class Udp:
             self.lately.clear()
 
     def quick(self, away):
-        """Whether it is there, and takes about as long as TCP does, or less."""
-        return self.up and min(self.lately, default=float('inf')) <= away * 1.25 + 0.03
+        """Whether it is there, and takes about as long as TCP does, or less; or whether the user wants it all the same."""
+        return self.up and (self.way != 'auto' or min(self.lately, default=float('inf')) <= away * 1.25 + 0.03)
 
     def small(self, message):
         if self.up:

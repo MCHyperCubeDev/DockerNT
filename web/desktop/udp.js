@@ -6,7 +6,8 @@ const udp = (() => {
   const kSilence = 1200;     // ms without anything: it has ended, or stopped
   const kPatience = 20000;   // ms until a way that does not come, or does not come back, is given up
   const kAgain = 30000, kSeldom = 300000;  // ms until it is tried again, longer each time
-  let servers = null, side = null, again = kAgain, tried = 0, timer = 0, say = null, take = null, hear = null, turned = null, known = false, relayed = false;
+  let servers = null, side = null, again = kAgain, tried = 0, timer = 0, say = null, take = null, hear = null, turned = null, known = false, relayed = false, relay = false;
+  let way = 'auto';          // that the user has chosen: that, or direct, relay or tcp
 
   class Side {
     constructor() {
@@ -49,6 +50,7 @@ const udp = (() => {
     clearTimeout(timer);
     timer = 0;
     side?.close();
+    relayed = false;  // until the server says so
     tried = performance.now();
     try { side = new Side(); } catch { side = null; }
   }
@@ -70,8 +72,11 @@ const udp = (() => {
     told(line) {
       if (line.startsWith('s ')) {
         if (!globalThis.RTCPeerConnection || new URLSearchParams(location.search).get('udp') === '0') return;
-        servers = line.slice(2).split(',').filter(Boolean);
-        return begin();
+        relay = line[2] === '1';
+        servers = line.slice(4).split(',').filter(Boolean);
+        dispatchEvent(new Event('webnt-line'));
+        if (way === 'auto') return begin();
+        return this.turn(way);
       }
       if (line.startsWith('r ')) {
         relayed = line[2] === '1';
@@ -84,6 +89,19 @@ const udp = (() => {
       const channel = side?.channels.s;
       if (known && channel.readyState === 'open' && channel.bufferedAmount < 1 << 16) channel.send(message);
     },
+    // Another way, from now on.
+    turn(to) {
+      way = to;
+      if (!servers) return;
+      say(`~ w ${way}`);
+      if (known) turned(known = false, false);
+      again = kAgain;
+      if (way !== 'tcp') return begin();
+      clearTimeout(timer), timer = 0;
+      side?.close(), side = null;
+    },
+    get able() { return !!servers; },   // whether there may be a way at all
+    get relay() { return relay; },      // whether the server has one
     get up() { return known; },
     close() { side?.close(), side = null, clearTimeout(timer); },
   };

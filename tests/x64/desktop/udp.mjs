@@ -93,6 +93,28 @@ const relayed = async () => {
     assert.equal(count().month, month);
     assert.ok(count().bytes >= 0.2e6 && count().bytes < 0.6e6, `what went through is counted: ${count().bytes}`);
     await desktop('the relay after that', {env, udp: false, dead: true});
+    // The user chooses, in the ball.
+    await desktop('the choice', {env: {...env, WEBNT_TURN_GB: '1', WEBNT_UDP_RELAYED: '', WEBNT_UDP_LOOPBACK: '1'}}, async ({page, helper, corner, sounds}) => {
+      const choose = async name => {
+        if (!await page.locator('#ways').isVisible()) await page.click('#ball');
+        await page.click('#ways');
+        await page.getByRole('menuitemradio', {name, exact: true}).click();
+      };
+      const is = way => until(`the way is ${way || 'TCP'}`, () => page.evaluate(way => (window.webntUdp || '') === way, way));
+      for (const [name, way] of [[/UDP, relayed|UDP 中转/, 'relay'], [/UDP, direct|UDP 直连/, 'direct'], [/^TCP$/, ''], [/UDP, relayed|UDP 中转/, 'relay']]) {
+        await choose(name);
+        await is(way);
+        if (!way) await until('nothing is there for UDP', () => !helper().length);
+        await wait(1000);
+        await is(way);
+      }
+      await page.mouse.click(100, 200);  // closes what the ball has opened
+      await sounds('the sound goes on');
+      await corner(true);
+      await corner(false);
+      await page.reload();
+      await is('relay');
+    });
   } finally {
     server.kill();
     rmSync(folder, {recursive: true});

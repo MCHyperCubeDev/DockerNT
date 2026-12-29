@@ -70,7 +70,8 @@ the page's address, `DOCKERNT_UDP=0` in the server's environment, or the page of
 
 Restart in the Start menu starts Windows again; after Shut down the page offers to start it.
 
-The ball at the side of the page says whether sound and input go over UDP or TCP.
+The ball at the side of the page says whether sound and input go over UDP or TCP, and there one can choose: automatic, UDP direct, UDP relayed, TCP.
+Pictures always go over TCP.
 
 Inside Windows the names that were PocketNT's, such as the card's, are dockerNT's since 1.0.1.
 

@@ -538,7 +538,7 @@ class Twin:
     async def invite(self):
         """Tells the page that there may be a way over UDP."""
         if self.udp and not self.watching:
-            await self.send('~ s ' + ','.join(direct.SERVERS))
+            await self.send(self.udp.invitation())
             self.watching = asyncio.ensure_future(self.watch())
 
     async def picture(self, data):

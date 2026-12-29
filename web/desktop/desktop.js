@@ -596,6 +596,20 @@ socket.onmessage = ({data}) => {
   here += data.byteLength ?? data.length;
   arrived_as(came++, data);
 };
+// The way that sound and input take. Kept in this browser.
+let way = 'auto';
+try { way = localStorage.getItem('dockernt-way') ?? way; } catch { /* there is no storage */ }
+if (!['auto', 'direct', 'relay', 'tcp'].includes(way)) way = 'auto';
+window.webntWay = {
+  get chosen() { return way; },
+  get able() { return udp.able; },
+  get relay() { return udp.relay; },
+  turn(to) {
+    way = to;
+    try { localStorage.setItem('dockernt-way', way); } catch { /* there is no storage */ }
+    udp.turn(way);
+  },
+};
 udp.ready({
   say: send,
   take(number, data, bytes) {
@@ -612,6 +626,7 @@ udp.ready({
     dispatchEvent(new Event('webnt-line'));
   },
 });
+udp.turn(way);  // nothing is said before the server has
 function received(data) {
   last = last.then(() => typeof data === 'string' ? told(data) : draw(data)).catch(error => console.error(error));
 }
