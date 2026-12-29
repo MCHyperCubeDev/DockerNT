@@ -6,20 +6,32 @@
 
 dockerNT es un núcleo NT en modo usuario: responde a las llamadas al sistema de las propias DLL de Windows, y los programas x64 sin modificar se ejecutan directamente en el procesador.
 
-![Administrador de tareas y Explorador en el escritorio](../images/desktop.jpg)
+![Barra de tareas e Inicio](../images/desktop.jpg)
 
 ## Características
 
-- **Sin máquina virtual.** Ni KVM, ni `--privileged`, ni root: basta un contenedor normal.
-- **Tres formas de ejecutarlo.** En Docker, directamente en Linux o WSL 2, o en una plataforma en la nube que acepte una imagen de contenedor.
-- **Todo en el navegador.** Instalación, escritorio, sonido y pantalla completa; el escritorio se adapta al tamaño de la ventana.
-- **Dibuja tu tarjeta gráfica.** Los programas que usan Direct3D 11, como Edge y Chrome, pueden dibujar mediante WebGPU con la tarjeta del equipo que tiene abierta la página. Sin WebGPU dibuja el procesador.
-- **Tres orígenes de Windows.** La descarga de Microsoft, el Windows de tu equipo (solo se lee) o tu propio archivo ISO, ESD o WIM.
+- **Sin máquina virtual.** Sin KVM, sin `--privileged`, sin root: basta un contenedor normal. Ejecuta programas de 64 y 32 bits.
+- **Tres formas de ejecutarlo.** En Docker, directamente en Linux o WSL 2, o en una nube que acepte imágenes de contenedor.
+- **Barra de tareas e Inicio de Windows 11** en la página, con vistas previas. Sonido, pantalla completa y un escritorio que sigue el tamaño y la nitidez de tu pantalla.
+- **Una pestaña por programa.** Cada programa puede tener su pestaña e instalarse desde el navegador como aplicación.
+- **Móviles y tabletas.** Multitáctil de hasta diez dedos y una bola flotante con teclado táctil, conexión, GPU y consumo de datos.
+- **Pensado para redes lentas.** El navegador decodifica el vídeo y compone las ventanas arrastradas; sonido y entrada tienen conexión propia, por UDP si es posible.
+- **Dibuja tu tarjeta gráfica.** Los programas Direct3D 11, como Edge y Chrome, pueden usar por WebGPU la GPU del dispositivo que abre la página.
+- **Modo público.** Desactivado al principio: cuando todos se van, Windows vuelve a como estaba.
+- **Tres orígenes de Windows.** La descarga de Microsoft, el Windows de tu equipo (solo se lee) o tu archivo ISO, ESD o WIM.
 - **No incluye archivos de Microsoft.** Necesitas una licencia de Windows 11.
 
-| Edge | |
+**En la versión de desarrollo, para la próxima publicación:** página de ajustes, relé TURN y elección entre UDP y TCP, menos calidad antes que menos fotogramas en redes débiles, y órdenes de dibujo como experimento.
+
+| Una pestaña por programa | Ajustes (próxima versión) |
 | --- | --- |
-| ![Microsoft Edge muestra una página](../images/edge.jpg) | Probado hasta ahora: Edge, Chrome, Explorador, Bloc de notas, Administrador de tareas, `cmd.exe` |
+| ![Una pestaña por programa](../images/programs.jpg) | ![Ajustes (próxima versión)](../images/settings.jpg) |
+
+| Edge | Bola flotante |
+| --- | --- |
+| ![Edge](../images/edge.jpg) | <img src="../images/ball.jpg" alt="Bola flotante" width="220"> |
+
+Probado hasta ahora: Edge, Chrome, Explorador, Bloc de notas, Administrador de tareas, `cmd.exe`
 
 ## Instalación
 
@@ -73,8 +85,13 @@ Abre la dirección de la aplicación, inicia sesión y elige la descarga. Si el 
 ## Límites
 
 - No hay aplicaciones de la Store, y Direct3D 12 no usa la tarjeta gráfica; la grabación de sonido queda en silencio.
-- El dibujo mediante WebGPU solo se ha probado con un adaptador por software, aún no con tarjetas reales.
+- El dibujo por WebGPU se prueba con un adaptador por software; en tarjetas reales y móviles se ha probado poco.
+- En 1.0.1 el vídeo puede ir a saltos cuando se usa UDP: añade `?udp=0` a la dirección.
 - Dentro no se imponen los límites de seguridad propios de Windows, como los permisos de archivos. No abras nada en lo que no confíes. Sin Docker, los programas pueden acceder a tus archivos; con Docker, solo a los del contenedor.
+
+## Recomendado: WinUIonWeb
+
+Las páginas de dockerNT (inicio de sesión, instalación, ajustes y bola flotante) están hechas con [WinUIonWeb](https://github.com/Furry-Xiyi/WinUIonWeb), de Furry-Xiyi: controles WinUI 3 para Vue en la web, con acrílico y licencia MIT. Si quieres que tu aplicación web se sienta como Windows 11, pruébalo y dale una estrella.
 
 ## Más
 

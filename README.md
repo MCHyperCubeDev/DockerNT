@@ -6,20 +6,32 @@
 
 A user-mode NT kernel answers the system calls of Windows' own DLLs, and unmodified x64 programs run directly on the processor.
 
-![Task Manager and Explorer on the desktop](docs/images/desktop.jpg)
+![Taskbar and Start](docs/images/desktop.jpg)
 
 ## Features
 
-- **No virtual machine.** No KVM, no `--privileged`, no root: an ordinary container is enough.
+- **No virtual machine.** No KVM, no `--privileged`, no root: an ordinary container is enough. 64-bit and 32-bit programs run.
 - **Three ways to run it.** In Docker, directly on Linux or in WSL 2, or on a cloud platform that takes a container image.
-- **Everything in the browser.** Setup, the desktop, sound, full screen; the desktop follows the size of the window.
-- **Your graphics card draws.** Programs that use Direct3D 11, such as Edge and Chrome, can draw through WebGPU with the card of the computer whose browser is open. Without WebGPU the processor draws.
-- **Three sources of Windows.** Microsoft's download, the Windows on your computer (it is only read), or your own ISO, ESD or WIM file.
+- **Windows 11 taskbar and Start** in the page, with window previews. Sound, full screen, and a desktop that follows the size and sharpness of your screen.
+- **A tab for each program.** Each program can have a browser tab of its own, and be installed from the browser as an app.
+- **Phones and tablets.** Up to ten fingers of multi-touch, and a floating ball with the touch keyboard, connection, GPU and data use.
+- **Made for slow lines.** Video is decoded and dragged windows are composed by the browser; sound and input have their own connection, over UDP where it gets through.
+- **Your graphics card draws.** Programs that use Direct3D 11, such as Edge and Chrome, can draw through WebGPU with the card of the device whose browser is open.
+- **Public mode.** Off at first: when everybody has gone, Windows goes back to what it was.
+- **Three sources of Windows.** Microsoft's download, the Windows on your computer (only read), or your own ISO, ESD or WIM file.
 - **None of Microsoft's files included.** You need a license for Windows 11.
 
-| Edge | |
+**In the development version, for the next release:** a settings page, a TURN relay and a choice of UDP or TCP, lower picture quality instead of fewer frames on a weak network, and drawing commands as an experiment.
+
+| A tab for each program | Settings (next release) |
 | --- | --- |
-| ![Microsoft Edge shows a page](docs/images/edge.jpg) | Tried so far: Edge, Chrome, Explorer, Notepad, Task Manager, `cmd.exe` |
+| ![A tab for each program](docs/images/programs.jpg) | ![Settings (next release)](docs/images/settings.jpg) |
+
+| Edge | Floating ball |
+| --- | --- |
+| ![Edge](docs/images/edge.jpg) | <img src="docs/images/ball.jpg" alt="Floating ball" width="220"> |
+
+Tried so far: Edge, Chrome, Explorer, Notepad, Task Manager, `cmd.exe`
 
 ## Install
 
@@ -73,8 +85,13 @@ Open the address of the app, log in and choose the download. If the start fails,
 ## Limits
 
 - No Direct3D 12 on the graphics card, no Store apps; recording is silent.
-- Drawing through WebGPU has only been tested with a software adapter, not yet with real cards.
+- Drawing through WebGPU is tested with a software adapter; on real cards and phones it has had little testing.
+- In 1.0.1, video can stutter while the desktop goes over UDP: add `?udp=0` to the address.
 - Windows' own boundaries, such as file permissions, are not enforced inside. Do not open what you do not trust. Run directly, programs can reach your files; in Docker only the container's.
+
+## Recommended: WinUIonWeb
+
+The pages of dockerNT (login, setup, settings and the floating ball) are built with [WinUIonWeb](https://github.com/Furry-Xiyi/WinUIonWeb) by Furry-Xiyi: WinUI 3 controls, with acrylic, for Vue on the web, under the MIT license. If you want your web app to look and behave like Windows 11, try it and give it a star.
 
 ## More
 
