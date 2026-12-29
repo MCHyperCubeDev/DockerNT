@@ -26,12 +26,24 @@ They show the address and the password of the page. `stop`, `reinstall` and `uni
 `--source`, `--port` and `--language` (`-Source`, `-Port`) the options. On a server the port is not open to others: reach it with
 `ssh -L 8080:127.0.0.1:8080 SERVER`.
 
+## A tab for each program
+
+Open `/apps`; the ball over the desktop leads there, too. It lists what the Start menu has; each
+program opens in a tab of the browser, which has its title and icon, with its menus and dialogs inside. The way back is *Whole desktop*:
+the windows are on it as they were. Behind the list is the desktop's wallpaper, which changes with it. There is either the desktop or the tabs, whichever was opened last.
+
+- Closing a tab leaves its program running: `/apps` lists it and can close it. Closing the program closes its tab.
+- When a program opens another window by itself, the browser may not allow another tab for it. The tab then says so and has a button.
+  Allow pop-ups for this address to have them open at once.
+- In tabs programs are drawn by the server's processor, not by your graphics card. Edge and Chrome are faster on the desktop.
+
 ## The graphics card
 
 Programs that use Direct3D 11, such as Edge and Chrome, draw with the graphics card of the computer whose browser shows the desktop,
 if that browser has WebGPU. Otherwise the processor draws, as it does with `?gpu=0` at the end of the page's address. Programs decide
 that when they start: close them and open them again after changing it. The ball at the side of the page opens what says whether the card draws,
 and if not, why.
+On the desktop the ball keeps above the taskbar, which the page draws itself, with Start, as Windows 11 has them.
 
 ## How the page gets the files of this computer
 

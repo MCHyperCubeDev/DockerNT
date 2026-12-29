@@ -96,9 +96,9 @@ try {
   await picture('scrolled');
 
   // As many pictures as a fast screen shows. This one has 60, and is only said to have more.
-  const page2 = `data:text/html,<title>Slow</title><body><div id="a" style="position:absolute;width:80px;height:80px;background:red"></div><script>let n=0,t=performance.now();(function f(now){a.style.left=now/4%25600+'px';++n;if(now-t>2000){document.title=(n/2>90?'Fast ':'Slow ')+Math.round(n/2);n=0;t=now}requestAnimationFrame(f)})(t)</script>`;
+  const quick = `data:text/html,<title>Slow</title><body><div id="a" style="position:absolute;width:80px;height:80px;background:red"></div><script>let n=0,t=performance.now();(function f(now){a.style.left=now/4%25600+'px';++n;if(now-t>2000){document.title=(n/2>90?'Fast ':'Slow ')+Math.round(n/2);n=0;t=now}requestAnimationFrame(f)})(t)</script>`;
   await page.evaluate(() => send('H 120'));
-  result(await start(['--run', chrome + page2, '--title', 'Fast ', '--wait', '60', '--settle', '1']) === 0, 'Chrome draws more than 90 pictures a second for a screen that shows 120');
+  result(await start(['--run', chrome + quick, '--title', 'Fast ', '--wait', '60', '--settle', '1']) === 0, 'Chrome draws more than 90 pictures a second for a screen that shows 120');
   await picture('fast');
   await page.evaluate(() => send('H 60'));
 
@@ -155,13 +155,11 @@ try {
     await picture('dragged');
 
     // Put away with its button on the taskbar, and back.
-    const button = (await page.evaluate(() => ahead.buttons)).find(b => b.id === window.id);
-    console.log('button', JSON.stringify(button));
-    if (button) {
+    const button = page.locator('#taskbar .program button[aria-label*="Chrome"]').first();
+    if (await button.count()) {
       const press = async () => {
-        await page.mouse.move((button.rect[0] + button.rect[2]) / 2, (button.rect[1] + button.rect[3]) / 2);
-        await page.mouse.down();
-        await page.mouse.up();
+        await button.click();
+        await page.mouse.move(5, 5);  // no pictures of its windows over what is compared
       };
       const open = await look(), [l, t] = there.rect;
       await press();
@@ -177,7 +175,7 @@ try {
       await page.waitForTimeout(5000);
       result(await its() && await page.evaluate(() => !document.querySelector('#ahead canvas')), 'and for the server too');
     } else {
-      result(false, 'the taskbar says where its buttons are');
+      result(false, 'Chrome has a button on the taskbar');
     }
   } else {
     result(false, 'where Chrome can be dragged is known');

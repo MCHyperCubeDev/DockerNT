@@ -3,6 +3,7 @@
 #include "files.hpp"
 #include "logon.hpp"
 #include "native.hpp"
+#include "programs.hpp"
 #include "taskbar.hpp"
 #include "viewer.hpp"
 #include "wallpaper.hpp"
@@ -95,6 +96,43 @@ static int show(const wchar_t *path) {
     return reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, nullptr, L"explorer.exe", what.c_str(), nullptr, SW_SHOWNORMAL)) > 32 ? 0 : 1;
 }
 
+// programs: tells the display what the Start menu has. start PATH: starts one of those.
+static int programs_for_display(const wchar_t *path) {
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    if (path) return programs::start(path);
+    wchar_t dir[MAX_PATH] = L"";
+    GetTempPathW(MAX_PATH, dir);
+    const std::wstring file = std::wstring(dir) + L"pntprograms.txt";
+    return programs::write(file) && ui::to_android(L"programs", file.c_str()) ? 0 : 1;
+}
+
+// wallpaper: tells the display the picture of the desktop, now and whenever it changes. One such program is enough: another
+// has the first one tell it again.
+static LRESULT CALLBACK wallpaper_teller(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_APP || (msg == WM_SETTINGCHANGE && wp == SPI_SETDESKWALLPAPER)) {
+        wchar_t dir[MAX_PATH] = L"";
+        GetTempPathW(MAX_PATH, dir);
+        const std::wstring file = std::wstring(dir) + L"pntwallpaper.jpg";
+        // Something else may be on its way to the display.
+        if (wallpaper::write(file.c_str()))
+            for (int tries = 0; tries < 10 && !ui::to_android(L"wallpaper", file.c_str()); ++tries) Sleep(100);
+        return 0;
+    }
+    return DefWindowProcW(window, msg, wp, lp);
+}
+
+static int wallpaper_for_display() {
+    const wchar_t *kClass = L"PntWallpaper";
+    if (HWND there = FindWindowW(kClass, nullptr)) return PostMessageW(there, WM_APP, 0, 0) ? 0 : 1;
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    HWND window = ui::popup(kClass, wallpaper_teller, 0);  // never shown
+    if (!window) return 1;
+    PostMessageW(window, WM_APP, 0, 0);
+    MSG msg;
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0) DispatchMessageW(&msg);
+    return 0;
+}
+
 // The desktop's own spacing of the icons is that for 96 DPI, whatever the DPI is. The list gets the right one, and
 // each time the desktop sets it again.
 static LRESULT CALLBACK spacing(HWND list, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR) {
@@ -123,6 +161,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR line, int) {
     int count = 0;
     wchar_t **args = CommandLineToArgvW(GetCommandLineW(), &count);
     if (args && count == 4 && !wcscmp(args[1], L"android")) return ui::to_android(args[2], args[3]) ? 0 : 1;  // open|share PATH
+    if (args && count == 2 && !wcscmp(args[1], L"programs")) return programs_for_display(nullptr);
+    if (args && count == 2 && !wcscmp(args[1], L"wallpaper")) return wallpaper_for_display();
+    if (args && count == 3 && !wcscmp(args[1], L"start")) return programs_for_display(args[2]);
     if (args && count == 3 && !wcscmp(args[1], L"run")) return run(args[2]);
     if (args && count == 3 && !wcscmp(args[1], L"show")) return show(args[2]);
     if (args && count == 3 && !wcscmp(args[1], L"open")) return files::open(args[2]);

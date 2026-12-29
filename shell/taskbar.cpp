@@ -2,6 +2,7 @@
 // clock. It also has the shell's keys.
 #include "taskbar.hpp"
 
+#include "programs.hpp"
 #include "start.hpp"
 #include "switcher.hpp"
 #include "tray.hpp"
@@ -21,7 +22,8 @@ using ui::px;
 
 namespace taskbar {
 
-static constexpr UINT_PTR kClock = 1;
+static constexpr UINT_PTR kClock = 1, kTell = 2;
+static constexpr int kTall = kPage ? 48 : 44;
 
 struct Button {
     HWND window;
@@ -95,7 +97,10 @@ RECT tray_rect(int i) {
     return r;
 }
 
-void changed() { InvalidateRect(g_window, nullptr, FALSE); }
+void changed() {
+    if (kPage) SetTimer(g_window, kTell, 100, nullptr);  // several things change at once
+    else InvalidateRect(g_window, nullptr, FALSE);
+}
 
 bool on_taskbar(HWND w) {
     if (!IsWindowVisible(w) || w == g_window || w == g_desktop) return false;
@@ -131,6 +136,7 @@ static void refresh() {
     else if (process != GetCurrentProcessId() || front == g_desktop) g_active = nullptr;
     for (Button &b : g_buttons)
         if (b.window == g_active) b.alert = false;
+    if (kPage) return;  // the page sees that itself
     const bool away = whole_screen(front ? GetAncestor(front, GA_ROOT) : nullptr);
     if (away == static_cast<bool>(IsWindowVisible(g_window))) ShowWindow(g_window, away ? SW_HIDE : SW_SHOWNOACTIVATE);
 }
@@ -179,7 +185,7 @@ static void look_again() {
     }
     if (now == last) return;
     last = now;
-    changed();
+    if (!kPage) changed();
 }
 
 // Tells the kernel where each window's button is, for a display that shows the window before we do (kernel/src/win32k/host.cpp: plan).
@@ -294,7 +300,7 @@ static void hide_tip() { ShowWindow(g_tip, SW_HIDE); }
 
 // Along the bottom of the screen; maximized windows stay above it, and off the round corners.
 static void place() {
-    int w = GetSystemMetrics(SM_CXSCREEN), h = GetSystemMetrics(SM_CYSCREEN), tall = px(44);
+    int w = GetSystemMetrics(SM_CXSCREEN), h = GetSystemMetrics(SM_CYSCREEN), tall = px(kTall);
     RECT work{g_edge, 0, w - g_edge, h - tall};
     SystemParametersInfoW(SPI_SETWORKAREA, 0, &work, SPIF_SENDCHANGE);
     SetWindowPos(g_window, HWND_TOPMOST, 0, h - tall, w, tall, SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -377,6 +383,76 @@ static void menu(POINT at) {
     }
 }
 
+// ---- the page's taskbar -------------------------------------------------------------------------
+
+static std::string g_told;
+
+// For the page: a line for each program that is pinned, `pin` and its path; for each icon of the notification area, `tray`, its tip
+// and its picture as in programs::write(); and `unread`, how many notifications are new.
+void tell_page() {
+    if (!kPage) return;
+    std::string all;
+    for (const std::wstring &p : programs::pins()) all += "pin\t" + programs::utf8(p) + "\n";
+    for (int i = 0; i < tray::count(); i++) {
+        std::wstring tip = tray::tip(i);
+        for (wchar_t &c : tip)
+            if (c < L' ') c = L' ';
+        all += "tray\t" + programs::utf8(tip) + "\t" + programs::pixels(tray::icon(i)) + "\n";
+    }
+    all += "unread\t" + std::to_string(tray::unread()) + "\n";
+    if (all == g_told) return;
+    if (programs::to_page(L"shell", all)) g_told = all;
+}
+
+static constexpr UINT kCommand = WM_APP + 0x50;  // from the kernel: host.cpp, "U"
+
+// What the user did there. web/desktop/bar.py has the same numbers.
+static void command(WPARAM what, LPARAM number) {
+    enum { kTellAll = 1, kBring, kMinimize, kDesktop, kExplorer, kTaskManager, kRun, kOff, kRestart, kStart, kPin, kUnpin, kLeft, kRight, kNotes, kTasks };
+    const HWND w = reinterpret_cast<HWND>(number);
+    switch (what) {
+        case kTellAll:  // it has just come
+            start::tell_page();
+            g_told.clear();
+            changed();
+            break;
+        case kBring:
+            if (IsWindow(w)) bring(w);
+            break;
+        case kMinimize:
+            if (IsWindow(w)) ShowWindowAsync(w, SW_MINIMIZE);
+            break;
+        case kDesktop: show_desktop(); break;
+        case kExplorer: explorer(); break;
+        case kTaskManager: ui::open(L"taskmgr.exe"); break;
+        case kRun: ui::run_dialog(g_window); break;
+        case kOff: ui::end_session(false); break;
+        case kRestart: ui::end_session(true); break;
+        case kStart: start::launch(static_cast<UINT>(number)); break;
+        case kPin:
+        case kUnpin:
+            start::pin(static_cast<UINT>(number), what == kPin);
+            changed();
+            break;
+        case kLeft:
+        case kRight: {  // which icon, and where on the screen
+            const POINT at{static_cast<short>(LOWORD(number)), static_cast<short>(HIWORD(number))};
+            const int i = static_cast<int>(number >> 32);
+            tray::mouse(i, what == kLeft ? WM_LBUTTONDOWN : WM_RBUTTONDOWN, at);
+            tray::mouse(i, what == kLeft ? WM_LBUTTONUP : WM_RBUTTONUP, at);
+            break;
+        }
+        case kNotes: tray::toggle_list(); break;
+        case kTasks: switcher::toggle(); break;
+    }
+}
+
+// The page has Start, too.
+static void toggle_start() {
+    if (kPage) ui::to_android(L"menu", L"");
+    else start::toggle();
+}
+
 struct Key { UINT modifiers, vk; };
 static const Key kKeys[] = {
     {MOD_ALT, VK_TAB}, {MOD_ALT | MOD_SHIFT, VK_TAB}, {MOD_WIN, VK_TAB}, {MOD_WIN, 'E'}, {MOD_WIN, 'R'}, {MOD_WIN, 'D'},
@@ -391,7 +467,7 @@ static void key(const Key &k) {
         case 'R': ui::run_dialog(g_window); break;
         case 'D':
         case 'M': show_desktop(); break;
-        case 'S': start::toggle(); break;
+        case 'S': toggle_start(); break;
         case 'N': tray::toggle_list(); break;
         case VK_ESCAPE: ui::open(L"taskmgr.exe"); break;
         default: snap(k.vk);
@@ -456,7 +532,7 @@ static LRESULT app_bar(const COPYDATASTRUCT &data) {
 static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == g_shell_hook && msg) {
         if (wp == HSHELL_TASKMAN) {
-            start::toggle();
+            toggle_start();
         } else if (wp == HSHELL_FLASH) {
             for (Button &b : g_buttons)
                 if (b.window == reinterpret_cast<HWND>(lp) && b.window != g_active) b.alert = true;
@@ -481,8 +557,14 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         }
         case WM_ERASEBKGND: return 1;
         case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+        case kCommand: command(wp, lp); return 0;
         case WM_TIMER:
-            tray::tidy();
+            if (wp == kTell) {
+                KillTimer(w, kTell);
+                tell_page();
+                return 0;
+            }
+            if (tray::tidy() && kPage) changed();
             look_again();
             return 0;
         case WM_DISPLAYCHANGE:
@@ -571,9 +653,10 @@ static DWORD WINAPI run(void *) {
     cls.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     cls.lpszClassName = L"Shell_TrayWnd";
     RegisterClassExW(&cls);
-    g_window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, cls.lpszClassName, L"", WS_POPUP | WS_CLIPCHILDREN, 0,
+    g_window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | (kPage ? WS_EX_LAYERED | WS_EX_TRANSPARENT : 0), cls.lpszClassName, L"", WS_POPUP | WS_CLIPCHILDREN, 0,
                                0, 0, 0, nullptr, nullptr, cls.hInstance, nullptr);
     if (g_window) {
+        if (kPage) SetLayeredWindowAttributes(g_window, 0, 0, LWA_ALPHA);
         g_tip = ui::popup(L"PntTip", DefWindowProcW, WS_EX_NOACTIVATE | WS_EX_TRANSPARENT);
         place();
         tray::init();

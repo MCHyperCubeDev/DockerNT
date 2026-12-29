@@ -27,9 +27,13 @@ Where a packet is lost, a connection stops until it was sent again. So that the 
 second one too, for which "j <name>" tells the browser the address /twin/<name>: input, lines and small pictures. Who gets a message
 there also gets its number among those of the first connection, which are counted from 0, and does with it what comes first.
 
-Sound goes over WebSockets of its own, /sound, so that it does not wait behind pictures (web/desktop/voice.js). To the browser, 20 ms
+Sound goes over WebSockets of its own, /sound/<name>, so that it does not wait behind pictures (web/desktop/voice.js). To the browser, 20 ms
 at a time: which of them this is, a 32-bit little-endian number, then an Opus packet, or 960 frames of left and right as 16-bit ones.
 From the browser: "opus" or "plain", "on" and "off", and "rate <kilobits a second>".
+
+What the page's taskbar shows is JSON: bar.py.
+
+Each program can have a tab of the browser to itself instead: apps.py. "/app/..." shows one window, over a WebSocket like the desktop's.
 
 Programs that use Direct3D are drawn by the browser's GPU, while it has one. pntgpu (driver/webgpu), a process for each such
 program, connects to the abstract socket "NAME.gpu"; the browser is told "g <number>" and opens the WebSocket /gpu/<number>
@@ -59,6 +63,9 @@ import urllib.parse
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+import bar
+from apps import Apps
 
 HERE = Path(__file__).resolve().parent
 SCRIPT = 'text/javascript; charset=utf-8'
@@ -579,8 +586,9 @@ class Sounds:
                     number, plain, opus = self.waiting.popleft()
                     await self.web.send(struct.pack('<I', number) + (opus if self.opus and opus else plain))
 
-    def __init__(self, session):
-        self.session, self.lines, self.asked = session, set(), False
+    def __init__(self, session, heard):
+        """heard: is told whether a page listens, and says whether it is this one that programs are heard in."""
+        self.session, self.heard, self.lines, self.asked = session, heard, set(), False
         self.lately = collections.deque(maxlen=self.LATELY)
 
     async def listen(self, web):
@@ -609,6 +617,10 @@ class Sounds:
             going.cancel()
             await asyncio.gather(going, return_exceptions=True)
 
+    def close(self):
+        for line in self.lines:
+            line.web.writer.close()
+
     async def run(self):
         packer = None
         at, silent = None, 0    # the first frame that has not been sent
@@ -616,7 +628,7 @@ class Sounds:
             while True:
                 await asyncio.sleep(0.01)
                 lines = [line for line in self.lines if line.on]
-                if not lines or not self.session.sound_memory:
+                if not self.heard(bool(lines)) or not self.session.sound_memory:
                     at = None
                     self.lately.clear()
                     continue
@@ -726,15 +738,17 @@ class Gpus:
 
 class Gateway:
     PAGES = {'/': ('index.html', 'text/html; charset=utf-8'), '/desktop.js': ('desktop.js', SCRIPT), '/gpu.js': ('gpu.js', SCRIPT),
-             '/sound.js': ('sound.js', SCRIPT), '/voice.js': ('voice.js', SCRIPT), '/ahead.js': ('ahead.js', SCRIPT), '/scroll.js': ('scroll.js', SCRIPT)}
+             '/apps': ('apps.html', 'text/html; charset=utf-8'), '/app.js': ('app.js', SCRIPT), '/sound.js': ('sound.js', SCRIPT), '/voice.js': ('voice.js', SCRIPT),
+             '/ahead.js': ('ahead.js', SCRIPT), '/scroll.js': ('scroll.js', SCRIPT)}
 
     def __init__(self, name, password, secure, cookie=None):
         self.name, self.password, self.secure = name, password, secure
         self.cookie = cookie or secrets.token_urlsafe(32)
         self.viewer = None     # the task that serves who looks at the moment
+        self.apps = Apps(self, Session, Gpus)  # or the tabs that show one program each
         self.gpus = None       # and what can be drawn with there
-        self.sounds = None     # what is played, for the connections that are for that
-        self.twin = None       # and that one's connections
+        self.sounds = {}       # by the name of a page's connection: what is played, for the connections that are for that
+        self.twins = {}        # and the connection, for the second one
         self.zipped = {}       # our files, by name
         self.wrong = 0.0       # until when no password is tried
 
@@ -805,17 +819,26 @@ class Gateway:
         if path == '/session' and self.name:
             return await self.session(reader, writer, headers)
         if path.startswith('/twin/'):
-            twin = self.twin
-            if not twin or path[6:] != twin.name:
+            twin = self.twins.get(path[6:])
+            if not twin:
                 return await self.answer(writer, 404)
             return await self.upgrade(writer, headers) and await twin.second(WebSocket(reader, writer))
-        if path == '/sound':
-            sounds = self.sounds
+        if path.startswith('/sound/'):
+            sounds = self.sounds.get(path[7:])
             if not sounds:
                 return await self.answer(writer, 404)
             return await self.upgrade(writer, headers) and await sounds.listen(WebSocket(reader, writer))
         if path.startswith('/gpu/'):
             return await self.gpu(reader, writer, headers, path[5:])
+        if self.name and (path == '/apps/session' or path.startswith('/app/') and path.endswith('/session')):
+            if await self.upgrade(writer, headers):
+                if path == '/apps/session':
+                    return await self.apps.serve(WebSocket(reader, writer), path)
+                with self.twin(reader, writer) as web:
+                    await self.apps.serve(web, path)
+            return
+        if self.name and re.fullmatch(r'/app/(start/)?\w+', path):  # the desktop's page, which looks at its address: app.js
+            path = '/'
         if path not in self.PAGES:
             return await self.answer(writer, 404)
         name, kind = self.PAGES[path]
@@ -875,21 +898,35 @@ class Gateway:
     async def session(self, reader, writer, headers):
         if not await self.upgrade(writer, headers):
             return
+        with self.twin(reader, writer) as web:
+            await self.desktop(web)
+
+    @contextlib.contextmanager
+    def twin(self, reader, writer):
         little_waits(writer, 1 << 14)
-        self.twin = web = Twin(WebSocket(reader, writer))
+        web = Twin(WebSocket(reader, writer))
+        self.twins[web.name] = web
+        try:
+            yield web
+        finally:
+            del self.twins[web.name]
+            web.close()
+
+    async def desktop(self, web):
         if self.viewer:  # the desktop has one size: who comes last has it
             self.viewer.cancel()
         self.viewer = mine = asyncio.current_task()
         try:
+            await self.apps.leave()  # the windows are on the desktop again
             await self.show(web)
         except asyncio.CancelledError:
             await web.send('taken')
         finally:
             if self.viewer is mine:
-                self.viewer = self.twin = None
-            web.close()
+                self.viewer = None
 
-    async def show(self, web):
+    async def show(self, web, tab=None):
+        """The desktop, or the window of a tab (apps.py). Returns when the window has gone."""
         try:
             session = Session(self.name)
         except OSError:
@@ -906,12 +943,18 @@ class Gateway:
         way = Line()
         packer = await Pictures.start()
         processor = Processor()
-        self.sounds = Sounds(session)
+        def heard(listens):
+            if tab:
+                tab.listens = listens
+            return listens and (not tab or self.apps.loud(tab))
+        self.sounds[web.name] = sounds = Sounds(session, heard)
         saving = False          # the browser pays for what it gets: fewer pictures
         wake = asyncio.Event()
+        taskbar = None if tab else bar.Bar(self.name, session, web)
 
-        await session.send('L')
-        await session.send('W')
+        if not tab:
+            await session.send('L')
+            await session.send('W')
         await web.send(f'j {web.name}')
 
         async def from_session():
@@ -949,9 +992,18 @@ class Gateway:
                             layout = line
                         else:
                             await web.send(line)
+                    elif tab and line == 'e':
+                        return True
+                    elif tab and line == 'm':
+                        await web.send('m')
                     elif line[:2] in ('k ', 'q ', 'p ', 'w ', 'n ', 'x '):
                         await web.send(line)
+                    elif taskbar:
+                        await taskbar.told(line)
+                if taskbar:
+                    await taskbar.flush()
                 wake.set()
+            return False
 
         async def from_browser():
             nonlocal saving, dirty
@@ -961,6 +1013,11 @@ class Gateway:
                     wake.set()
                 elif re.fullmatch(r'e \d{1,15}', text):
                     await web.send(f'{text} {processor.busy()} {Gpus.sent}')
+                elif tab and text in ('H 0', 'H 1'):
+                    tab.hidden = text == 'H 0'
+                    wake.set()
+                elif tab and text[:2] in ('g', 'g '):
+                    pass  # windows in tabs are drawn by the server's processor
                 elif text in ('g', 'g 0') and not gpus.server:
                     self.gpus = gpus
                     await gpus.start(self.name, text == 'g' and os.environ.get('WEBNT_GPU') != '0')
@@ -973,7 +1030,14 @@ class Gateway:
                 elif text in ('l 0', 'l 1'):
                     saving = text == 'l 1'
                     wake.set()
+                elif taskbar and bar.ALLOWED.fullmatch(text):
+                    await session.send(text)
                 elif ALLOWED.fullmatch(text):
+                    if tab:
+                        if text[0] in 'fktp' or text[0] == 'm' and not text.endswith(' 0'):
+                            tab.used = time.monotonic()
+                        if text[0] == 'z':
+                            text = f'v {tab.window}{text[1:]}'
                     await session.send(text)
 
         async def pictures():
@@ -986,6 +1050,8 @@ class Gateway:
                 except asyncio.TimeoutError:
                     pass
                 wake.clear()
+                if tab and tab.hidden:  # nobody sees it: what is new then comes all at once later
+                    continue
                 if better and not (dirty or lift_dirty) and len(way.sent) < 4 and time.monotonic() >= quiet:  # nothing else is going on
                     data, better = await packer.better(16)
                     if data:
@@ -1067,19 +1133,23 @@ class Gateway:
                     line, layout = layout, None
                     await web.send('b 0' + line[3:])
 
-        tasks = [asyncio.ensure_future(f()) for f in (from_session, from_browser, pictures, self.sounds.run)]
+        tasks = [asyncio.ensure_future(f()) for f in (from_session, from_browser, pictures, sounds.run)]
         try:
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-            if tasks[0] in done:
+            if tasks[0] in done and not tasks[0].result():
                 await web.send('x 0')
             for t in done:
                 t.result()
+            return tasks[0] in done and tasks[0].result()
         finally:
             for t in tasks:
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             gpus.stop()
-            self.sounds = None
+            del self.sounds[web.name]
+            sounds.close()
+            if taskbar:
+                taskbar.stop()
             session.close()
             if packer:
                 packer.close()

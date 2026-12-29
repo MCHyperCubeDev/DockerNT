@@ -1,0 +1,29 @@
+# What the taskbar and Start of the real Windows 11 measure: the page's own (web/ui/Taskbar.vue) are compared with that.
+name: Windows 11 reference
+on:
+  push:
+    branches: ['claude/**']
+    paths: ['tests/win11/**', '.github/workflows/win11-reference.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: windows-11-arm
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - run: powershell -ExecutionPolicy Bypass -File tests/win11/measure.ps1 out
+        shell: cmd
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: win11-reference
+          path: out
+          retention-days: 14
+      - if: always()  # for who cannot get at the artifact, as scripts/lib_x64_pictures.sh does
+        shell: python
+        run: |
+          import base64, pathlib, textwrap
+          for f in sorted(pathlib.Path('out').iterdir()):
+              print(f'[file {f.name}]', *textwrap.wrap(base64.b64encode(f.read_bytes()).decode(), 4000), f'[end of {f.name}]', sep='\n')

@@ -6,7 +6,7 @@ const canvas = document.getElementById('screen');
 const keys = document.getElementById('keys');
 const say = document.getElementById('say');
 const paint = canvas.getContext('2d');
-const socket = new WebSocket(location.origin.replace(/^http/, 'ws') + '/session');
+const socket = new WebSocket(location.origin.replace(/^http/, 'ws') + (app ? app.address : '/session')), base = location.origin.replace(/^http/, 'ws');
 socket.binaryType = 'arraybuffer';
 
 // Where a packet is lost, a connection stops until that was sent again. So to a server far away there is a second one, and what is
@@ -33,7 +33,7 @@ function arrived_as(number, data) {
 }
 function open_twin() {
   if (twin || !name || !(window.webntLine?.away > kFarAway)) return;
-  const mine = twin = new WebSocket(socket.url.replace(/session$/, `twin/${name}`));
+  const mine = twin = new WebSocket(`${base}/twin/${name}`);
   mine.binaryType = 'arraybuffer';
   mine.onmessage = ({data}) => {  // its number, and whether it is text
     here += data.byteLength;
@@ -173,6 +173,7 @@ async function draw(data) {
     say.textContent = '';
     screen = null;
     adopt();
+    app?.sized(canvas.width / scale, canvas.height / scale);
   }
   show();
   if (next.length) {
@@ -297,7 +298,7 @@ function follow() {
 
 let ways;  // to get pictures of videos (gpu.js): the first worker has found out for all
 function program(number) {
-  const address = `${socket.url.replace(/session$/, 'gpu/')}${number}`, worker = new Worker(`gpu.js${version}`, {name: `gpu ${number}`});
+  const address = `${base}/gpu/${number}`, worker = new Worker(`gpu.js${version}`, {name: `gpu ${number}`});
   worker.postMessage({address, ways});
   gpus.set(Number(number), worker);
   drawing.add(worker);
@@ -400,6 +401,13 @@ function told(line) {
   switch (line[0]) {
   case 'j':
     name = rest;
+    listen();
+    break;
+  case '{':
+    shell.told(JSON.parse(line));
+    break;
+  case 'w':
+    shell.told({front: Number(rest)});
     break;
   case 'e':
     answered(...rest.split(' ').map(Number));
@@ -431,11 +439,15 @@ function told(line) {
   }
   case 'W': {
     const [later, ...numbers] = rest.split(' ').map(Number);
+    const plan = () => {
+      ahead.plan(numbers);
+      shell.told({plan: true});
+    };
     if (later) {
-      next.push(() => ahead.plan(numbers));
+      next.push(plan);
     } else {
       ahead.remember();
-      ahead.plan(numbers);
+      plan();
     }
     break;
   }
@@ -452,10 +464,38 @@ function told(line) {
     ended = text('Windows has ended.', 'Windows 已结束运行。');
     break;
   case 't':
-    ended = text('The desktop is open in another window.', '桌面已在另一个窗口中打开。');
+    ended = app ? app.taken() : text('The desktop is open in another window.', '桌面已在另一个窗口中打开。');
     break;
+  default:
+    app?.told(line);
   }
 }
+
+// ---- for the taskbar and Start (web/ui/Taskbar.vue), which come after this ----
+
+const shell = window.webntShell = {
+  windows: [], programs: null, pins: [], tray: [], unread: 0, front: 0,  // as web/desktop/bar.py tells them
+  icons: new Map(),
+  told(what) {
+    if (what.icon) this.icons.set(...what.icon);
+    for (const name of ['windows', 'programs', 'pins', 'tray', 'unread', 'front']) if (name in what) this[name] = what[name];
+    if (what.windows) for (const id of this.icons.keys()) if (!what.windows.some(w => w[0] === id)) this.icons.delete(id);
+    dispatchEvent(new CustomEvent('webnt-shell', {detail: what}));
+  },
+  send,
+  scale: () => scale,
+  picture: id => ahead.picture(id),
+  bring: id => ahead.bring(id),  // shows it at once, while Windows hears of it
+  // Whether this computer's GPU draws it: then only the page knows all of its picture.
+  drawn_here: id => !!ahead.windows.find(w => w.id === id)?.layers,
+  // Whether the window in front has all of the screen, as a video or a game does.
+  covered() {
+    const first = ahead.windows.find(w => this.windows.some(([id]) => id === w.id));
+    if (!first || !canvas.width) return false;
+    const [l, t, r, b] = first.rect;
+    return l <= 0 && t <= 0 && r >= canvas.width && b >= canvas.height;
+  },
+};
 
 // ---- the sound ----
 
@@ -469,10 +509,10 @@ audio.audioWorklet?.addModule(`/sound.js${version}`).then(() => {
   player.port.postMessage({port: port1}, [port1]);
   voice = new Worker(`/voice.js${version}`);
   voice.onmessage = ({data}) => data.bytes ? here += data.bytes : heard = data;
-  voice.postMessage({player: port2, address: socket.url.replace(/session$/, 'sound')}, [port2]);
+  voice.postMessage({player: port2}, [port2]);
   listen();
 }).catch(error => console.error(error));
-const listen = () => voice?.postMessage({wanted: audio.state === 'running' && socket.readyState === WebSocket.OPEN});
+const listen = () => voice?.postMessage({wanted: !!name && audio.state === 'running' && socket.readyState === WebSocket.OPEN, address: `${base}/sound/${name}`});
 audio.onstatechange = listen;
 for (const type of ['pointerdown', 'pointerup', 'keydown']) addEventListener(type, () => {
   if (audio.state !== 'running') audio.resume().catch(() => {});
@@ -491,11 +531,12 @@ let lost = false;
 function closed() {
   if (lost) return;
   lost = true;
-  listen();
   const own = twin;
   name = '';
+  listen();
   own?.close();
   last.then(async () => {
+    if (app?.over) return;
     say.textContent = ended || text('The connection was lost. Connecting again …', '连接已断开，正在重新连接…');
     // Windows goes on meanwhile. The page begins anew: what it had been told may no longer be so.
     for (let wait = 500; !ended; wait = Math.min(wait * 1.5, 5000)) {
@@ -509,11 +550,23 @@ socket.onclose = closed;
 // A connection that is dead often does not say so. The server answers every two seconds, unless the page is hidden.
 const kDead = 15000;
 let looked = performance.now();
+// A phone has often lost the connection while the page was not seen, or when it changed to another network. Then it is asked at once.
+const kAnswers = 4000;
+function there() {
+  if (document.hidden || !name || socket.readyState !== WebSocket.OPEN) return;
+  const asked = performance.now();
+  send(`e ${Math.round(asked)}`);
+  setTimeout(() => {
+    if (!document.hidden && last_heard < asked && performance.now() - asked < 2 * kDead) socket.close(), closed();
+  }, Math.max(kAnswers, 3 * (window.webntLine?.away ?? 0)));
+}
+document.addEventListener('visibilitychange', there);
+addEventListener('online', there);
 setInterval(() => {
   const now = performance.now();
   if (document.hidden || now - looked > 4000) last_heard = now;  // it was asleep, and has asked for nothing
   looked = now;
-  if (socket.readyState === WebSocket.OPEN && now - last_heard > kDead) socket.close(), closed();
+  if (name && socket.readyState === WebSocket.OPEN && now - last_heard > kDead) socket.close(), closed();
 }, 1000);
 
 socket.onopen = listen;
@@ -522,9 +575,9 @@ socket.onopen = listen;
 socket.addEventListener('open', async () => {
   const wanted = new URLSearchParams(location.search).get('gpu');  // 0: never; any: also one that pretends
   const adapter = wanted === '0' ? null : await navigator.gpu?.requestAdapter({powerPreference: 'high-performance'}).catch(() => null);
-  const able = adapter && (wanted === 'any' || !adapter.info?.isFallbackAdapter);
+  const able = !app && adapter && (wanted === 'any' || !adapter.info?.isFallbackAdapter);
   send(able ? 'g' : 'g 0');
-  say_who_draws(able ? 'ready' : wanted === '0' ? 'off' : !isSecureContext ? 'insecure' : !navigator.gpu ? 'unsupported' : 'none');
+  say_who_draws(able ? 'ready' : app ? 'tab' : wanted === '0' ? 'off' : !isSecureContext ? 'insecure' : !navigator.gpu ? 'unsupported' : 'none');
 });
 
 // How many pictures a second this screen shows, which programs then draw: at most 120, and 60 where data costs money, or while the
@@ -567,14 +620,19 @@ const later = () => {
   resizing = setTimeout(size, 150);
 };
 addEventListener('resize', later);
-socket.addEventListener('open', () => {
+function wishes() {
   if (saving) send('l 1');
+  told_hertz = 0;
+  say_hertz();
   size();
-});
+}
+socket.addEventListener('open', wishes);
 // The page may get to a screen with another scale without having another size.
 (function watch() {
   matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener('change', () => { later(); watch(); }, {once: true});
 })();
+
+app?.start({send, listen, wishes});
 
 // ---- the mouse ----
 
@@ -667,7 +725,10 @@ function same(event) {
 }
 
 const down = new Set();
+let alone = false;  // the Windows key, so far: Start is the page's own, and need not ask Windows
+canvas.addEventListener('pointerdown', () => { alone = false; });
 keys.addEventListener('keydown', event => {
+  if (!event.repeat) alone = !app && event.key === 'Meta' && !down.size;
   if (event.isComposing || event.key === 'Process') return;  // an input method has it
   const shortcut = event.ctrlKey || event.altKey || event.metaKey;
   if (event.ctrlKey && event.code === 'KeyV' && !event.altKey) return;  // the text comes first: see paste
@@ -679,13 +740,18 @@ keys.addEventListener('keydown', event => {
   send(`k ${vk} 1`);
 });
 keys.addEventListener('keyup', event => {
-  const vk = key(event.code);
+  const vk = key(event.code), start = alone && event.key === 'Meta';
+  alone = false;
+  if (start) send('k 232 1'), send('k 232 0');  // no key has this number: with it Windows does not take the other for alone
   if (down.delete(vk)) send(`k ${vk} 0`);
+  if (start) shell.told({menu: 1});
 });
-addEventListener('blur', () => {
+const release = () => {
   for (const vk of down) send(`k ${vk} 0`);
   down.clear();
-});
+};
+addEventListener('blur', release);
+keys.addEventListener('blur', release);  // Start has the keyboard now, and hears of the key that goes up
 function typed() {
   const text = keys.value.replace(/\r?\n/g, ' ');
   keys.value = '';

@@ -37,9 +37,10 @@ try {
 
   const context = await browser.newContext({viewport: {width: 640, height: 480}});
   await ears(context);
+  await context.addInitScript(() => addEventListener('DOMContentLoaded', () => document.head.append(Object.assign(document.createElement('style'), {textContent: '#bar { display: none }'}))));  // the desktop alone: the taskbar has taskbar.mjs
   const page = await context.newPage(), sockets = [], scripts = [];
   context.on('request', r => { if (/\.(js|css)(\?|$)/.test(r.url())) scripts.push(r.url()); });
-  page.on('websocket', s => sockets.push(s));
+  page.on('websocket', s => { if (s.url().endsWith('/session')) sockets.push(s); });
   page.on('pageerror', e => { throw e; });
   await page.goto(url);
   await page.fill('input[type=password]', 'wrong');
@@ -378,6 +379,12 @@ try {
     await second.keyboard[what]('F8');
     await until(`a key is ${what}, and answered, while the first connection stands still`, async () => await colour() === is);
   }
+  // Seen again after the connection has died without a word: the page asks at once, and begins anew.
+  const first = await second.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); twin.onmessage = () => {}; return performance.timeOrigin; });
+  await second.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  const asked = Date.now();
+  await until('a page that is seen again finds that its connection is dead', () => second.evaluate(first => performance.timeOrigin !== first && document.documentElement.dataset.pictures > 0, first).catch(() => false));
+  assert(Date.now() - asked < 9000, `after ${Date.now() - asked} ms`);
   // The gateway goes away for a while.
   const began = await second.evaluate(() => performance.timeOrigin);
   gateway.kill();
@@ -386,6 +393,7 @@ try {
   await until('the page is there again by itself', () => second.evaluate(began => performance.timeOrigin !== began && document.documentElement.dataset.pictures > 0, began).catch(() => false));
   await second.click('#ball');
 
+  assert.equal(await second.locator('#apps').count(), 1);  // to a tab for each program
   await second.click('#logout');
   await second.waitForSelector('input[type=password]');
   assert.deepEqual(await context.cookies(), []);

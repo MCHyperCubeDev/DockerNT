@@ -6,5 +6,9 @@ namespace start {
 void init();    // on the taskbar's thread
 void toggle();
 bool shown();
+// For the page's Start; programs by programs::number_of().
+void tell_page();  // all programs, now or when they are known
+void launch(unsigned program);
+void pin(unsigned program, bool on);
 void power_menu(HWND owner, POINT at);
 }

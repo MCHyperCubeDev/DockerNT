@@ -36,7 +36,7 @@ function take({data}) {
   const number = new DataView(data).getUint32(0, true);
   if (number <= last && last - number < 1000) return;  // the other connection was faster
   last = number;
-  if (packed) {
+  if (data.byteLength < 4 + kSlot * 4) {  // Opus, which not every server has the program for
     decodes ??= decoder();
     decodes.decode(new EncodedAudioChunk({type: 'key', timestamp: number * 20000, duration: 20000, data: new Uint8Array(data, 4)}));
     return;
@@ -82,11 +82,11 @@ function judged(late) {
 
 onmessage = async ({data}) => {
   if (data.player) {
-    ({address, player} = data);
+    ({player} = data);
     player.onmessage = e => judged(e.data);
     packed = await globalThis.AudioDecoder?.isConfigSupported({codec: 'opus', sampleRate: 48000, numberOfChannels: 2}).then(r => r.supported, () => false) ?? false;
   }
-  if ('wanted' in data) wanted = data.wanted;
+  if ('wanted' in data) ({wanted, address} = data);
   if (packed === undefined) return;
   lines.forEach((line, i) => {
     if (wanted && !line) open(i);

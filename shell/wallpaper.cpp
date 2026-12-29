@@ -5,6 +5,8 @@
 #include <objbase.h>
 #include <wincodec.h>
 
+#include <string>
+
 namespace wallpaper {
 
 template <typename T>
@@ -58,7 +60,8 @@ static BYTE *load(const wchar_t *path, UINT width, UINT height) {
     return pixels;
 }
 
-void paint() {
+// The user's picture, or that of Windows.
+static std::wstring chosen() {
     wchar_t path[MAX_PATH] = L"";
     DWORD size = sizeof path;
     RegGetValueW(HKEY_CURRENT_USER, L"Control Panel\\Desktop", L"WallPaper", RRF_RT_REG_SZ, nullptr, path, &size);
@@ -66,9 +69,13 @@ void paint() {
         GetWindowsDirectoryW(path, MAX_PATH);
         lstrcatW(path, L"\\Web\\Wallpaper\\Windows\\img0.jpg");
     }
+    return path;
+}
+
+void paint() {
     int w = GetSystemMetrics(SM_CXSCREEN), h = GetSystemMetrics(SM_CYSCREEN);
     HDC dc = GetDC(GetDesktopWindow());
-    if (BYTE *pixels = load(path, static_cast<UINT>(w), static_cast<UINT>(h))) {
+    if (BYTE *pixels = load(chosen().c_str(), static_cast<UINT>(w), static_cast<UINT>(h))) {
         BITMAPINFO bi = {};
         bi.bmiHeader.biSize = sizeof bi.bmiHeader;
         bi.bmiHeader.biWidth = w;
@@ -83,6 +90,52 @@ void paint() {
         FillRect(dc, &all, GetSysColorBrush(COLOR_BACKGROUND));
     }
     ReleaseDC(GetDesktopWindow(), dc);
+}
+
+// No side of it is longer than `most`.
+static bool encode(const wchar_t *path, const wchar_t *file, UINT most) {
+    Ref<IWICImagingFactory> wic;
+    Ref<IWICBitmapDecoder> decoder;
+    Ref<IWICBitmapFrameDecode> frame;
+    Ref<IWICBitmapScaler> scaler;
+    Ref<IWICFormatConverter> converter;
+    Ref<IWICStream> stream;
+    Ref<IWICBitmapEncoder> encoder;
+    Ref<IWICBitmapFrameEncode> out;
+    UINT w = 0, h = 0;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_IWICImagingFactory,
+                                reinterpret_cast<void **>(wic.out()))) ||
+        FAILED(wic->CreateDecoderFromFilename(path, nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, decoder.out())) ||
+        FAILED(decoder->GetFrame(0, frame.out())) || FAILED(frame->GetSize(&w, &h)) || !w || !h)
+        return false;
+    const UINT longer = w > h ? w : h;
+    if (longer > most) {
+        w = static_cast<UINT>(static_cast<ULONGLONG>(w) * most / longer);
+        h = static_cast<UINT>(static_cast<ULONGLONG>(h) * most / longer);
+        if (!w) w = 1;
+        if (!h) h = 1;
+    }
+    WICPixelFormatGUID format = GUID_WICPixelFormat24bppBGR;
+    return SUCCEEDED(wic->CreateBitmapScaler(scaler.out())) &&
+           SUCCEEDED(scaler->Initialize(frame.p, w, h, WICBitmapInterpolationModeFant)) &&
+           SUCCEEDED(wic->CreateFormatConverter(converter.out())) &&
+           SUCCEEDED(converter->Initialize(scaler.p, format, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)) &&
+           SUCCEEDED(wic->CreateStream(stream.out())) && SUCCEEDED(stream->InitializeFromFilename(file, GENERIC_WRITE)) &&
+           SUCCEEDED(wic->CreateEncoder(GUID_ContainerFormatJpeg, nullptr, encoder.out())) &&
+           SUCCEEDED(encoder->Initialize(stream.p, WICBitmapEncoderNoCache)) &&
+           SUCCEEDED(encoder->CreateNewFrame(out.out(), nullptr)) && SUCCEEDED(out->Initialize(nullptr)) &&
+           SUCCEEDED(out->SetSize(w, h)) && SUCCEEDED(out->SetPixelFormat(&format)) &&
+           SUCCEEDED(out->WriteSource(converter.p, nullptr)) && SUCCEEDED(out->Commit()) && SUCCEEDED(encoder->Commit());
+}
+
+bool write(const wchar_t *file) {
+    const std::wstring fresh = std::wstring(file) + L".new";
+    if (!encode(chosen().c_str(), fresh.c_str(), 1920)) {
+        HANDLE h = CreateFileW(fresh.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return false;
+        CloseHandle(h);
+    }
+    return MoveFileExW(fresh.c_str(), file, MOVEFILE_REPLACE_EXISTING);  // who reads the last one still can
 }
 
 }
