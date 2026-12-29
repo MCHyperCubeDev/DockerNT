@@ -27,8 +27,8 @@ const picture = async (page, name) => {
   console.log(`[picture ${name}]\n${jpeg.toString('base64').replace(/.{4000}/g, '$&\n')}\n[end of ${name}]`);
 };
 // How much of the page has the article's colour.
-const share = async (page, [r, g, b]) => {
-  const d = execFileSync('ffmpeg', ['-loglevel', 'error', '-i', '-', '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-'], {input: await page.screenshot(), maxBuffer: 1 << 26});
+const share = async (page, [r, g, b], clip) => {
+  const d = execFileSync('ffmpeg', ['-loglevel', 'error', '-i', '-', '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-'], {input: await page.screenshot({clip}), maxBuffer: 1 << 26});
   let n = 0;
   for (let i = 0; i < d.length; i += 3) n += Math.abs(d[i] - r) + Math.abs(d[i + 1] - g) + Math.abs(d[i + 2] - b) < 24;
   return n * 3 / d.length;
@@ -63,9 +63,6 @@ try {
   const list = await context.newPage();
   await list.goto(`${address}apps?gpu=any`);
   await list.waitForSelector('.grid a:has-text("Command Prompt")', {timeout: 90000});
-  // Some tab has to be there before the program looks for a GPU.
-  const [prompt] = await Promise.all([context.waitForEvent('page'), list.locator('.grid a', {hasText: 'Command Prompt'}).first().click()]);
-  await until('a console has a tab', prompt, () => prompt.evaluate(() => Number(document.documentElement.dataset.pictures) > 0), 90);
   for (const [name, program] of Object.entries({
     Edge: 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
     Chrome: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
@@ -75,13 +72,17 @@ try {
       run([program, '--no-first-run', '--no-default-browser-check', `--user-data-dir=C:\\Users\\Public\\${name}tabs`, '--new-window', `http://127.0.0.1:8098/${file}`].join('\t'));
       return page;
     };
-    await prompt.bringToFront();
+    // Some tab has to be there before the program looks for a GPU. That is the one that draws.
+    await list.bringToFront();
+    const [prompt] = await Promise.all([context.waitForEvent('page'), list.locator('.grid a', {hasText: 'Command Prompt'}).first().click()]);
+    await until('a console has a tab', prompt, () => prompt.evaluate(() => Number(document.documentElement.dataset.pictures) > 0), 90);
     let one, two;
     try {
       one = await open('one.html');
       if (!await until(`${name} is drawn by the GPU in its tab`, one, async () => await canvases(one) > 0 && await share(one, kGreen) > 0.4, 120)) continue;
       await wait(2000);
       await picture(one, `${name}-tab`);
+      result(await share(one, kGreen, {x: 100, y: 780, width: 900, height: 20}) > 0.5, `${name} fills its tab, to the bottom`);
       console.log(`${name}, scrolled: ${await scroll(one)} pictures a second`);
       two = await open('two.html');
     } catch (e) {
@@ -98,16 +99,20 @@ try {
     await picture(two, `${name}-second-tab`);
     await one.bringToFront();
     await until(`the first window of ${name} is still there`, one, async () => await share(one, kGreen) > 0.4, 15);
-    if (host && host !== prompt) {
-      const other = host === one ? two : one, color = host === one ? kBlue : kGreen;
+    if (host) {
+      const other = host === one ? two : one, color = host === one ? kBlue : kGreen, third = host === prompt && two;
       await host.close();
       await other.bringToFront();
       await until(`${name} goes on when the tab that draws is closed`, other, async () => draws(other) > 0 && await canvases(other) > 0 && await share(other, color) > 0.4, 60);
+      if (third) {
+        await third.bringToFront();
+        await until(`${name}'s other window gets its pictures from there`, third, async () => !draws(third) && await canvases(third) > 0 && await share(third, kBlue) > 0.4, 30);
+      }
       await picture(other, `${name}-after`);
     }
     run(`taskkill.exe\t/f\t/im\t${path.win32.basename(program)}`);
     await wait(3000);
-    for (const t of [one, two]) if (!t.isClosed()) await t.close();
+    for (const t of [prompt, one, two]) if (!t.isClosed()) await t.close();
   }
 } catch (e) {
   result(false, e.stack);

@@ -646,6 +646,8 @@ void view_gone(Window* w);          // the window is being destroyed
 void bring_to_front(u64 view);      // the input is for this view from now on, 0: the desktop
 bool has_keyboard(u64 view);        // whether what is typed goes to this view now
 void fit_later(Window* w);          // has its thread call
+bool fills_view(Window* w);    // it is in a view and can be sized: then it has that size, whatever its program says
+Rect rect_in_view(Window* w);  // where that is
 void fit_window(Call& c, Window* w);
 
 // ---- the end of threads and processes (window.cpp) ----------------------------------------
