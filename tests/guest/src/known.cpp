@@ -76,14 +76,14 @@ int main() {
     ten.dwMajorVersion = 10;
     const DWORDLONG least = VerSetConditionMask(VerSetConditionMask(0, VER_MAJORVERSION, VER_GREATER_EQUAL), VER_MINORVERSION, VER_GREATER_EQUAL);
     printf("Windows %lu.%lu, at least 10: %d\n", v.dwMajorVersion, v.dwMinorVersion, VerifyVersionInfoW(&ten, VER_MAJORVERSION | VER_MINORVERSION, least));
-    // The processors, asked for the old way: how many cores, and that they are there once each.
+    // The processors, asked for the old way: that each of them is in one core, which may have several.
     static SYSTEM_LOGICAL_PROCESSOR_INFORMATION cpus[128];
-    DWORD bytes = sizeof cpus, cores = 0;
+    DWORD bytes = sizeof cpus, in_cores = 0;
     ULONG_PTR all = 0;
     const BOOL told = GetLogicalProcessorInformation(cpus, &bytes);
     for (DWORD i = 0; i < bytes / sizeof *cpus; ++i)
-        if (cpus[i].Relationship == RelationProcessorCore) all |= cpus[i].ProcessorMask, ++cores;
-    printf("processors: %d, all of them %d\n", told, all && static_cast<DWORD>(__builtin_popcountll(all)) == cores && cores == GetActiveProcessorCount(0));
+        if (cpus[i].Relationship == RelationProcessorCore) all |= cpus[i].ProcessorMask, in_cores += static_cast<DWORD>(__builtin_popcountll(cpus[i].ProcessorMask));
+    printf("processors: %d, all of them %d\n", told, all && static_cast<DWORD>(__builtin_popcountll(all)) == in_cores && in_cores == GetActiveProcessorCount(0));
     // A desktop and a window station of one's own.
     HWINSTA station = CreateWindowStationW(nullptr, 0, WINSTA_ALL_ACCESS, nullptr), was = GetProcessWindowStation();
     SetProcessWindowStation(station);
