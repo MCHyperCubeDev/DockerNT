@@ -20,6 +20,9 @@ function Docker-Quietly { $ErrorActionPreference = 'Continue'; & docker @args 2>
 
 # Nothing the containers do needs a privilege. Docker's own filter of system calls stays on.
 $limits = '--user', '1000:1000', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges'
+# What entry.sh takes from the environment, where it is set in ours: set DOCKERNT_PUBLIC=1, then dockernt.
+$settings = 'DOCKERNT_PUBLIC', 'DOCKERNT_PUBLIC_MINUTES', 'DOCKERNT_NO_PASSWORD', 'DOCKERNT_GPU', 'DOCKERNT_UDP',
+    'DOCKERNT_TURN_KEY_ID', 'DOCKERNT_TURN_KEY', 'DOCKERNT_TURN', 'DOCKERNT_TURN_GB'
 
 function Test-Docker {
     if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
@@ -197,7 +200,7 @@ function Start-Desktop {
     # As large and with the same time as this Windows.
     $dpi = (Get-ItemProperty 'HKCU:\Control Panel\Desktop\WindowMetrics' -ErrorAction SilentlyContinue).AppliedDPI
     if (-not $dpi) { $dpi = 96 }
-    Start-Container 'run' @('-e', "POCKETNT_DPI=$dpi", '-e', "POCKETNT_ZONE=$([TimeZoneInfo]::Local.Id)")
+    Start-Container 'run' (@('-e', "POCKETNT_DPI=$dpi", '-e', "POCKETNT_ZONE=$([TimeZoneInfo]::Local.Id)") + @($settings | ForEach-Object { '-e'; $_ }))
     Say 'The first start takes a minute longer. To end it: dockernt stop' '第一次启动会多花一分钟左右。结束运行：dockernt stop'
 }
 
@@ -224,6 +227,7 @@ function Start-Direct {
         $wait = "for (`$i = 0; `$i -lt 600; ++`$i) { try { Invoke-WebRequest -UseBasicParsing 'http://127.0.0.1:$Port/' | Out-Null; Start-Process 'http://127.0.0.1:$Port/'; break } catch { Start-Sleep 1 } }"
         $opening = Start-Process powershell.exe -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile', '-EncodedCommand', ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($wait)))
     }
+    $env:WSLENV = (@($env:WSLENV) + $settings | Where-Object { $_ }) -join ':'  # WSL only hands on what is named there
     & wsl.exe @in --cd $PSScriptRoot --exec bash ./dockernt.sh $Command @options
     if ($LASTEXITCODE) {
         if ($opening -and -not $opening.HasExited) { Stop-Process -Id $opening.Id }

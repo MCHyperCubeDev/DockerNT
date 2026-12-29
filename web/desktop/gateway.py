@@ -33,6 +33,8 @@ From the browser: "opus" or "plain", "on" and "off", and "rate <kilobits a secon
 
 What the page's taskbar shows is JSON: bar.py.
 
+The page /settings says and changes what is in settings.py.
+
 Each program can have a tab of the browser to itself instead: apps.py. "/app/..." shows one window, over a WebSocket like the desktop's.
 
 Programs that use Direct3D are drawn by the browser's GPU, while it has one. pntgpu (driver/webgpu), a process for each such
@@ -70,6 +72,7 @@ import bar
 import direct
 import udp
 from apps import Apps
+from settings import Settings
 
 HERE = Path(__file__).resolve().parent
 SCRIPT = 'text/javascript; charset=utf-8'
@@ -96,6 +99,7 @@ STAY = 30 * 24 * 3600     # seconds until the password is asked for again
 QUIET = 0.25            # seconds without a new picture until rough ones are made better, a few at a time
 SAVING = 20             # pictures a second at most for a browser that asks for fewer
 EVERYBODY_GONE = 76     # what this ends with then, for launch/public.py
+ACCESS_CHANGED = 77     # and when who may come in was changed: launch/entry.sh starts all again
 ASKED, DEAD = 15, 60    # seconds: how often a browser is asked whether it is still there, and after how long without an answer it is not
 MOST = 1 << 20          # bytes in one message from the browser: the clipboard's text is the longest
 STRIPS = max(1, min(4, os.cpu_count() or 1))  # of a large picture, packed at the same time
@@ -122,6 +126,7 @@ ALLOWED = re.compile(r'(?:k \d{1,3} [01]|c \d{1,7}|m -?\d{1,5} -?\d{1,5} [0-7]|[
 
 
 PACKERS = ThreadPoolExecutor(STRIPS)
+RESTART = 'U 9 0'       # what the taskbar says for that (web/ui/Taskbar.vue, kDo)
 PICTURES = next((str(f) for f in (HERE.parents[1] / 'pntpicture', HERE.parents[1] / 'build/linux-x64/pntpicture') if os.access(f, os.X_OK)), None)
 NOTHING = struct.pack('<6H2I', 65535, 0, 1, 0, 0, 0, 0, 0)  # a picture without anything new, for what waits for the next one
 
@@ -845,14 +850,14 @@ class Gpus:
             writer.transport.abort()
 
 
-INSIDE = re.compile(r'/apps|/app/(?:start/)?\w+')  # the pages of the tabs (apps.py)
+INSIDE = re.compile(r'/apps|/settings|/app/(?:start/)?\w+')  # the pages of the tabs (apps.py), and that of the settings
 ICON = re.compile(r'/app/icon/([0-9a-f]+)-([0-9a-f]+)-(\d+)\.png')
 
 
 class Gateway:
     PAGES = {'/': ('index.html', 'text/html; charset=utf-8'), '/desktop.js': ('desktop.js', SCRIPT), '/gpu.js': ('gpu.js', SCRIPT),
              '/apps': ('apps.html', 'text/html; charset=utf-8'), '/app.js': ('app.js', SCRIPT), '/sound.js': ('sound.js', SCRIPT), '/voice.js': ('voice.js', SCRIPT),
-             '/ahead.js': ('ahead.js', SCRIPT), '/scroll.js': ('scroll.js', SCRIPT),
+             '/settings': ('settings.html', 'text/html; charset=utf-8'), '/ahead.js': ('ahead.js', SCRIPT), '/scroll.js': ('scroll.js', SCRIPT),
              '/direct': ('direct.html', 'text/html; charset=utf-8'), '/direct.js': ('direct.js', SCRIPT), '/udp.js': ('udp.js', SCRIPT)}
 
     def __init__(self, name, password, secure, cookie=None):
@@ -868,6 +873,8 @@ class Gateway:
         self.open = False      # whether everybody may come in without one
         self.present = set()   # the connections of the pages that show the desktop, a program or the list of them
         self.left = None       # when the last of them went
+        self.settings = Settings()
+        self.settings.password = password
 
     async def answer(self, writer, status, body=b'', kind='text/plain; charset=utf-8', more=(), cache='no-store'):
         head = [f'HTTP/1.1 {status} {http.HTTPStatus(status).phrase}', f'Content-Type: {kind}', f'Content-Length: {len(body)}',
@@ -939,6 +946,8 @@ class Gateway:
                 await self.answer(writer, 200)
                 writer.close()
                 os._exit(75)  # who started us starts Windows and us again (scripts/run_desktop_x64.sh)
+        if path in ('/settings/state', '/settings/restart', '/settings/unlock') and method == 'POST' and self.name:
+            return await self.set(reader, writer, path, headers)
         if method != 'GET':
             return await self.answer(writer, 405)
         if path in PUBLIC:
@@ -954,6 +963,11 @@ class Gateway:
             return await self.answer(writer, 200 if path == '/' else 401, page('login.html'), self.PAGES['/'][1])
         if path == '/state':
             return await self.answer(writer, 200, json.dumps(self.told()).encode(), 'application/json')
+        if path == '/settings/state' and self.name:
+            return await self.answer(writer, 200, json.dumps({**self.settings.told(), 'made': made_from()}).encode(), 'application/json')
+        if path == '/settings/wallpaper' and self.name:
+            body = await self.wallpaper()
+            return await self.answer(writer, 200 if body else 404, body, 'image/jpeg')
         if path == '/session' and self.name:
             return await self.session(reader, writer, headers)
         if path.startswith('/twin/'):
@@ -992,21 +1006,89 @@ class Gateway:
             return await self.answer(writer, 200, page(name), kind)
         await self.script(writer, name, kind, headers['?'], headers)
 
+    async def set(self, reader, writer, path, headers):
+        if not self.known(headers):
+            return await self.answer(writer, 401)
+        if headers.get('x-webnt') != '1':  # a page of another site cannot send it
+            return await self.answer(writer, 403)
+        try:
+            length = int(headers.get('content-length', '0'))
+            if not 0 < length <= 4096:
+                raise ValueError('too long')
+            asked = json.loads(await asyncio.wait_for(reader.readexactly(length), 10))
+            if not isinstance(asked, dict):
+                raise ValueError('no such setting')
+            what = asked.get('set', {})
+            if path == '/settings/unlock' or self.settings.needs_key(what if isinstance(what, dict) else ()):
+                if not await self.may_try():
+                    return await self.answer(writer, 429, b'wait')
+                if not self.settings.opens(asked.get('password')):
+                    raise PermissionError('password')
+            if path == '/settings/unlock':
+                return await self.answer(writer, 200)
+            if path == '/settings/restart':
+                session = Session(self.name)
+                try:
+                    await session.send(RESTART)
+                finally:
+                    session.close()
+                return await self.answer(writer, 202)
+            again = self.settings.change(what)
+        except ValueError as e:
+            return await self.answer(writer, 400, str(e).encode())
+        except PermissionError as e:
+            if e.errno is None:  # settings.py's own; one of the system's has a number
+                return await self.answer(writer, 403, str(e).encode())
+            return await self.answer(writer, 500, e.strerror.encode())
+        except OSError as e:
+            return await self.answer(writer, 500, (e.strerror or str(e)).encode())
+        await self.answer(writer, 200, json.dumps({**self.settings.told(), 'again': again}).encode(), 'application/json')
+        if again and self.settings.file:
+            writer.close()
+            await asyncio.sleep(0.2)
+            os._exit(ACCESS_CHANGED)
+
+    async def wallpaper(self):
+        """The picture of the desktop, for the page of the settings: pntshell.exe tells every connection where it is."""
+        async def look(session):
+            await session.send('z 0 0')  # hears of everything, and has no screen
+            await session.send('r\tpntshell.exe\twallpaper')
+            while (lines := await session.lines()) is not None:
+                for line in lines:
+                    if line.startswith('s wallpaper '):
+                        return Path(line.partition(' wallpaper ')[2]).read_bytes()
+            return b''
+        try:
+            session = Session(self.name)
+        except OSError:
+            return b''
+        try:
+            return await asyncio.wait_for(look(session), 10)
+        except (OSError, asyncio.TimeoutError):
+            return b''
+        finally:
+            session.close()
+
+    async def may_try(self):
+        """One try a second, whoever asks: a password cannot be guessed, and the user hardly notices."""
+        now = time.monotonic()
+        self.wrong, wait = max(self.wrong, now) + 1, max(0.0, self.wrong - now)
+        if wait > 5:
+            self.wrong -= 1
+            return False
+        await asyncio.sleep(wait)
+        return True
+
     async def login(self, reader, writer, headers):
         length = int(headers.get('content-length', '0'))
         if not 0 <= length <= 4096:
             return await self.answer(writer, 413)
         form = urllib.parse.parse_qs((await asyncio.wait_for(reader.readexactly(length), 10)).decode('utf-8', 'replace'))
         to = form.get('to', [''])[0]
-        if not re.fullmatch(f'(?:{INSIDE.pattern}|/)' + r'(?:\?[\w=&.-]*)?', to):
+        if not re.fullmatch(f'(?:{INSIDE.pattern}|/)' + r'(?:\?[\w=&.%/-]*)?', to):
             to = '/'
-        # One try a second, whoever asks: the password cannot be guessed, and the user hardly notices.
-        now = time.monotonic()
-        self.wrong, wait = max(self.wrong, now) + 1, max(0.0, self.wrong - now)
-        if wait > 5:
-            self.wrong -= 1
+        if not await self.may_try():
             return await self.answer(writer, 429, b'Too many tries. Wait a few seconds.')
-        await asyncio.sleep(wait)
         if not hmac.compare_digest(form.get('password', [''])[0].encode(), self.password.encode()):
             return await self.answer(writer, 303, more=[f'Location: {to}#wrong'])
         # A proxy in front of this may be what has the certificate.
@@ -1374,6 +1456,7 @@ async def main():
     gateway = Gateway(args.session, password_of(), tls is not None, os.environ.get('WEBNT_COOKIE'))
     server = await listen(gateway, args.host, args.port, tls)
     gateway.open = args.no_password
+    gateway.settings.public, gateway.settings.asks = args.public, not args.no_password
     if os.environ.get('WEBNT_AGAIN'):  # who restarted Windows may not have come back
         gateway.left = time.monotonic()
     async with server:

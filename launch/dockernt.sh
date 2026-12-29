@@ -12,6 +12,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 image=webnt volume=webnt-data name=webnt
 # Nothing the containers do needs a privilege. Docker's own filter of system calls stays on.
 limits=(--user 1000:1000 --cap-drop ALL --security-opt no-new-privileges)
+# What entry.sh takes from the environment, where it is set in ours: DOCKERNT_PUBLIC=1 ./dockernt.sh. Directly it has all of ours.
+settings=(-e DOCKERNT_PUBLIC -e DOCKERNT_PUBLIC_MINUTES -e DOCKERNT_NO_PASSWORD -e DOCKERNT_GPU -e DOCKERNT_UDP
+          -e DOCKERNT_TURN_KEY_ID -e DOCKERNT_TURN_KEY -e DOCKERNT_TURN -e DOCKERNT_TURN_GB)
 data=${DOCKERNT_DATA:-${WEBNT_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/webnt}}
 command=start how='' source='' port=8080 language=${LC_ALL:-${LC_MESSAGES:-${LANG:-en_US}}}
 usage() { sed -n '3,9s/^# *//p' "$0"; exit "$1"; }
@@ -236,7 +239,7 @@ start() {
     [[ $POCKETNT_DPI =~ ^[0-9]+$ ]] || POCKETNT_DPI=96
     if [[ $POCKETNT_ZONE ]]; then export POCKETNT_ZONE; options+=(-e POCKETNT_ZONE); else unset POCKETNT_ZONE; fi
     export POCKETNT_DPI
-    launch run "${options[@]}" -e POCKETNT_DPI
+    launch run "${options[@]}" "${settings[@]}" -e POCKETNT_DPI
     if [[ $how == direct ]] && command -v powershell.exe >/dev/null; then
         say 'WSL ends with its last window: leave one open.' '关闭所有 WSL 窗口后 WSL 会停止，请保留一个窗口。'
     fi

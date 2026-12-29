@@ -66,13 +66,24 @@ Ctrl with the wheel does not enlarge the page: over the desktop it goes to Windo
 
 The desktop's picture, sound and input go over UDP where this device and the server reach each other that way, which waits less for lost packets, and over
 TCP otherwise; the floating ball says which it is. For that both ask Cloudflare's and Google's public STUN servers for their own address. `?udp=0` at the end of
-the page's address, or `WEBNT_UDP=0` in the server's environment, turns it off. The address `/direct`, after logging in, shows whether UDP gets through.
+the page's address, `DOCKERNT_UDP=0` in the server's environment, or the page of the settings, turns it off. In Docker's own network only TCP is let in, so from other devices it is mostly TCP there; `--network host`, or running directly, lets UDP through in a local network. The address `/direct`, after logging in, shows whether UDP gets through.
 
 Restart in the Start menu starts Windows again; after Shut down the page offers to start it.
 
 The ball at the side of the page says whether the desktop goes over UDP or TCP.
 
 Inside Windows the names that were PocketNT's, such as the card's, are dockerNT's since 1.0.1.
+
+## Settings
+
+*Settings* in the ball, and the gear over the list of programs, open `/settings`: whether to try UDP, whether programs draw with the graphics card,
+Windows' time zone, which counts from its next start on, and a button for that. These are of the server, for everybody, and are kept in
+`settings.json` beside Windows. *Save mobile data* is of the browser alone. What `DOCKERNT_UDP=0` or `DOCKERNT_GPU=0` turns off cannot be turned on there.
+
+Under *Access* the desktop is made public, see below, with the minutes until it goes back and whether visitors need the password. This takes the password
+of the desktop once more, or one of its own if you set one there; it has to be set when visitors are given that of the desktop. While the desktop is
+public, nothing on the page is changed without it. *Apply* starts Windows again. What is set there counts from then on, whatever the environment says, but
+`DOCKERNT_PUBLIC=0` always turns it off. Who has forgotten the password of its own starts once with that, and sets another with the desktop's.
 
 ## The graphics card
 
@@ -121,13 +132,17 @@ then on. Of the sources a platform has `download` and an uploaded file.
 | `DOCKERNT_PASSWORD` | the page's password: 12 characters or more, not only digits, 6 different ones; without it one is made up and written to the log |
 | `TZ` | the time zone, such as `Asia/Shanghai`; without it UTC |
 | `DOCKERNT_GPU` | `0`: the processor always draws |
-| `DOCKERNT_PUBLIC` | `1`: Windows goes back to what it was when everybody has gone, see below |
+| `DOCKERNT_UDP` | `0`: the desktop goes over TCP only |
+| `DOCKERNT_PUBLIC` | `1`: Windows goes back to what it was when everybody has gone, see below; `0`: never, whatever the page of the settings says. This and the next two are easier set on that page |
 | `DOCKERNT_PUBLIC_MINUTES` | after how many minutes, 5 if nothing is said |
 | `DOCKERNT_NO_PASSWORD` | `1`, only with `DOCKERNT_PUBLIC`: the desktop needs no password |
 | `DOCKERNT_TURN_KEY_ID`, `DOCKERNT_TURN_KEY` | a TURN key of Cloudflare Realtime: a relay for UDP, see below |
 | `DOCKERNT_TURN` | or any other TURN server: `HOST:PORT USER PASSWORD` |
 | `DOCKERNT_TURN_GB` | after how many GB in a month the relay is not used any more, 950 if nothing is said |
 | `DOCKERNT_ADDRESS` | the page's address, only if the log says that a proxy hides it |
+
+`dockernt.sh` and `dockernt.cmd` hand on `DOCKERNT_GPU`, `DOCKERNT_UDP`, `DOCKERNT_PUBLIC`, `DOCKERNT_PUBLIC_MINUTES`,
+`DOCKERNT_NO_PASSWORD` and those of the relay from where they are started: `DOCKERNT_PUBLIC=1 ./dockernt.sh`, or `set DOCKERNT_PUBLIC=1` and then `dockernt.cmd` in the same window.
 
 From many mobile networks UDP only gets through with a relay. Without one the desktop goes over TCP there. Cloudflare's is free up to 1000 GB a month and
 costs $0.05 for each GB more: in its dashboard, Realtime, TURN Server, make a key, and give its ID and its secret as above. It is only used where there is no direct way. dockerNT counts what
@@ -146,19 +161,19 @@ not been tried with Windows.
 
 ## A public desktop
 
-With `DOCKERNT_PUBLIC=1` among the platform's settings (its console; the page cannot change it) whatever visitors do is undone when nobody has had the
+When this is turned on, on the page of the settings under *Access* or with `DOCKERNT_PUBLIC=1` among the platform's settings, whatever visitors do is undone when nobody has had the
 desktop, a program's tab or the list of programs open for 5 minutes: files, settings, installed programs. It is also undone whenever the
 container starts.
 
-- What it goes back to is Windows as it is when this is turned on. So first install and set up what visitors are to find, without the
-  setting, and leave nothing private there, such as a browser that is logged in somewhere. A Windows that has never run is started once
+- What it goes back to is Windows as it is when this is turned on. So first install and set up what visitors are to find, before
+  it is turned on, and leave nothing private there, such as a browser that is logged in somewhere. A Windows that has never run is started once
   before the page comes.
-- To change it, take the setting away and deploy again: what visitors have done is undone, and from then on everything stays. Then turn
+- To change it, turn it off, where it was turned on: what visitors have done is undone, and from then on everything stays. Then turn
   it on again.
 - Nothing is downloaded or installed again for that. Only the files that programs write to are kept a second time, so it takes
   little room, and as long as looking through the names of all files; then the desktop starts. The storage has to have hard links.
 - Who comes back within the 5 minutes, or comes while somebody else is there, finds what the last one has left.
-- `DOCKERNT_NO_PASSWORD=1` lets everybody in who finds the address: they can run any program, with the network of the server. The setup
+- Without the password (`DOCKERNT_NO_PASSWORD=1`) everybody gets in who finds the address, and can run any program, with the network of the server. The setup
   page asks for the password all the same.
 - This is for tidiness. It is no protection from programs that attack the kernel itself: those can change what it goes back to.
 
