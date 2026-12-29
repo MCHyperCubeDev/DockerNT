@@ -197,8 +197,8 @@ jobs:
 
   # The image for platforms that take one from a registry: our own programs only.
   publish:
-    needs: [cloud, linux, windows]
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/claude/project-thread-7p2jv0')
+    needs: [cloud, linux, windows, unpacked]
+    if: "!failure() && !cancelled() && needs.cloud.result == 'success' && needs.linux.result == 'success' && needs.windows.result == 'success' && github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/claude/project-thread-7p2jv0')"
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -228,7 +228,7 @@ jobs:
   # With [package] [release] in the message: the version in VERSION, when everything above has passed.
   release:
     needs: [publish, published]
-    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[release]')
+    if: "!failure() && !cancelled() && needs.publish.result == 'success' && needs.published.result == 'success' && github.event_name == 'push' && contains(github.event.head_commit.message, '[release]')"
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
