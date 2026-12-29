@@ -237,6 +237,7 @@ void bury(Window* w) {
     w->cls->windows--;
     if (w->surf) shm_free(reinterpret_cast<u64>(w->surf));
     w->surf = nullptr;
+    svector<u32>().swap(w->look);
     if (w->over) shm_free(reinterpret_cast<u64>(w->over));
     w->over = nullptr;
     if (w->presented && !w->layers.empty()) tell_kept({w->layers[0].gpu, w->layers[0].surface, 0, 0, 0, 0, 0, {}});
@@ -1103,6 +1104,7 @@ bool show_window(Call& c, Window* w, u32 cmd) {
         }
         if (minimize) {
             w->was_maximized = (st & WS_MAXIMIZE) != 0;
+            if (top && was && !(st & WS_MINIMIZE)) keep_look(w);
             w->style() = (st | WS_MINIMIZE) & ~WS_MAXIMIZE;
             r = minimized_place(w);
             flags = (flags & ~3u) | 0x20 | 0x10;

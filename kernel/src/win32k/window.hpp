@@ -114,6 +114,9 @@ struct Window {
     // The surface.
     u32* surf = nullptr;
     i32 surf_w = 0, surf_h = 0;
+    // While it is minimized: what it looked like before, small, for the taskbar (host.cpp: keep_look).
+    svector<u32> look;
+    i32 look_w = 0, look_h = 0;
     // What DirectComposition puts over the client area, colours multiplied by alpha (dcomp.cpp).
     u32* over = nullptr;
     i32 over_w = 0, over_h = 0;
@@ -314,6 +317,8 @@ std::vector<Rect> glass_region(Window* w);      // where that is, in screen coor
 // Asks for WM_PAINT now for what is to be painted in w and below.
 void update_now(Call& c, Window* w);
 void erase_now(Call& c, Window* w);
+// w is about to be minimized: a small picture of it is kept.
+void keep_look(Window* w);
 // A part of the screen (screen coordinates) looks different: the host composes it again.
 void damage(const Rect& r);
 void damage(Window* w);  // the whole top-level window, with its shadow

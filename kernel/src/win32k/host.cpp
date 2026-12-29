@@ -433,39 +433,58 @@ void compose_alone(Window* w) {
     }
 }
 
-// "O", as the display asked for it. A window that is minimized has nothing to show.
-std::string small_picture(const std::string& asked) {
-    unsigned long long hwnd = 0;
-    i32 w = 0, h = 0;
-    std::sscanf(asked.c_str(), "%llu %d %d", &hwnd, &w, &h);
-    Window* win = window(hwnd);
-    const Rect seen = win ? seen_rect(win) : Rect{};
-    const i32 cx = seen.width(), cy = seen.height();
-    if (!win || !win->visible() || !win->surf || win->destroying || (win->style() & WS_MINIMIZE) || cx <= 0 || cy <= 0 || w <= 0 || h <= 0)
-        return numbers('O', {static_cast<i32>(hwnd), 0, 0});
+// A picture of cx * cy pixels, no larger than w * h, in its proportions; w and h become its size.
+template <typename Pixels>
+void shrink(const u32* from, i32 cx, i32 cy, i32& w, i32& h, Pixels& to) {
     if (cx <= w && cy <= h) w = cx, h = cy;
     else if (i64{cx} * h > i64{cy} * w) h = std::max<i32>(1, static_cast<i32>(i64{cy} * w / cx));
     else w = std::max<i32>(1, static_cast<i32>(i64{cx} * h / cy));
+    to.resize(size_t(w) * h);
+    for (i32 y = 0; y < h; ++y) {
+        const i32 top = static_cast<i32>(i64{y} * cy / h), bottom = std::max(top + 1, static_cast<i32>(i64{y + 1} * cy / h));
+        for (i32 x = 0; x < w; ++x) {
+            const i32 left = static_cast<i32>(i64{x} * cx / w), right = std::max(left + 1, static_cast<i32>(i64{x + 1} * cx / w));
+            u32 sum[4] = {}, pixel = 0;
+            for (i32 v = top; v < bottom; ++v)
+                for (i32 u = left; u < right; ++u)
+                    for (int n = 0; n < 4; ++n) sum[n] += from[size_t(v) * cx + u] >> (n * 8) & 0xFF;
+            for (int n = 0; n < 4; ++n) pixel |= sum[n] / static_cast<u32>((right - left) * (bottom - top)) << (n * 8);
+            to[size_t(y) * w + x] = pixel;
+        }
+    }
+}
+
+// What a window looks like now, no larger than w * h; nothing when that cannot be known.
+template <typename Pixels>
+void look_of(Window* win, i32& w, i32& h, Pixels& to) {
+    to.clear();
+    const Rect seen = seen_rect(win);
+    const i32 cx = seen.width(), cy = seen.height();
+    if (!win->visible() || !win->surf || win->destroying || (win->style() & WS_MINIMIZE) || cx <= 0 || cy <= 0) return;
     std::vector<u32> whole(size_t(cx) * cy, kSeeThrough);
     const Target before = g_to;
     g_to = {whole.data(), cx, cy, 0, seen.left, seen.top};
     compose_alone(win);
     g_to = before;
-    std::string line = numbers('O', {static_cast<i32>(hwnd), w, h}) + " ";
-    line.reserve(line.size() + size_t(w) * h * 8);
-    for (i32 y = 0; y < h; ++y) {
-        const i32 top = static_cast<i32>(i64{y} * cy / h), bottom = std::max(top + 1, static_cast<i32>(i64{y + 1} * cy / h));
-        for (i32 x = 0; x < w; ++x) {
-            const i32 left = static_cast<i32>(i64{x} * cx / w), right = std::max(left + 1, static_cast<i32>(i64{x + 1} * cx / w));
-            u32 sum[4] = {};
-            for (i32 v = top; v < bottom; ++v)
-                for (i32 u = left; u < right; ++u)
-                    for (int n = 0; n < 4; ++n) sum[n] += whole[size_t(v) * cx + u] >> (n * 8) & 0xFF;
-            const u32 count = static_cast<u32>((right - left) * (bottom - top));
-            for (u32 n : sum)
-                for (int half : {4, 0}) line += "0123456789abcdef"[n / count >> half & 15];
-        }
+    shrink(whole.data(), cx, cy, w, h, to);
+}
+
+// "O", as the display asked for it. Of a window that is minimized: what was kept.
+std::string small_picture(const std::string& asked) {
+    unsigned long long hwnd = 0;
+    i32 w = 0, h = 0;
+    std::sscanf(asked.c_str(), "%llu %d %d", &hwnd, &w, &h);
+    Window* win = window(hwnd);
+    std::vector<u32> small;
+    if (win && w > 0 && h > 0) {
+        if (!(win->style() & WS_MINIMIZE)) look_of(win, w, h, small);
+        else if (!win->look.empty()) shrink(win->look.data(), win->look_w, win->look_h, w, h, small);
     }
+    if (small.empty()) return numbers('O', {static_cast<i32>(hwnd), 0, 0});
+    std::string line = numbers('O', {static_cast<i32>(hwnd), w, h}) + " ";
+    line.reserve(line.size() + small.size() * 8);
+    for (u32 pixel : small)
+        for (int n : {4, 0, 12, 8, 20, 16, 28, 24}) line += "0123456789abcdef"[pixel >> n & 15];
     return line;
 }
 
@@ -1472,6 +1491,17 @@ void accept_all(int listener) {
 }
 
 }  // namespace
+
+void keep_look(Window* w) {
+    w->look.clear();
+    if (!display().plans) return;  // nobody shows it
+    // The holes for what the browser's GPU draws would be all there is to see of such a program. The page has its picture.
+    std::string gpu;
+    if (w->overlays) add_layers(w, w->rect(), gpu);
+    if (!gpu.empty()) return;
+    w->look_w = 416, w->look_h = 248;  // twice as large as on the page (web/ui/Preview.vue), for a screen of 200 %
+    look_of(w, w->look_w, w->look_h, w->look);
+}
 
 bool want_services() {
     if (fcntl(kLivenessFd, F_GETFD) < 0) return false;
