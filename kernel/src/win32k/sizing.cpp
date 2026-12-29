@@ -33,7 +33,7 @@ struct Dragged {
 };
 
 // hit: HTCAPTION 2 moves; HTLEFT 10 ... HTBOTTOMRIGHT 17 size.
-void move_size_loop(Call& c, Window* w, u32 hit, bool keyboard) {
+void move_size_loop(Call& c, Window* w, u32 hit, bool keyboard, u64 from) {
     u64 h = w->hwnd;
     Queue& q = queue_of(w->tid);
     // A program may ask for it when the button is up again, after a tap on the title bar that it draws. Windows does nothing
@@ -42,9 +42,15 @@ void move_size_loop(Call& c, Window* w, u32 hit, bool keyboard) {
     i32 sx, sy;
     if (keyboard) set_cursor_pos((w->rect().left + w->rect().right) / 2, w->rect().top + dp(12));
     cursor_pos(sx, sy);
-    if (!keyboard && (q.last.x || q.last.y)) {
-        // Where the message that the program handles found the pointer, which may be further by now. The place in the command
-        // itself says nothing: programs that draw their own title bar give the command too, Qt with 0 for it and LINE with -1.
+    // Where the button went down; the pointer may be further by now. That is the place in the command, unless a program that draws
+    // its own title bar has given the command: Qt with 0 for it and LINE with -1. Then it is where the message that the program
+    // handles found the pointer. Chrome may have got the next one by now, but its command says the right place.
+    const i32 at_x = static_cast<i16>(from), at_y = static_cast<i16>(from >> 16);
+    const Rect& in = w->rect();
+    if (!keyboard && static_cast<u32>(from) && static_cast<u32>(from) != ~0u && at_x >= in.left && at_x < in.right && at_y >= in.top && at_y < in.bottom) {
+        sx = at_x;
+        sy = at_y;
+    } else if (!keyboard && (q.last.x || q.last.y)) {
         sx = q.last.x;
         sy = q.last.y;
     }

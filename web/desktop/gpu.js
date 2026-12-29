@@ -1162,7 +1162,7 @@ class Gpu {
       if (m.tab) this.show_afar(m);
       else if (m.kept) this.put(m), changed.add(m.surface);
       else if (m.gone) this.surfaces.get(m.gone)?.texture.destroy(), this.surfaces.delete(m.gone);
-      else if (m.hide) this.forget(this.shown.get(m.hide)), this.shown.delete(m.hide);
+      else if (m.hide) this.forget_rows(this.shown.get(m.hide)), this.shown.delete(m.hide);
       else this.show(m), changed.add(m.surface);
     }
     if (changed.size) for (const s of this.shown.values()) if (changed.has(s.surface)) s.old = true;
@@ -1278,7 +1278,7 @@ class Gpu {
     for (const s of this.shown.values()) {
       const pane = s.panes?.current, busy = this.surfaces.has(s.surface) && pane?.busy(now);
       if (busy) rolls = true;
-      else if (s.still) this.forget(s), s.old = true;
+      else if (s.still) this.forget_rows(s), s.old = true;
       if (busy && !s.looking && (s.old || !s.rows)) looks.push([s, this.look_at_rows(e, s)]), s.old = false;
       else if (busy && s.still && !s.looking) painted = true, this.paint(e, s, pane.step(now));
       else if (s.old && !busy) s.old = false, painted = true, this.paint(e, s);
@@ -1300,14 +1300,14 @@ class Gpu {
     s.pointer = Math.floor((x + s.x) / 32);
     if (!this.soon) this.soon = frame(() => this.refresh());
   }
-  forget(s) {
+  forget_rows(s) {
     s?.still?.destroy();
     if (s) s.still = s.rows = null;
   }
   look_at_rows(encoder, s) {
     const {texture} = this.surfaces.get(s.surface), {width, height, format} = texture, strips = Math.ceil(width / 32), bytes = strips * height * 4;
     if (s.still?.width !== width || s.still.height !== height || s.still.format !== format) {
-      this.forget(s);
+      this.forget_rows(s);
       s.still = this.device.createTexture({size: [width, height], format, usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING});
     }
     s.looking = true;
