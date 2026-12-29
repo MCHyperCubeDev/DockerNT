@@ -81,8 +81,9 @@ def film(c, photo=False):
         c.sendall(b'd 0 100 160 120\n')
 
 
-def page(by):
-    """Something to scroll, all in one place, as the test knows it too: rows that differ, a photograph, and a part to see through."""
+def page(by, framed=False):
+    """Something to scroll, all in one place, as the test knows it too: rows that differ, a photograph, and a part to see through.
+    framed: with the window's edge at the left, and a scroll bar at the right that goes the other way."""
     fcntl.lockf(memory, fcntl.LOCK_EX, 1)
     for y in range(40, 440):
         n = y + by
@@ -93,9 +94,12 @@ def page(by):
         if 220 <= n % 300 < 240:
             for x in range(450, 500):
                 row[x] = 0x80000000 | (x - 450) << 8 | n % 128 if x % 2 else 0xFF000000
+        if framed:
+            row[0:9] = array.array('I', [0x808080] * 9)
+            row[607:640] = array.array('I', [0x404040 if by // 20 <= y < by // 20 + 60 else 0xC0C0C0] * 33)
         frame[HEADER + y * W * 4:HEADER + (y + 1) * W * 4] = row.tobytes()
     fcntl.lockf(memory, fcntl.LOCK_UN, 1)
-    c.sendall(b'd 0 40 640 400\n')
+    c.sendall(b'd 9 40 616 400\n' if framed and by != 2000 else b'd 0 40 640 400\n')  # as a browser says it
 
 
 def drag(c):
@@ -213,7 +217,7 @@ class Finger:
                 self.rolling = (speed, now) if abs(speed) > 0.04 else None
             if self.at != shown and (self.lines.empty() or time.monotonic() - drawn > 0.08):
                 shown, drawn = self.at, time.monotonic()
-                page(shown)
+                page(shown, True)
 
     def finger(self, at, number, x, y, state):
         if state == 1:
@@ -254,7 +258,7 @@ while True:
             if line in (b't finger', b't own finger'):  # the same for a finger; the program scrolls by itself, or not
                 finger = Finger(2000, line != b't finger')
                 c.sendall(b'W 0 456 0 %d 0 0 640 480 0 %d 0 0\n' % ((7, 8) if finger.own else (6, 0)))
-                page(2000)
+                page(2000, True)
             if line == b't wheel':  # a window over all of it, whose page can be scrolled
                 wheel = 2000
                 c.sendall(b'W 0 456 0 5 0 0 640 480 0 0 0 0\n')

@@ -1414,7 +1414,21 @@ struct Place { at: vec4<i32>, area: vec4<i32> }
     let area = place.area;
     if (all(spot >= area.xy) && all(spot < area.zw)) {
         spot.y -= place.at.z;
-        if (spot.y < area.y || spot.y >= area.w) { spot = vec2(area.x + 1, clamp(spot.y, area.y, area.w - 1)); }
+        // What comes into view has the colour that most of the row next to it has. If none has, as in a map, what was there stays.
+        if (spot.y < area.y || spot.y >= area.w) {
+            let y = clamp(spot.y, area.y, area.w - 1);
+            var most = vec4<f32>(0.0);
+            var n = 0;
+            for (var i = 0; i < 24; i++) {
+                let c = textureLoad(t, vec2(area.x + (area.z - area.x) * (2 * i + 1) / 48, y), 0);
+                if (n == 0) { most = c; }
+                n += select(-1, 1, all(c == most));
+            }
+            n = 0;
+            for (var i = 0; i < 24; i++) { n += select(0, 1, all(textureLoad(t, vec2(area.x + (area.z - area.x) * (2 * i + 1) / 48, y), 0) == most)); }
+            if (n >= 12) { return most; }
+            spot.y += place.at.z;
+        }
     }
     return textureLoad(t, spot, 0);
 }

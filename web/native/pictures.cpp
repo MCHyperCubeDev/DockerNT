@@ -62,6 +62,7 @@ using u64 = uint64_t;
 using i64 = int64_t;
 
 constexpr int kTile = 64;
+constexpr int kNarrow = 8;       // pixels: of a column that is not a whole tile
 constexpr int kLevel = 3;        // of deflate
 constexpr int kFineQuality = 95;
 constexpr int kSettled = 3;      // times that it is asked for better ones that a tile has to stay as it is before it is sent better
@@ -140,19 +141,29 @@ u64 hash(const u32* p, int n) {
 
 // Only a guess, made in `shown` as the browser will make it: what is wrong with it is found when the tiles are compared.
 void find_moves(Pictures& s, const u32* now, int x, int y, int w, int h, i64 time, std::vector<Move>& moves) {
-    const int first = (x + kTile - 1) / kTile, last = (x + w) / kTile;  // whole columns
-    if (first >= last || h < 2 * kTile) return;
+    if (w < kTile || h < 2 * kTile) return;
     for (int r = y / kTile; r * kTile < y + h; ++r)
-        for (int c = first; c < last; ++c)
+        for (int c = x / kTile; c * kTile < x + w; ++c)
             if (!s.known[size_t(r) * s.columns + c]) return;
-    const int count = last - first;
+    // Whole tiles, and narrow columns in the first and the last one: a page begins anywhere, and beside it there may be a scroll bar,
+    // which goes its own way.
+    struct Column {
+        int x, w;
+    };
+    std::vector<Column> columns;
+    for (int at = x; at < x + w;) {
+        const int wide = at % kTile == 0 && at > x && at + kTile < x + w ? kTile : std::min(kNarrow - at % kNarrow, x + w - at);
+        columns.push_back({at, wide});
+        at += wide;
+    }
+    const int count = int(columns.size());
     std::vector<u64> before(size_t(count) * h), after(before.size());
     std::vector<int> differ(size_t(count), 0);
     for (int c = 0; c < count; ++c)
         for (int i = 0; i < h; ++i) {
             const size_t at = size_t(c) * h + i;
-            before[at] = hash(s.row(y + i) + (first + c) * kTile, kTile);
-            after[at] = hash(now + size_t(i) * w + (first + c) * kTile - x, kTile);
+            before[at] = hash(s.row(y + i) + columns[c].x, columns[c].w);
+            after[at] = hash(now + size_t(i) * w + columns[c].x - x, columns[c].w);
             differ[c] += before[at] != after[at];
         }
     // Rows that are there once each say how far they went.
@@ -184,8 +195,8 @@ void find_moves(Pictures& s, const u32* now, int x, int y, int w, int h, i64 tim
             else if (sum > best) best = sum, from = start, to = i + 1;
         }
         if (best < 16) continue;
-        const Move m{(first + c) * kTile, y + from - by, kTile, to - from, y + from};
-        if (!moves.empty() && moves.back().x + moves.back().w == m.x && moves.back().y == m.y && moves.back().h == m.h) moves.back().w += kTile;
+        const Move m{columns[c].x, y + from - by, columns[c].w, to - from, y + from};
+        if (!moves.empty() && moves.back().x + moves.back().w == m.x && moves.back().y == m.y && moves.back().h == m.h) moves.back().w += m.w;
         else moves.push_back(m);
     }
     for (const Move& m : moves) {
@@ -194,7 +205,7 @@ void find_moves(Pictures& s, const u32* now, int x, int y, int w, int h, i64 tim
             memcpy(s.row(m.to + k) + m.x, s.row(m.y + k) + m.x, size_t(m.w) * 4);
         }
         // What was rough is so where it is now, too.
-        for (int c = m.x / kTile; c < (m.x + m.w) / kTile; ++c) {
+        for (int c = m.x / kTile; c * kTile < m.x + m.w; ++c) {
             bool any = false;
             for (int r = m.y / kTile; r <= (m.y + m.h - 1) / kTile; ++r) any |= s.rough[size_t(r) * s.columns + c] != 0;
             for (int r = m.to / kTile; r <= (m.to + m.h - 1) / kTile; ++r) {
