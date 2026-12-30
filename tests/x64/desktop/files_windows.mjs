@@ -40,10 +40,11 @@ try {
   await show();
   await page.setInputFiles('#files input[type=file]', [{name: '说明 1.txt', mimeType: '', buffer: body}]);
   await item('说明 1.txt').waitFor({timeout: 30000});
-  run('cmd.exe', '/c copy "C:\\Users\\user\\Downloads\\*1.txt" C:\\Users\\user\\Downloads\\copied.txt');
-  assert.ok((await taken('copied.txt')).equals(body));
-  console.log('ok      a program reads what the page has sent, and the page gets what it saves');
+  run('cmd.exe', '/c', 'copy', '/b', 'C:\\Users\\user\\Downloads\\*1.txt', 'C:\\Users\\user\\Downloads\\copied.txt');  // each argument by itself: the kernel quotes them
+  const copied = await taken('copied.txt').catch(error => error);
   await picture('shared_folder');
+  if (Buffer.isBuffer(copied) && copied.equals(body)) console.log('ok      a program reads what the page has sent, and the page gets what it saves');
+  else console.log(`FAIL    what a program has copied: ${copied}`), process.exitCode = 1;  // Explorer is looked at all the same
   await hide();
 
   // Where the row is that has just been chosen by typing its name: what has the colour of that now.
@@ -88,7 +89,7 @@ try {
   assert.equal(String(await taken('zz dragged.txt')), 'dragged');
   console.log('ok      what is dragged to Downloads in Explorer comes to the browser');
   await hide();
-  run('taskkill.exe', '/f /im explorer.exe');
+  run('taskkill.exe', '/f', '/im', 'explorer.exe');
 } finally {
   await browser.close();
 }
