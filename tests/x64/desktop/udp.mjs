@@ -1,5 +1,5 @@
 // The desktop over UDP (udp.py, udp.js, pntudp) with a real browser's WebRTC, in one network: that sound and keys go that way,
-// also through a relay, until that has had what it may have in a month; that all of it goes on over TCP when that way ends or stands still, and that nothing is missed without it. Pictures
+// each by a way of its own, also through a relay, until that has had what it may have in a month; that all of it goes on over TCP when that way ends or stands still, and that nothing is missed without it. Pictures
 // always go over TCP, which is several times as fast for them: as many a second come with a way over UDP as without one.
 //   node tests/x64/desktop/udp.mjs [folder that has node_modules/playwright]
 import {strict as assert} from 'node:assert';
@@ -18,7 +18,7 @@ let wrong = '';
 const wait = ms => new Promise(done => setTimeout(done, ms));
 const until = async (what, test, seconds = 15, more) => {
   for (const end = Date.now() + seconds * 1000; Date.now() < end; await wait(50)) if (await test()) return console.log(`ok      ${what}`);
-  throw new Error(typeof more === 'function' ? `${what}: ${more()}` : what);
+  throw new Error(typeof more === 'function' ? `${what}: ${await more()}` : what);
 };
 
 const browser = await chromium.launch({args: ['--autoplay-policy=no-user-gesture-required']});
@@ -56,13 +56,14 @@ async function desktop(label, {query = '', env = {}, udp = true, dead = false, t
     const sounds = what => until(`${label}: ${what}`, async () => { const [l, r] = await hear(page); return l && Math.abs(l.pitch - 1000) < 10 && Math.abs(r.pitch - 3000) < 10 && l.silence < 50; });
     await until(`${label}: the picture`, async () => String(await pixels(300, 200, 1, 1).catch(() => '')) === '32,64,96,255');
     await page.mouse.click(300, 300);
-    const up = () => page.evaluate(() => !!window.webntUdp);
-    if (udp) await until(`${label}: a way over UDP`, up);
-    else { await wait(2500); assert.equal(await up(), false, `${label}: there is no way over UDP`); }
+    const up = () => page.evaluate(() => !!webntWays.input.now && !!webntWays.sound.now), none = () => page.evaluate(() => !webntWays.input.now && !webntWays.sound.now);
+    const ways = () => page.evaluate(() => JSON.stringify(webntWays)).catch(String);
+    if (udp) await until(`${label}: a way over UDP`, up, 15, ways);
+    else { await wait(2500); assert.ok(await none(), `${label}: there is no way over UDP`); }
     await sounds('the sound');
     await corner(true);
     await corner(false);
-    await more?.({page, count, helper, up, corner, right, sounds, way});
+    await more?.({page, count, helper, up, none, corner, right, sounds, way});
     if (!udp) assert.equal(dead ? 0 : helper().length, 0);
   } finally {
     await context.close();
@@ -85,9 +86,9 @@ const relayed = async () => {
   const count = () => JSON.parse(readFileSync(file)), month = new Date().toISOString().slice(0, 7);
   try {
     writeFileSync(file, JSON.stringify({month: '2001-01', bytes: 5e12}));  // of another month: that is over
-    await desktop('relay', {env}, async ({page, up, corner, sounds}) => {
-      await until('it goes through the relay', () => page.evaluate(() => window.webntUdp === 'relay'), 15, () => page.evaluate(() => window.webntUdp));
-      await until('the relay has had enough: TCP', async () => !await up(), 40);
+    await desktop('relay', {env}, async ({page, none, corner, sounds}) => {
+      await until('it goes through the relay', () => page.evaluate(() => webntWays.input.now === 'relay' && webntWays.sound.now === 'relay'));
+      await until('the relay has had enough: TCP', none, 40);
       await corner(true);
       await corner(false);
       await sounds('the sound goes on');
@@ -95,27 +96,33 @@ const relayed = async () => {
     assert.equal(count().month, month);
     assert.ok(count().bytes >= 0.2e6 && count().bytes < 0.6e6, `what went through is counted: ${count().bytes}`);
     await desktop('the relay after that', {env, udp: false, dead: true});
-    // The user chooses, in the ball.
+    // The user chooses, in the ball: for sound and for input, each by itself.
     await desktop('the choice', {env: {...env, WEBNT_TURN_GB: '1', WEBNT_UDP_RELAYED: '', WEBNT_UDP_LOOPBACK: '1'}}, async ({page, helper, corner, sounds}) => {
-      const choose = async name => {
-        if (!await page.locator('#ways').isVisible()) await page.click('#ball');
-        await page.click('#ways');
+      const choose = async (what, name) => {
+        if (!await page.locator('#panel').isVisible()) await page.click('#ball');
+        await page.click(`#ways-${what}`);
         await page.getByRole('menuitemradio', {name, exact: true}).click();
       };
-      const is = way => until(`the way is ${way || 'TCP'}`, () => page.evaluate(way => (window.webntUdp || '') === way, way));
-      for (const [name, way] of [[/UDP, relayed|UDP 中转/, 'relay'], [/UDP, direct|UDP 直连/, 'direct'], [/^TCP$/, ''], [/UDP, relayed|UDP 中转/, 'relay']]) {
-        await choose(name);
-        await is(way);
-        if (!way) await until('nothing is there for UDP', () => !helper().length);
+      const relayed = /UDP, relayed|UDP 中转/, direct = /UDP, direct|UDP 直连/, tcp = /^TCP$/;
+      const is = (sound, input) => until(`sound: ${sound || 'TCP'}, input: ${input || 'TCP'}`, () => page.evaluate(want => webntWays.sound.now === want[0] && webntWays.input.now === want[1], [sound, input]), 15, () => page.evaluate(() => JSON.stringify(webntWays)));
+      let sound = 'direct', input = 'direct';
+      for (const [what, name, way] of [['sound', relayed, 'relay'], ['input', tcp, ''], ['sound', direct, 'direct'], ['sound', tcp, ''], ['input', relayed, 'relay'], ['input', direct, 'direct'], ['sound', relayed, 'relay']]) {
+        await choose(what, name);
+        if (what === 'sound') sound = way; else input = way;
+        await is(sound, input);
+        await until(`${helper().length} for UDP`, () => helper().length === !!sound + !!input);
         await wait(1000);
-        await is(way);
+        await is(sound, input);
+        if (process.env.SHOT) await page.screenshot({path: `${process.env.SHOT}-${sound}-${input}.png`});
       }
+      const facts = async () => [await page.textContent('#voice'), await page.textContent('#way')].map(s => s.trim()).join();
+      await until('the ball says both', async () => /^UDP.+,UDP$/.test(await facts()));
       await page.mouse.click(100, 200);  // closes what the ball has opened
       await sounds('the sound goes on');
       await corner(true);
       await corner(false);
       await page.reload();
-      await is('relay');
+      await is('relay', 'direct');
     });
   } finally {
     server.kill();
@@ -145,9 +152,22 @@ const stopped = async ({page, up, corner, way}) => {
   assert.ok(await up());
   await page.evaluate(() => { window.before = true; });
   way.stop();
-  await until('TCP has stopped, UDP has not: the page connects again', () => page.evaluate(() => !window.before && !!window.webntUdp).catch(() => false), 30);
+  await until('TCP has stopped, UDP has not: the page connects again', () => page.evaluate(() => !window.before && !!webntWays.input.now).catch(() => false), 30);
   await corner(true);
   await corner(false);
+};
+// All seems well over UDP, but no sound gets through there: it has to be heard all the same.
+const mute = async ({page, up, sounds}) => {
+  await page.evaluate(() => {
+    const post = voice.postMessage.bind(voice);
+    window.dropped = 0;
+    voice.postMessage = (data, ...more) => data.sound ? void ++dropped : post(data, ...more);
+  });
+  await until('sound over UDP is lost', () => page.evaluate(() => dropped > 50));
+  await wait(1500);
+  assert.ok(await up());
+  for (let i = 0; i < 5; ++i, await wait(300)) await sounds('the sound is there');
+  await until('the page says that it is TCP', () => page.evaluate(() => webntWays.sound.late));
 };
 const film = async page => { await page.keyboard.press('F11'); };
 const drawn = page => page.evaluate(() => +document.documentElement.dataset.pictures);
@@ -156,13 +176,13 @@ const speed = async page => {
   await wait(4000);
   return (await drawn(page) - before) * 1000 / (Date.now() - then);
 };
-const cut = signal => async ({page, helper, up, corner, sounds}) => {
+const cut = signal => async ({page, helper, none, corner, sounds}) => {
   await film(page);
   await wait(1500);
-  const with_udp = await speed(page), [pid] = helper();
-  assert.ok(pid);
-  process.kill(pid, signal);
-  await until(`${signal}: the page knows`, async () => !await up(), 6);
+  const with_udp = await speed(page), pids = helper();
+  assert.equal(pids.length, 2);
+  pids.forEach(pid => process.kill(pid, signal));
+  await until(`${signal}: the page knows`, none, 6);
   const without = await speed(page);
   console.log(`        ${signal}: ${with_udp.toFixed(1)} pictures a second with UDP, ${without.toFixed(1)} without`);
   assert.ok(with_udp > 10 && without > 10 && with_udp > without * 0.6, 'pictures are as fast with a way over UDP as without one');
@@ -184,6 +204,7 @@ try {
   await Promise.all([desktop('scrolls', {}, scrolled), desktop('off by the page', {query: '?udp=0', udp: false})]);
   await Promise.all([desktop('ends', {}, cut('SIGKILL')), desktop('off by the server', {env: {WEBNT_UDP: '0'}, udp: false})]);
   await desktop('stalls', {}, cut('SIGSTOP'));
+  await desktop('mute', {}, mute);
   await desktop('TCP stops', {through: far}, stopped);
   await relayed();
   console.log('PASS: the desktop over UDP, and without it');

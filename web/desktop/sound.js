@@ -37,7 +37,8 @@ class Player extends AudioWorkletProcessor {
   }
 
   take([number, ...both]) {
-    if (number + kSlots < this.newest) this.newest = this.at = -1, this.late = [];  // Windows has started again
+    if (number + kSlots < this.newest) this.newest = this.at = -1, this.late = [], this.there.fill(-1);  // Windows has started again
+    if (this.there[number % kSlots] === number) return;  // another way was faster
     if (both[0].length !== kSlot || number * kSlot + kSlot <= this.at) return this.judge(number);
     both.forEach((part, c) => this.ring[c].set(part, number % kSlots * kSlot));
     this.there[number % kSlots] = number;

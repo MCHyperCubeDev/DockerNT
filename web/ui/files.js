@@ -222,7 +222,7 @@ export function by_udp(path, name, size) {
           channel.onclose = () => { if (came !== all) fail('closed'); };
           if (all === 0) channel.onopen = store;
           peer.onicecandidate = ({candidate}) => { if (candidate?.candidate) say(`~ c ${JSON.stringify(candidate)}`); };
-          if (window.webntWay?.chosen === 'relay') say('~ w relay');
+          if (window.webntWays?.input.chosen === 'relay') say('~ w relay');
           return peer.setLocalDescription().then(() => say(`~ o ${JSON.stringify(peer.localDescription.sdp)}`));
         };
         socket.onclose = () => { if (came !== all) fail('closed'); };

@@ -32,8 +32,8 @@ const up = () => path.value ? (path.value = path.value.split('/').slice(0, -1).j
 const title = computed(() => path.value.split('/').pop() || text('Shared folder', '共享文件夹'));
 
 // How files come: kept in this browser.
-const can_udp = ref(window.webntWay.able && !!globalThis.RTCPeerConnection), udp = ref(false);
-const way = () => { can_udp.value = window.webntWay.able && !!globalThis.RTCPeerConnection; };
+const can_udp = ref(window.webntWays.input.able && !!globalThis.RTCPeerConnection), udp = ref(false);
+const way = () => { can_udp.value = window.webntWays.input.able && !!globalThis.RTCPeerConnection; };
 addEventListener('webnt-line', way);
 onUnmounted(() => removeEventListener('webnt-line', way));
 try { udp.value = localStorage.getItem('dockernt-files') === 'udp'; } catch { /* there is no storage */ }

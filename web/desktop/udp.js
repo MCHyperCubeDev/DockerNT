@@ -1,8 +1,10 @@
-// The way to the server over UDP, by WebRTC: udp.py has the other side. For sound and what is small; pictures only go over TCP.
+// The ways to the server over UDP, by WebRTC: udp.py has the other side. One is for the mouse, the keyboard and what is small, and
+// another one for sound, so that neither waits for the other, and each can be chosen by itself. Pictures only go over TCP.
 // desktop.js uses it where there is one, and does with TCP what it did before there was this.
 'use strict';
 
-const udp = (() => {
+// mark: what the lines about it begin with.
+const over_udp = mark => {
   const kSilence = 1200;     // ms without anything: it has ended, or stopped
   const kPatience = 20000;   // ms until a way that does not come, or does not come back, is given up
   const kAgain = 30000, kSeldom = 300000;  // ms until it is tried again, longer each time
@@ -29,8 +31,8 @@ const udp = (() => {
         take(head.getUint32(0, true), head.getUint8(4) ? new TextDecoder().decode(body) : body, data.byteLength);
       };
       this.channels.a.onmessage = ({data}) => hear(data);
-      peer.onicecandidate = ({candidate}) => { if (candidate?.candidate) say(`~ c ${JSON.stringify(candidate)}`); };
-      peer.setLocalDescription().then(() => say(`~ o ${JSON.stringify(peer.localDescription.sdp)}`)).catch(() => {});
+      peer.onicecandidate = ({candidate}) => { if (candidate?.candidate) say(`${mark} c ${JSON.stringify(candidate)}`); };
+      peer.setLocalDescription().then(() => say(`${mark} o ${JSON.stringify(peer.localDescription.sdp)}`)).catch(() => {});
     }
     async told(kind, what) {
       if (kind === 'o') {
@@ -93,7 +95,7 @@ const udp = (() => {
     turn(to) {
       way = to;
       if (!servers) return;
-      say(`~ w ${way}`);
+      say(`${mark} w ${way}`);
       if (known) turned(known = false, false);
       again = kAgain;
       if (way !== 'tcp') return begin();
@@ -105,4 +107,5 @@ const udp = (() => {
     get up() { return known; },
     close() { side?.close(), side = null, clearTimeout(timer); },
   };
-})();
+};
+const udp = over_udp('~'), udp_sound = over_udp('^');

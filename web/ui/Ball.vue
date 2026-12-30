@@ -141,19 +141,23 @@ const drawn = computed(() => {
   }
   return '';
 });
-// The way that sound and input take: the user's choice, and what of it there is.
+// The ways that sound and input take, each by itself: the user's choice, and what of it there is.
 const WAYS = [['auto', text('Automatic', '自动')], ['direct', text('UDP, direct', 'UDP 直连')], ['relay', text('UDP, relayed', 'UDP 中转')], ['tcp', 'TCP']];
-const ways = () => ({chosen: window.webntWay.chosen, able: window.webntWay.able, relay: window.webntWay.relay});
+const OF = [['sound', text('Way for sound', '声音的线路')], ['input', text('Way for mouse and keyboard', '键鼠的线路')]];
+const ways = () => Object.fromEntries(OF.map(([what]) => {
+  const {chosen, able, relay, now, late} = window.webntWays[what];
+  return [what, {chosen, able, relay, now: late ? '' : now}];
+}));
 const way = ref(ways());
 addEventListener('webnt-line', () => { way.value = ways(); });
-const can_go = id => id === 'relay' ? way.value.relay : id !== 'direct' || way.value.able;
-function turn_way(id) {
-  window.webntWay.turn(id);
+const can_go = ({relay, able}, id) => id === 'relay' ? relay : id !== 'direct' || able;
+function turn_way(what, id) {
+  window.webntWays[what].turn(id);
   way.value = ways();
 }
+const goes = ({now}) => now === 'relay' ? text('UDP, relayed', 'UDP（中转）') : now ? 'UDP' : 'TCP';
 const line = ref(window.webntLine);
-const udp = ref(window.webntUdp);
-addEventListener('webnt-line', () => { line.value = window.webntLine, udp.value = window.webntUdp; });
+addEventListener('webnt-line', () => { line.value = window.webntLine; });
 const amount = n => n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB/s` : `${Math.round(n / 1e3)} KB/s`;
 const size = ref('');
 const measure = () => { size.value = window.webntScreen ?? ''; };
@@ -166,7 +170,9 @@ const leave = ref();
 const facts = computed(() => [
   ['fps', text('Pictures a second', '帧率'), `${fps.value} FPS`],
   ['line', 'Ping', line.value && `${line.value.away} ms`],
-  ['way', text('Connection', '连接方式'), udp.value === 'relay' ? text('UDP, relayed', 'UDP（中转）') : udp.value ? 'UDP' : 'TCP'],
+  ['pictures', text('Pictures', '画面连接'), 'TCP'],
+  ['voice', text('Sound', '声音连接'), goes(way.value.sound)],
+  ['way', text('Mouse, keyboard', '键鼠连接'), goes(way.value.input)],
   ['rate', text('Download', '下载流量'), line.value && amount(line.value.rate)],
   ['card', text('GPU', 'GPU 状态'), drawn.value],
   ['lost', text('GPU was lost', '显卡中途丢失'), card.value?.losses?.times && text(`${card.value.losses.times} times: ${card.value.losses.why}`, `${card.value.losses.times} 次：${card.value.losses.why}`)],
@@ -191,13 +197,13 @@ const facts = computed(() => [
       </div>
       <ToggleSwitch v-if="touched" id="typing" :Header="text('Touch keyboard', '触摸键盘')" :IsOn="typing" :OnContent="text('On', '开')" :OffContent="text('Off', '关')" @update:IsOn="turn_typing" />
       <ToggleSwitch id="saving" :Header="text('Save mobile data', '移动数据优化')" :IsOn="saving" :OnContent="text('On', '开')" :OffContent="text('Off', '关')" @update:IsOn="turn_saving" />
-      <StackPanel v-if="way.able" :Spacing="8">
-        <TextBlock :Text="text('Way for sound and input', '声音和操作的线路')" />
-        <DropDownButton id="ways" :Content="WAYS.find(([id]) => id === way.chosen)[1]">
+      <StackPanel v-for="[what, title] in OF.filter(([what]) => way[what].able)" :key="what" :Spacing="8">
+        <TextBlock :Text="title" />
+        <DropDownButton :id="`ways-${what}`" :Content="WAYS.find(([id]) => id === way[what].chosen)[1]">
           <DropDownButton.Flyout>
             <MenuFlyout Placement="BottomEdgeAlignedLeft">
-              <RadioMenuFlyoutItem v-for="[id, name] in WAYS" :key="id" GroupName="ways" :IsChecked="id === way.chosen" :IsEnabled="can_go(id)"
-                                   :Text="id === 'relay' && !way.relay ? `${name}${text(' (not set up)', '（未配置）')}` : name" @Click="turn_way(id)" />
+              <RadioMenuFlyoutItem v-for="[id, name] in WAYS" :key="id" :GroupName="`ways-${what}`" :IsChecked="id === way[what].chosen" :IsEnabled="can_go(way[what], id)"
+                                   :Text="id === 'relay' && !way[what].relay ? `${name}${text(' (not set up)', '（未配置）')}` : name" @Click="turn_way(what, id)" />
             </MenuFlyout>
           </DropDownButton.Flyout>
         </DropDownButton>

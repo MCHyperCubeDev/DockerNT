@@ -255,6 +255,8 @@ while True:
                 finger = Finger(2000, line != b't finger')
                 c.sendall(b'W 0 456 0 %d 0 0 640 480 0 %d 0 0\n' % ((7, 8) if finger.own else (6, 0)))
                 page(2000)
+            if line.startswith(b't hold '):  # a program takes the mouse for itself, or lets it go
+                c.sendall(b'R %s\n' % line[7:])
             if line == b't wheel':  # a window over all of it, whose page can be scrolled
                 wheel = 2000
                 c.sendall(b'W 0 456 0 5 0 0 640 480 0 0 0 0\n')
