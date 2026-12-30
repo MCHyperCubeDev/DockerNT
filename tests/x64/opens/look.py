@@ -44,7 +44,7 @@ async def main():
         for l in lines:
             if not l.startswith('   '):  # a top-level one
                 keep = ' hidden' not in l and 'Progman' not in l
-            if keep:
+            if keep and l.count('  ') < 9 and not l.startswith('     '):
                 shown.append(l)
         print(f'-- windows, {what}', *shown[:90], sep='\n', flush=True)
 
@@ -80,42 +80,34 @@ async def main():
         for program in ('ChromeSetup.exe', 'updater.exe', 'setup.exe', 'chrome.exe'):
             await s.send(f'r\ttaskkill.exe\t/f\t/im\t{program}')
         await asyncio.sleep(8)
-    for case, (exe, zone) in {'zone': ('zoned.exe', 1), 'chrome': ('ChromeSetup.exe', 1)}.items():
-        if not (downloads / exe).exists():
-            continue
-        print(f'\n======== {case}', flush=True)
-        if zone:
-            (downloads / f'{exe}:Zone.Identifier').write_bytes(ZONE.encode())
+
+    async def folder(exe):
+        (downloads / f'{exe}:Zone.Identifier').write_bytes(ZONE.encode())
         await s.send('r\texplorer.exe\t/select,C:\\Users\\user\\Downloads\\' + exe)
         await asyncio.sleep(14)
-        await picture(f'{case}-0-folder')
-        mark = log.stat().st_size
-        await key(13)
-        await asyncio.sleep(20)
-        await picture(f'{case}-1-opened')
-        await tree('opened')
-        sh('ps', '-eo', 'pid,ppid,stat,etimes,comm,args', '--sort=pid')
-        with open(log, errors='replace') as f:
-            f.seek(mark)
-            text = [l for l in f if '[tree]' not in l]
-            smart = {l.split('>')[0] for l in text if 'smartscreen.exe mapped' in l}
-            print('smartscreen is', smart, flush=True)
-            print(f'-- log, {len(text)} lines', *(l.rstrip()[:420] for l in text if l.split('>')[0] in smart and '[image] map ' not in l), sep='\n', flush=True)
-            (dir / 'out/smart.log').write_text(''.join(l for l in text if l.split('>')[0] in smart))
-            sh('python3', 'scripts/names_x64.py', str(dir / 'out/smart.log'), str(dir / 'rootfs'))
-        for program in ('smartscreen.exe', 'consent.exe', 'explorer.exe'):
-            sh('sudo', './scripts/stuck_x64.sh', program)
-        await key(115, 18)  # Alt+F4
-        await asyncio.sleep(8)
-        await picture(f'{case}-2-closed')
-        await tree('closed')
-        await s.send('m 700 500 0'), await s.send('m 700 500 1'), await s.send('m 700 500 0')
-        await asyncio.sleep(3)
-        await key(36)
-        await asyncio.sleep(3)
-        await picture(f'{case}-3-clicked')
-        for program in ('smartscreen.exe', 'consent.exe', 'explorer.exe', exe):
-            await s.send(f'r\ttaskkill.exe\t/f\t/im\t{program}')
-        await asyncio.sleep(8)
+
+    for way, args in {'value': ('HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer', '/v', 'SmartScreenEnabled', '/t', 'REG_SZ', '/d', 'Off'),
+                      'policy': ('HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\System', '/v', 'EnableSmartScreen', '/t', 'REG_DWORD', '/d', '0')}.items():
+        await s.send('\t'.join(('r', 'reg.exe', 'add', *args, '/f')))
+        await asyncio.sleep(4)
+        for exe in ('zoned.exe', 'zadmin.exe', 'real.exe'):
+            print(f'\n======== {way} {exe}', flush=True)
+            await folder(exe)
+            await key(13)
+            await asyncio.sleep(12)
+            await picture(f'{way}-{exe}-1-asked')
+            await tree('asked')
+            await key(27)
+            await asyncio.sleep(4)
+            await picture(f'{way}-{exe}-2-refused')
+            await key(13)
+            await asyncio.sleep(8)
+            await key(82, 18)  # Alt+R: Run
+            await asyncio.sleep(8)
+            await picture(f'{way}-{exe}-3-run')
+            await tree('run')
+            for program in ('smartscreen.exe', exe, 'explorer.exe'):
+                await s.send(f'r\ttaskkill.exe\t/f\t/im\t{program}')
+            await asyncio.sleep(5)
 
 asyncio.run(main())
