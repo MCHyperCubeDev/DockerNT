@@ -202,6 +202,16 @@ try {
     await item('2026').waitFor();
     await page.click('#files-back');
     await item('Halves.bin').waitFor();
+    let asked = 0;
+    page.on('request', r => { if (r.url().includes('/files/list')) ++asked; });
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('#files', {state: 'hidden'});
+    await wait(500);
+    asked = 0;
+    await wait(4000);
+    assert.equal(asked, 0, 'what is not shown is not asked for');
+    await page.click('#ball');
+    await page.waitForSelector('#files-list');
     await page.click('#files-back');
     await page.waitForSelector('#share');
     await context.close();

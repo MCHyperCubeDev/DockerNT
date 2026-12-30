@@ -29,7 +29,7 @@ try {
   };
   const home = path.join(dir, 'rootfs/Users/user'), item = name => page.locator('#files-list button', {hasText: name});
   const show = async () => { await page.click('#ball'); if (await page.locator('#share').isVisible()) await page.click('#share'); await page.waitForSelector('#files'); };
-  const hide = async () => { await page.keyboard.press('Escape'); await page.waitForSelector('#files', {state: 'detached'}); };
+  const hide = async () => { await page.keyboard.press('Escape'); await page.waitForSelector('#files', {state: 'hidden'}); };
   const taken = async name => {
     const [file] = await Promise.all([page.waitForEvent('download'), item(name).click({timeout: 30000})]);
     return readFileSync(await file.path());
@@ -40,11 +40,14 @@ try {
   await show();
   await page.setInputFiles('#files input[type=file]', [{name: '说明 1.txt', mimeType: '', buffer: body}]);
   await item('说明 1.txt').waitFor({timeout: 30000});
-  run('cmd.exe', '/c', 'copy', '/b', 'C:\\Users\\user\\Downloads\\*1.txt', 'C:\\Users\\user\\Downloads\\copied.txt');  // each argument by itself: the kernel quotes them
-  const copied = await taken('copied.txt').catch(error => error);
+  const said = path.join(dir, 'rootfs/Users/Public/copied.log');
+  writeFileSync(path.join(dir, 'rootfs/Users/Public/copy.cmd'), ['@echo off', 'cd /d C:\\Users\\user\\Downloads', 'dir > C:\\Users\\Public\\copied.log 2>&1',
+    'copy /y /b *1.txt copied.dat >> C:\\Users\\Public\\copied.log 2>&1', ''].join('\r\n'));
+  run('cmd.exe', '/c', 'C:\\Users\\Public\\copy.cmd');
+  const copied = await taken('copied.dat').catch(error => error);
   await picture('shared_folder');
   if (Buffer.isBuffer(copied) && copied.equals(body)) console.log('ok      a program reads what the page has sent, and the page gets what it saves');
-  else console.log(`FAIL    what a program has copied: ${copied}`), process.exitCode = 1;  // Explorer is looked at all the same
+  else console.log(`FAIL    what a program has copied: ${copied}\n${existsSync(said) ? readFileSync(said) : 'cmd has said nothing'}`), process.exitCode = 1;  // Explorer is looked at all the same
   await hide();
 
   // Where the row is that has just been chosen by typing its name: what has the colour of that now.

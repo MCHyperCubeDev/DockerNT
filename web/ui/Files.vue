@@ -6,6 +6,7 @@ import {amount, by_tcp, by_udp, changed, choose, forget, list, moving, send} fro
 const {webntText: text, webntChinese: chinese} = window;
 const emit = defineEmits(['back']);
 
+const props = defineProps({shown: Boolean});
 const path = defineModel('path', {type: String, default: ''});
 const found = shallowRef(null), failed = ref(''), input = ref();
 async function look() {
@@ -20,9 +21,10 @@ async function look() {
   }
 }
 let timer = 0;
-onMounted(() => { look(); timer = setInterval(() => { if (!document.hidden) look(); }, 3000); });
+onMounted(() => { look(); timer = setInterval(() => { if (props.shown && !document.hidden) look(); }, 3000); });
 onUnmounted(() => clearInterval(timer));
 watch(changed, look);
+watch(() => props.shown, shown => { if (shown) look(); });
 watch(path, () => { found.value = null; look(); });
 
 const below = name => path.value ? `${path.value}/${name}` : name;

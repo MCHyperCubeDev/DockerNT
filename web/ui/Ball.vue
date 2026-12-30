@@ -180,7 +180,7 @@ const facts = computed(() => [
   <!-- It does not take the focus when it opens: no ring around a switch for a finger, and the keyboard stays as it is. -->
   <Flyout ref="panel" :AllowFocusOnInteraction="false" @Closed="closed">
     <StackPanel v-if="files" id="panel" Width="304">
-      <Files v-model:path="folder" @back="files = false" />
+      <Files v-model:path="folder" :shown="open" @back="files = false" />
     </StackPanel>
     <StackPanel v-else id="panel" :Spacing="16" Width="264">
       <div class="facts">
