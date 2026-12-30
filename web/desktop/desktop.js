@@ -449,8 +449,9 @@ function follow() {
 
 let ways;  // to get pictures of videos (gpu.js): the first worker has found out for all
 function program(number) {
-  const address = `${base}/gpu/${number}`, worker = new Worker(`/gpu.js${version}`, {name: `gpu ${number}`});
+  const address = `${base}/gpu/${number}?by=${name}`, worker = new Worker(`/gpu.js${version}`, {name: `gpu ${number}`});
   worker.postMessage({address, ways, tabs: !!app});
+  if (webntWays.pictures.late === false) worker.postMessage({loose: true});
   if (app) {  // what it was thought that another tab draws
     for (const [name, layer] of [...layers]) if (layer.gpu === Number(number)) drop(name, layer);
     app.stay_awake(worker);
@@ -566,6 +567,14 @@ function told(line) {
     break;
   case '^':
     udp_sound.told(rest);
+    break;
+  case '%':
+    if (rest[0] !== 'b') udp_pictures.told(rest);
+    else {
+      webntWays.pictures.late = rest[2] !== '1';
+      if (rest[2] === '1') for (const worker of gpus.values()) worker.postMessage({loose: true});
+      dispatchEvent(new Event('webnt-line'));
+    }
     break;
   case '{':
     shell.told(JSON.parse(line));
@@ -693,10 +702,14 @@ for (const type of ['pointerdown', 'pointerup', 'keydown']) addEventListener(typ
 
 // One after the other: a picture that is unpacked later must not go over a newer one.
 let last = Promise.resolve();
+let after_all = -1;  // the number of a picture that comes here because it did not arrive over UDP
 socket.onmessage = ({data}) => {
   last_heard = picture_heard = performance.now();
   here += data.byteLength ?? data.length;
-  arrived_as(came++, data);
+  if (data === '@') return void ++came;  // it comes over UDP
+  if (typeof data === 'string' && data[0] === '#') return void (after_all = Number(data.slice(1)));
+  arrived_as(after_all < 0 ? came++ : after_all, data);
+  after_all = -1;
 };
 // The ways that input and sound take, each by itself. Kept in this browser.
 function chosen(link, ...names) {
@@ -704,7 +717,8 @@ function chosen(link, ...names) {
   try { for (const name of names) way ??= localStorage.getItem(name); } catch { /* there is no storage */ }
   if (!['auto', 'direct', 'relay', 'tcp'].includes(way)) way = 'auto';
   return {
-    now: '',  // how it goes over UDP: direct, relay or not at all
+    now: '',  // the way over UDP that there is: direct, relay or none
+    late: names[0].endsWith('pictures') || undefined,  // it is there, but not taken
     get chosen() { return way; },
     get able() { return link.able; },
     get relay() { return link.relay; },
@@ -719,7 +733,7 @@ function chosen(link, ...names) {
     },
   };
 }
-window.webntWays = {input: chosen(udp, 'dockernt-way'), sound: chosen(udp_sound, 'dockernt-way-sound', 'dockernt-way')};
+window.webntWays = {input: chosen(udp, 'dockernt-way'), sound: chosen(udp_sound, 'dockernt-way-sound', 'dockernt-way'), pictures: chosen(udp_pictures, 'dockernt-way-pictures')};
 udp.ready({
   say: send,
   take(number, data, bytes) {
@@ -740,6 +754,18 @@ udp_sound.ready({
 });
 udp.turn(webntWays.input.chosen);  // nothing is said before the server has
 udp_sound.turn(webntWays.sound.chosen);
+udp_pictures.ready({
+  say: send,
+  take() {},
+  hear() {},
+  picture(stream, number, data) {
+    here += data.byteLength;
+    if (!stream) return arrived_as(number, data);
+    for (const [gpu, worker] of gpus) if (gpu % 65535 + 1 === stream) worker.postMessage({part: data}, [data]);
+  },
+  turned: (...how) => webntWays.pictures.turned(...how),
+});
+udp_pictures.turn(webntWays.pictures.chosen);
 function received(data) {
   last = last.then(() => typeof data === 'string' ? told(data) : draw(data)).catch(error => console.error(error));
 }
@@ -750,6 +776,7 @@ function closed() {
   const own = twin;
   udp.close();
   udp_sound.close();
+  udp_pictures.close();
   name = '';
   listen();
   own?.close();

@@ -1,6 +1,6 @@
 // The desktop over UDP (udp.py, udp.js, pntudp) with a real browser's WebRTC, in one network: that sound and keys go that way,
 // each by a way of its own, also through a relay, until that has had what it may have in a month; that all of it goes on over TCP when that way ends or stands still, and that nothing is missed without it. Pictures
-// always go over TCP, which is several times as fast for them: as many a second come with a way over UDP as without one.
+// and what programs draw go that way where the user has chosen it: all of it arrives, in its order, also what is lost there.
 //   node tests/x64/desktop/udp.mjs [folder that has node_modules/playwright]
 import {strict as assert} from 'node:assert';
 import {spawn, execFileSync} from 'node:child_process';
@@ -21,8 +21,8 @@ const until = async (what, test, seconds = 15, more) => {
   throw new Error(typeof more === 'function' ? `${what}: ${await more()}` : what);
 };
 
-const browser = await chromium.launch({args: ['--autoplay-policy=no-user-gesture-required']});
-async function desktop(label, {query = '', env = {}, udp = true, dead = false, through}, more) {
+const browser = await chromium.launch({args: ['--autoplay-policy=no-user-gesture-required', '--disable-features=LocalNetworkAccessChecks']});
+async function desktop(label, {query = '', env = {}, udp = true, dead = false, through, pictures = 'auto', gpu}, more) {
   const name = `webnt-udp-${process.pid}-${label}`, port = 23000 + Math.floor(Math.random() * 3000), way = await through?.(port), url = `http://127.0.0.1:${way?.port ?? port}/`;
   const host = spawn('python3', [path.join(here, 'stand_in.py'), name], {stdio: ['ignore', 'ignore', 'inherit']});
   const gateway = spawn('python3', [path.join(here, '../../../web/desktop/gateway.py'), name, '--port', port],
@@ -32,6 +32,14 @@ async function desktop(label, {query = '', env = {}, udp = true, dead = false, t
   try {
     await ears(context);
     await context.addInitScript(() => addEventListener('DOMContentLoaded', () => document.head.append(Object.assign(document.createElement('style'), {textContent: '#bar { display: none }'}))));
+    await context.addInitScript(way => { try { localStorage.getItem('dockernt-way-pictures') ?? localStorage.setItem('dockernt-way-pictures', way); } catch {} }, pictures);
+    if (gpu) await context.addInitScript(() => {
+      Object.defineProperty(navigator, 'gpu', {value: {requestAdapter: async () => ({info: {}})}});
+      const old = window.Worker;
+      window.heardOf = [];
+      window.Worker = class extends old { constructor(...a) { super(...a); this.addEventListener('message', ({data}) => (data.program !== undefined || data.wrong !== undefined) && heardOf.push(data)); } };
+    });
+    if (gpu) await context.route('**/gpu.js*', r => r.fulfill({contentType: 'text/javascript', body: gpu}));
     const page = await context.newPage(), count = {tcp: 0};
     page.on('pageerror', e => { throw e; });
     page.on('websocket', s => { if (s.url().endsWith('/session')) s.on('framereceived', ({payload}) => {
@@ -63,7 +71,7 @@ async function desktop(label, {query = '', env = {}, udp = true, dead = false, t
     await sounds('the sound');
     await corner(true);
     await corner(false);
-    await more?.({page, count, helper, up, none, corner, right, sounds, way});
+    await more?.({page, count, helper, up, none, corner, right, sounds, way, name});
     if (!udp) assert.equal(dead ? 0 : helper().length, 0);
   } finally {
     await context.close();
@@ -110,7 +118,7 @@ const relayed = async () => {
         await choose(what, name);
         if (what === 'sound') sound = way; else input = way;
         await is(sound, input);
-        await until(`${helper().length} for UDP`, () => helper().length === !!sound + !!input);
+        await until('as many programs for UDP as there are ways', () => helper().length === !!sound + !!input + 1);  // and one for pictures
         await wait(1000);
         await is(sound, input);
         if (process.env.SHOT) await page.screenshot({path: `${process.env.SHOT}-${sound}-${input}.png`});
@@ -169,6 +177,69 @@ const mute = async ({page, up, sounds}) => {
   for (let i = 0; i < 5; ++i, await wait(300)) await sounds('the sound is there');
   await until('the page says that it is TCP', () => page.evaluate(() => webntWays.sound.late));
 };
+const over_udp = page => page.evaluate(() => !!webntWays.pictures.now && !webntWays.pictures.late);
+// The same with the pictures over UDP: stopped in the middle, what had not arrived comes over TCP.
+const pictures = async ({page, helper, right, corner}) => {
+  await until('pictures go over UDP', () => over_udp(page));
+  const there = await page.evaluate(() => { let all = 0; const take = Pieces.prototype.piece; Pieces.prototype.piece = function (data) { window.got = all += data.byteLength; if (Math.random() > 0.04) take.call(this, data); }; return performance.now(); });
+  assert.ok(there);
+  for (let i = 0; i < 24; ++i) {
+    await page.evaluate(by => send(`t page ${by}`), 3000 + i * 37);
+    await wait(60);
+  }
+  await until('the last page is right, though 4 % are lost', () => right(3000 + 23 * 37)).catch(e => { throw new Error(`${e.message}: ${wrong}`); });
+  assert.ok(await page.evaluate(() => window.got > 100000), 'they came over UDP');
+  for (let i = 0; i < 24; ++i) {
+    if (i === 12) helper().forEach(pid => process.kill(pid, 'SIGSTOP'));
+    await page.evaluate(by => send(`t page ${by}`), 9000 + i * 37);
+    await wait(60);
+  }
+  await until('the last page is right, though the way over UDP stopped meanwhile', () => right(9000 + 23 * 37)).catch(e => { throw new Error(`${e.message}: ${wrong}`); });
+  helper().forEach(pid => process.kill(pid, 'SIGCONT'));
+  await corner(true);
+  await corner(false);
+  await until('pictures go over UDP again', () => over_udp(page), 40);
+  await film(page);
+  await wait(1500);
+  const rate = await speed(page);
+  console.log(`        ${rate.toFixed(1)} pictures a second over UDP`);
+  assert.ok(rate > 25);
+};
+// What a program draws, from something that is like pntgpu, to a worker with what gpu.js puts the messages in order with.
+const worker = `${readFileSync(path.join(here, '../../../web/desktop/gpu.js'), 'utf8').match(/^class Loose \{.*?^\}/ms)[0]}
+const said = [], took = {socket: 0, udp: 0};
+let next = 0, socket, opened;
+const give = m => {
+  const all = new Uint8Array(m), [number] = new Uint32Array(m, 0, 1);
+  if (number !== next++ || all.subarray(4).some((v, i) => v !== (number * 7 + (i >> 5) & 255))) self.postMessage({wrong: number});
+  if (number % 50 === 0) self.postMessage({program: number, ...took});
+};
+const loose = new Loose(give);
+self.onmessage = ({data}) => {
+  if (data.part) ++took.udp, loose.take(data.part);
+  if (data.loose) opened.then(() => socket.send('loose'));
+  if (!data.address) return;
+  socket = new WebSocket(data.address);
+  socket.binaryType = 'arraybuffer';
+  opened = new Promise(done => { socket.onopen = done; });
+  socket.onmessage = ({data}) => Loose.is(data) ? (++took.socket, loose.take(data)) : give(data);
+};`;
+const program = async ({page, helper, name}) => {
+  const other = spawn('python3', [path.join(here, 'program.py'), name], {stdio: 'inherit'});
+  try {
+    const last = () => page.evaluate(() => heardOf.filter(p => p.program !== undefined).at(-1) ?? {program: -1, udp: 0, socket: 0});
+    await until('a program draws, over UDP', async () => (await last()).udp > 100, 20, async () => JSON.stringify(await last()));
+    const [before] = [await last()];
+    helper().forEach(pid => process.kill(pid, 'SIGSTOP'));
+    await until('it goes on over TCP', async () => (await last()).program > before.program + 300, 20, async () => JSON.stringify(await last()));
+    helper().forEach(pid => process.kill(pid, 'SIGCONT'));
+    const then = (await last()).udp;
+    await until('and over UDP again', async () => (await last()).udp > then + 100, 40, async () => JSON.stringify(await last()));
+    assert.deepEqual(await page.evaluate(() => heardOf.filter(p => p.wrong !== undefined)), [], 'all of it in its order');
+  } finally {
+    other.kill();
+  }
+};
 const film = async page => { await page.keyboard.press('F11'); };
 const drawn = page => page.evaluate(() => +document.documentElement.dataset.pictures);
 const speed = async page => {
@@ -180,7 +251,7 @@ const cut = signal => async ({page, helper, none, corner, sounds}) => {
   await film(page);
   await wait(1500);
   const with_udp = await speed(page), pids = helper();
-  assert.equal(pids.length, 2);
+  assert.equal(pids.length, 3);
   pids.forEach(pid => process.kill(pid, signal));
   await until(`${signal}: the page knows`, none, 6);
   const without = await speed(page);
@@ -205,6 +276,8 @@ try {
   await Promise.all([desktop('ends', {}, cut('SIGKILL')), desktop('off by the server', {env: {WEBNT_UDP: '0'}, udp: false})]);
   await desktop('stalls', {}, cut('SIGSTOP'));
   await desktop('mute', {}, mute);
+  await desktop('pictures', {pictures: 'direct'}, pictures);
+  await desktop('a program', {pictures: 'direct', gpu: worker}, program);
   await desktop('TCP stops', {through: far}, stopped);
   await relayed();
   console.log('PASS: the desktop over UDP, and without it');
