@@ -1828,6 +1828,14 @@ void registry_init(const std::string& root, const std::u16string& user_sid) {
     for (const char16_t* k : {u"SOFTWARE", u"Policies", u"Microsoft", u"Windows", u"AppCompat"}) policy = &ensure(*policy, k, false);
     set_dword(*policy, u"DisablePCA", 1);
 
+    // Whether a program that was downloaded may start: SmartScreen shows its question with a packaged app (AppRep.ChxApp), which cannot
+    // run here. It ends when that does not open, and Explorer waits for its answer for ever, with the folder's window disabled. Without
+    // it Explorer asks itself, about every such program whose publisher is not known.
+    RegNode* explorer = &machine;
+    for (const char16_t* k : {u"SOFTWARE", u"Microsoft", u"Windows", u"CurrentVersion", u"Explorer"}) explorer = &ensure(*explorer, k, false);
+    reg_load(*explorer);
+    set_sz(*explorer, u"SmartScreenEnabled", u"Off");
+
     // Edge puts its pages into app containers, whose making ends in the firewall's service, which does not
     // run here. What Chromium's sandbox does otherwise stays on.
     RegNode* edge = &machine;

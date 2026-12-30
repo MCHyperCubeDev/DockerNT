@@ -186,3 +186,6 @@ the phone is added to it. *Help and feedback* → *Check for a new version* turn
 Programs run with the rights of the Android app that hosts them, and nothing more. Inside, PocketNT does not enforce Windows' own
 boundaries: file permissions, restricted tokens and app containers are kept but not checked. A browser's sandbox starts, but protects
 less than it does on Windows. Do not use PocketNT to open what you do not trust.
+
+Before a program that was downloaded starts, Explorer asks, and says who made it if it is signed. Windows' SmartScreen, which looks programs up at
+Microsoft, is off: its question is a packaged app, which cannot run here yet.

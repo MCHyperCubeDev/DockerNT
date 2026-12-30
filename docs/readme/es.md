@@ -116,7 +116,7 @@ Las otras órdenes son `stop`, `reinstall` y `uninstall`, por ejemplo `dockernt.
 - [Arquitectura](../architecture.md): cómo funciona cada parte
 - [Desarrollo](../run-x64.md#build): compilar, depurar, probar
 - [Hoja de ruta](../webnt-roadmap.md): lo hecho y lo que viene
-- [Historial](../releases/): qué trajo cada versión
+- [Historial](https://github.com/MCHyperCubeDev/DockerNT/releases): qué trajo cada versión
 - [PocketNT](../pocketnt.md): el proyecto del que viene dockerNT
 
 ## Sala limpia

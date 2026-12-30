@@ -500,9 +500,9 @@ NTSYS(NtQuerySystemInformationEx) {
 #if defined(__aarch64__)
         u32 all[4] = {wow ? 0x7AA64u : 0xFAA64u, 0x28664}, n = 3;
 #else
-        u32 all[4] = {(wow ? 0x70000u : 0xF0000u) | arch::kMachine}, n = 2;  // this processor's, and 32-bit programs' below
+        u32 all[4] = {(wow ? 0x70000u : 0xF0000u) | arch::kMachine}, n = 2;  // this processor's
 #endif
-        if (x86_allowed()) all[2] = wow ? 0x1A014C : 0x12014C, n = 4;
+        if (x86_allowed()) all[n - 1] = wow ? 0x1A014C : 0x12014C, ++n;  // in place of the empty one
         if (ret) *ret = n * 4;
         if (len < n * 4) return st::BUFFER_TOO_SMALL;
         std::memset(gp<void>(buf), 0, std::min<u32>(len, 0x14));

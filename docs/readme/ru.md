@@ -116,7 +116,7 @@ docker run -d --name dockernt -p 127.0.0.1:8080:8080 -v dockernt:/data \
 - [Архитектура](../architecture.md): как устроена каждая часть
 - [Разработка](../run-x64.md#build): сборка, отладка, тесты
 - [Планы](../webnt-roadmap.md): что сделано и что дальше
-- [История версий](../releases/): что принесла каждая версия
+- [История версий](https://github.com/MCHyperCubeDev/DockerNT/releases): что принесла каждая версия
 - [PocketNT](../pocketnt.md): проект, из которого вырос dockerNT
 
 ## Чистая комната
