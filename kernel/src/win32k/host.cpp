@@ -1306,6 +1306,7 @@ i64 now_us() {
                 l += " " + std::to_string(k.width) + " " + std::to_string(k.height);
                 for (u32 n = 0; n < k.count; ++n)
                     for (i32 v : {k.parts[n].left, k.parts[n].top, k.parts[n].right, k.parts[n].bottom}) l += " " + std::to_string(v);
+                if (k.width) l += " " + std::to_string(k.when);
                 lines.push_back(l);
             }
             display().kept_count = 0;

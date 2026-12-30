@@ -422,6 +422,9 @@ What the browser's GPU has drawn stays in the browser. `pntgpu` puts a mark (`Ke
 For the kernel such a frame has no pixels: the window, or the part of the overlay where the visual is, becomes a hole in the
 desktop's picture, whose fourth byte says how much is seen of what is behind. The host tells the page which picture went to which
 surface (`k` lines) and where the surfaces are (`b` lines); the page has canvases there, behind the desktop's (`desktop.js`).
+A line brings pictures in bunches that were presented evenly. A `k` line ends with when that was, and while one picture comes after
+another the worker shows each as much later as the late ones lately needed, at most a quarter of a second (`pace.js`). When
+something is pressed, typed or scrolled, nothing waits.
 
 A window that is dragged is not sent again and again. The host takes it out of the desktop's picture and gives it one of its own,
 with its shadow (`Lift` in `win32k/host.cpp`; `L`, `D`, `B` and `M` lines), and from then on tells only where it is. The page keeps

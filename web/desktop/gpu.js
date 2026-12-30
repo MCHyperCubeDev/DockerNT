@@ -1130,6 +1130,8 @@ class Gpu {
   unheard() {
     clearTimeout(this.deaf);
     this.deaf = 0;
+    // Those that only wait for their time are shown before there are too many: each has only what is new in it.
+    if (this.asked[0]?.due > -Infinity && [...this.kept.values()].some(all => all.length && !all[0].seen && this.full(all))) this.hurry();
     if (this.asked.length || performance.now() < this.goes || ![...this.kept.values()].some(all => all.length && !all[0].seen && this.full(all))) return false;
     this.deaf = setTimeout(() => {
       this.goes = performance.now() + 1000;
@@ -1155,6 +1157,8 @@ class Gpu {
   }
 
   page(message) {
+    if (message.touched || message.turn) this.hurry();
+    if (message.touched) return;
     if (message.turn) return this.turn(message);
     if (message.tab && this.of_tab(message)) return;
     if (message.answered) {
@@ -1165,10 +1169,21 @@ class Gpu {
     this.look();
     if (this.deaf) this.go();
   }
-  look() {  // not while commands are being gathered: only between submissions
+  hurry() {  // somebody waits for an answer
+    this.pace.touch(performance.now());
+    for (const m of this.asked) if (m.due !== undefined) m.due = -Infinity;
+    if (this.asked.length) this.look();
+  }
+  // begins: for the display's picture that begins now.
+  look(begins = false) {  // not while commands are being gathered: only between submissions
     if (this.encoder) return;
-    const changed = new Set();
-    while (this.asked.length && !(this.asked[0].serial > this.serial)) {
+    const changed = new Set(), now = performance.now(), dues = [];
+    for (const m of this.asked) {
+      if (m.serial > this.serial) break;
+      // Other tabs have their pictures by a way of their own.
+      dues.push(m.due ??= m.when !== undefined && !this.afar.size ? this.pace.came(m.when, now) : this.pace.due);
+    }
+    for (let n = Pace.ready(dues, now, begins); n > 0; --n) {
       const m = this.asked.shift();
       if (m.tab) this.show_afar(m);
       else if (m.kept) this.put(m), changed.add(m.surface);
@@ -1177,7 +1192,7 @@ class Gpu {
       else this.show(m), changed.add(m.surface);
     }
     if (changed.size) for (const s of this.shown.values()) if (changed.has(s.surface)) s.old = true;
-    if (changed.size && !this.soon) this.soon = frame(() => this.refresh());
+    if ((changed.size || this.asked[0]?.due !== undefined) && !this.soon) this.soon = frame(() => this.refresh());
     if (this.encoder) this.device.queue.submit([this.encoder.finish()]);
     this.encoder = null;
   }
@@ -1283,6 +1298,7 @@ class Gpu {
 
   // Once for each of the display's pictures: what came in between nobody would have seen.
   refresh() {
+    if (this.asked.length) this.look(true);
     this.soon = 0;
     const e = this.device.createCommandEncoder(), now = performance.now(), looks = [];
     let rolls = false, painted = false;
@@ -1295,9 +1311,9 @@ class Gpu {
       else if (s.old && !busy) s.old = false, painted = true, this.paint(e, s);
     }
     this.device.queue.submit([e.finish()]);
-    if (painted) self.postMessage('shown');
+    if (painted) self.postMessage('shown'), this.times.push(now), this.times.length > 1000 && this.times.splice(0, 500);
     for (const [s, buffer] of looks) this.compare(s, buffer);
-    if (rolls && !this.soon) this.soon = frame(() => this.refresh());
+    if ((rolls || this.asked[0]?.due !== undefined) && !this.soon) this.soon = frame(() => this.refresh());
   }
 
   // ---- the wheel (scroll.js) ----
@@ -1379,6 +1395,7 @@ class Gpu {
     for (const q of all) if (q.serial <= one.serial) q.seen = true;
     const p = one.texture;
     width = Math.min(width, p.width), height = Math.min(height, p.height);
+    this.pace.most = Math.max(0, (Math.min(Gpu.most, Gpu.room / (p.width * p.height * 8)) - 4) * 16);
     let s = this.surfaces.get(surface);
     if (!s || s.texture.width !== width || s.texture.height !== height || s.texture.format !== p.format) {
       s?.texture.destroy();
@@ -1447,9 +1464,11 @@ struct Place { at: vec4<i32>, area: vec4<i32> }
   }
 
   short = [];  // numbers for this submission only
+  pace = new Pace();
+  times = [];  // when the last pictures were shown, to look at from outside: tests/x64/webgpu/video.mjs
 }
 
-importScripts(`scroll.js${self.location.search}`);  // what the wheel moves
+importScripts(`scroll.js${self.location.search}`, `pace.js${self.location.search}`);  // what the wheel moves, and when pictures are shown
 
 // The page starts one of these for each program that draws, with the address to get the lists from. What it says after that is
 // what is to be seen of the program's pictures.
