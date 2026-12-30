@@ -114,7 +114,7 @@ Altare 같은 클라우드: 이미지 `ghcr.io/mchypercubedev/dockernt:1.0.3`, �
 
 - [자세한 설명(영어)](../run-x64.md): 실행 방법, 설정, 문제 해결
 - [아키텍처](../architecture.md): 각 부분의 원리
-- [개발](../development.md): 빌드, 디버그, 테스트
+- [개발](../run-x64.md#build): 빌드, 디버그, 테스트
 - [로드맵](../webnt-roadmap.md): 완료한 것과 다음 계획
 - [버전 기록](../releases/): 버전별 내용
 - [PocketNT](../pocketnt.md): dockerNT의 원본 프로젝트

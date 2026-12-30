@@ -114,7 +114,7 @@ Altare などのクラウド：イメージ `ghcr.io/mchypercubedev/dockernt:1.0
 
 - [詳しい説明（英語）](../run-x64.md): 実行方法、設定、トラブル対応
 - [アーキテクチャ](../architecture.md): 各部のしくみ
-- [開発](../development.md): ビルド、デバッグ、テスト
+- [開発](../run-x64.md#build): ビルド、デバッグ、テスト
 - [ロードマップ](../webnt-roadmap.md): できたことと今後
 - [版の履歴](../releases/): 各版の内容
 - [PocketNT](../pocketnt.md): dockerNT の元になったプロジェクト

@@ -114,7 +114,7 @@ A tap is a click, a long press a right click, one finger scrolls and two zoom. T
 
 - [All the details](docs/run-x64.md): every way to run it, settings and troubleshooting
 - [Architecture](docs/architecture.md): how each part works
-- [Development](docs/development.md): build, run from a shell, debug, test
+- [Development](docs/run-x64.md#build): build, run from a shell, debug, test
 - [Roadmap](docs/webnt-roadmap.md): what is done and what comes next
 - [Versions](docs/releases/): what each version brought
 - [PocketNT](docs/pocketnt.md): the project dockerNT comes from
