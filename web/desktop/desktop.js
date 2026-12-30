@@ -546,6 +546,9 @@ function told(line) {
   case '~':
     udp.told(rest);
     break;
+  case '^':
+    udp_sound.told(rest);
+    break;
   case '{':
     shell.told(JSON.parse(line));
     break;
@@ -653,7 +656,11 @@ audio.audioWorklet?.addModule(`/sound.js${version}`).then(() => {
   player.connect(audio.destination);
   player.port.postMessage({port: port1}, [port1]);
   voice = new Worker(`/voice.js${version}`);
-  voice.onmessage = ({data}) => data.bytes ? here += data.bytes : heard = data;
+  voice.onmessage = ({data}) => {
+    if (data.bytes) return void (here += data.bytes);
+    heard = data;
+    webntWays.sound.late = data.tcp && !data.udp;  // there is a way over UDP, but the server finds it too slow, or nothing gets through
+  };
   voice.postMessage({player: port2}, [port2]);
   listen();
 }).catch(error => console.error(error));
@@ -670,37 +677,48 @@ socket.onmessage = ({data}) => {
   here += data.byteLength ?? data.length;
   arrived_as(came++, data);
 };
-// The way that sound and input take. Kept in this browser.
-let way = 'auto';
-try { way = localStorage.getItem('dockernt-way') ?? way; } catch { /* there is no storage */ }
-if (!['auto', 'direct', 'relay', 'tcp'].includes(way)) way = 'auto';
-window.webntWay = {
-  get chosen() { return way; },
-  get able() { return udp.able; },
-  get relay() { return udp.relay; },
-  turn(to) {
-    way = to;
-    try { localStorage.setItem('dockernt-way', way); } catch { /* there is no storage */ }
-    udp.turn(way);
-  },
-};
+// The ways that input and sound take, each by itself. Kept in this browser.
+function chosen(link, ...names) {
+  let way = null;
+  try { for (const name of names) way ??= localStorage.getItem(name); } catch { /* there is no storage */ }
+  if (!['auto', 'direct', 'relay', 'tcp'].includes(way)) way = 'auto';
+  return {
+    now: '',  // how it goes over UDP: direct, relay or not at all
+    get chosen() { return way; },
+    get able() { return link.able; },
+    get relay() { return link.relay; },
+    turn(to) {
+      way = to;
+      try { localStorage.setItem(names[0], way); } catch { /* there is no storage */ }
+      link.turn(way);
+    },
+    turned(up, relayed) {
+      this.now = up ? relayed ? 'relay' : 'direct' : '';
+      dispatchEvent(new Event('webnt-line'));
+    },
+  };
+}
+window.webntWays = {input: chosen(udp, 'dockernt-way'), sound: chosen(udp_sound, 'dockernt-way-sound', 'dockernt-way')};
 udp.ready({
   say: send,
   take(number, data, bytes) {
     here += bytes;
     arrived_as(number, data);
   },
+  hear() {},
+  turned: (...how) => webntWays.input.turned(...how),
+});
+udp_sound.ready({
+  say: send,
+  take() {},
   hear(data) {
     here += data.byteLength;
     voice?.postMessage({sound: data}, [data]);
   },
-  turned(up, relayed) {
-    if (!up) voice?.postMessage({udp: false});
-    window.webntUdp = up && (relayed ? 'relay' : 'direct');
-    dispatchEvent(new Event('webnt-line'));
-  },
+  turned: (...how) => webntWays.sound.turned(...how),
 });
-udp.turn(way);  // nothing is said before the server has
+udp.turn(webntWays.input.chosen);  // nothing is said before the server has
+udp_sound.turn(webntWays.sound.chosen);
 function received(data) {
   last = last.then(() => typeof data === 'string' ? told(data) : draw(data)).catch(error => console.error(error));
 }
@@ -710,6 +728,7 @@ function closed() {
   lost = true;
   const own = twin;
   udp.close();
+  udp_sound.close();
   name = '';
   listen();
   own?.close();

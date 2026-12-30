@@ -70,7 +70,7 @@ the page's address, `DOCKERNT_UDP=0` in the server's environment, or the page of
 
 Restart in the Start menu starts Windows again; after Shut down the page offers to start it.
 
-The ball at the side of the page says whether sound and input go over UDP or TCP, and there one can choose: automatic, UDP direct, UDP relayed, TCP.
+The ball at the side of the page says whether sound, and the mouse and keyboard, go over UDP or TCP, and there one can choose for each by itself: automatic, UDP direct, UDP relayed, TCP.
 Pictures always go over TCP.
 A page whose pictures stand still for 15 seconds connects again, though UDP goes on.
 

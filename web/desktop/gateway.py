@@ -567,7 +567,7 @@ class WebSocket:
 
 class Twin:
     """The browser's connection for a session, and the second one that has everything small as well; and a third over UDP, if there is
-    a way for it (udp.py). Pictures only go over the first: WebRTC takes several times as long for so much, and all that comes later
+    a way for it (udp.py). Sound has another one of those for itself (`voice`; its lines begin with ^ and not ~). Pictures only go over the first: WebRTC takes several times as long for so much, and all that comes later
     would wait for it."""
     SMALL = 4096    # bytes
 
@@ -581,7 +581,10 @@ class Twin:
         self.wake = asyncio.Event()
         self.line = Line()
         self.watching = None
-        self.udp = udp.Udp(self.send, self.take_numbered) if udp.Udp.possible() else None
+        self.udp = self.voice = None
+        if udp.Udp.possible():
+            self.udp = udp.Udp(self.send, self.take_numbered)
+            self.voice = udp.Udp(lambda line: self.send('^' + line[1:]), lambda text: None)
 
     async def send(self, data):
         number, self.sent = self.sent, self.sent + 1
@@ -604,6 +607,7 @@ class Twin:
         """Tells the page that there may be a way over UDP."""
         if self.udp and not self.watching:
             await self.send(self.udp.invitation())
+            await self.send('^' + self.voice.invitation()[1:])
             self.watching = asyncio.ensure_future(self.watch())
 
     async def picture(self, data):
@@ -654,10 +658,10 @@ class Twin:
                 await self.ready.wait()
             self.next += 1
             text = self.early.pop(self.next - 1)
-            if not text.startswith('~ '):
+            if not text.startswith(('~ ', '^ ')):
                 return text
             if self.udp:
-                self.udp.heard(text)
+                (self.udp if text[0] == '~' else self.voice).heard(text)
 
     async def second(self, web):
         little_waits(web.writer, 2048)
@@ -687,6 +691,7 @@ class Twin:
                 task.cancel()
         if self.udp:
             self.udp.close()
+            self.voice.close()
         if self.other:
             self.other.writer.close()
 
@@ -770,6 +775,8 @@ class Sounds:
                 await asyncio.sleep(0.01)
                 lines = [line for line in self.lines if line.on]
                 fast = bool(self.udp) and self.udp.quick(self.away()) and any(line.opus for line in self.lines)
+                if not fast:
+                    self.opuses.clear()  # they would come long after their time
                 if not self.heard(bool(lines or fast)) or not self.session.sound_memory:
                     at = None
                     self.lately.clear()
@@ -793,7 +800,7 @@ class Sounds:
                         except (OSError, asyncio.IncompleteReadError):  # the desktop goes on without this bit of sound
                             packer = None
                             continue
-                    if fast:
+                    if fast:  # as well: only the page knows what gets there
                         self.opuses.append((number, opus))
                         rough = min(line.rate for line in self.lines) < 96
                         self.udp.sound(b''.join(struct.pack('<IH', n, len(o)) + o for n, o in list(self.opuses)[-(3 if rough else 2):]))
@@ -1238,7 +1245,7 @@ class Gateway:
             if tab:
                 tab.listens = listens
             return listens and (not tab or self.apps.loud(tab))
-        self.sounds[web.name] = sounds = Sounds(session, heard, web.udp, lambda: min(web.web.away))
+        self.sounds[web.name] = sounds = Sounds(session, heard, web.voice, lambda: min(web.web.away))
         saving = False          # the browser pays for what it gets: fewer pictures
         wake = asyncio.Event()
         taskbar = None if tab else bar.Bar(self.name, session, web)
