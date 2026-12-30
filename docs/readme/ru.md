@@ -35,7 +35,7 @@ dockerNT — это ядро NT, работающее в режиме польз
 
 ## Установка
 
-Нужны процессор x64, 4 ГБ памяти и около 15 ГБ свободного места. Скачайте `dockernt-1.0.2-x64.zip` со страницы [выпусков](https://github.com/MCHyperCubeDev/DockerNT/releases) и распакуйте.
+Нужны процессор x64, 4 ГБ памяти и около 15 ГБ свободного места. Скачайте `dockernt-1.0.3-x64.zip` со страницы [выпусков](https://github.com/MCHyperCubeDev/DockerNT/releases) и распакуйте.
 
 ### Windows
 
@@ -55,7 +55,7 @@ bash dockernt.sh --direct   # без Docker
 ```sh
 docker run -d --name dockernt -p 127.0.0.1:8080:8080 -v dockernt:/data \
   --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges \
-  -e DOCKERNT_PASSWORD='...' ghcr.io/mchypercubedev/dockernt:1.0.2
+  -e DOCKERNT_PASSWORD='...' ghcr.io/mchypercubedev/dockernt:1.0.3
 ```
 
 Затем откройте <http://127.0.0.1:8080>.
@@ -64,7 +64,7 @@ docker run -d --name dockernt -p 127.0.0.1:8080:8080 -v dockernt:/data \
 
 | Поле | Значение |
 | --- | --- |
-| Образ | `ghcr.io/mchypercubedev/dockernt:1.0.2` |
+| Образ | `ghcr.io/mchypercubedev/dockernt:1.0.3` |
 | Порт | `8080` (HTTP и WebSocket) |
 | Папка данных | `/data`, 15 ГБ |
 | Память | 4 ГБ |

@@ -35,7 +35,7 @@ Tried so far: Edge, Chrome, Explorer, Notepad, Task Manager, `cmd.exe`
 
 ## Install
 
-You need an x64 processor, 4 GB of memory and about 15 GB of free space. Get `dockernt-1.0.2-x64.zip` from the [releases](https://github.com/MCHyperCubeDev/DockerNT/releases) and unpack it.
+You need an x64 processor, 4 GB of memory and about 15 GB of free space. Get `dockernt-1.0.3-x64.zip` from the [releases](https://github.com/MCHyperCubeDev/DockerNT/releases) and unpack it.
 
 ### Windows
 
@@ -55,7 +55,7 @@ bash dockernt.sh --direct   # does without Docker
 ```sh
 docker run -d --name dockernt -p 127.0.0.1:8080:8080 -v dockernt:/data \
   --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges \
-  -e DOCKERNT_PASSWORD='...' ghcr.io/mchypercubedev/dockernt:1.0.2
+  -e DOCKERNT_PASSWORD='...' ghcr.io/mchypercubedev/dockernt:1.0.3
 ```
 
 Then open <http://127.0.0.1:8080>.
@@ -64,7 +64,7 @@ Then open <http://127.0.0.1:8080>.
 
 | Field | Value |
 | --- | --- |
-| Image | `ghcr.io/mchypercubedev/dockernt:1.0.2` |
+| Image | `ghcr.io/mchypercubedev/dockernt:1.0.3` |
 | Port | `8080` (HTTP and WebSocket) |
 | Data folder | `/data`, 15 GB |
 | Memory | 4 GB |

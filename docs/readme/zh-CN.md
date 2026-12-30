@@ -35,7 +35,7 @@ dockerNT 是一个用户态 NT 内核，直接响应 Windows 自带 DLL 的系�
 
 ## 部署教程
 
-需要 x64 处理器、4 GB 内存和约 15 GB 可用空间。从[发布页](https://github.com/MCHyperCubeDev/DockerNT/releases)下载 `dockernt-1.0.2-x64.zip` 并解压。
+需要 x64 处理器、4 GB 内存和约 15 GB 可用空间。从[发布页](https://github.com/MCHyperCubeDev/DockerNT/releases)下载 `dockernt-1.0.3-x64.zip` 并解压。
 
 ### Windows
 
@@ -55,7 +55,7 @@ bash dockernt.sh --direct   # 不用 Docker
 ```sh
 docker run -d --name dockernt -p 127.0.0.1:8080:8080 -v dockernt:/data \
   --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges \
-  -e DOCKERNT_PASSWORD='...' ghcr.io/mchypercubedev/dockernt:1.0.2
+  -e DOCKERNT_PASSWORD='...' ghcr.io/mchypercubedev/dockernt:1.0.3
 ```
 
 然后打开 <http://127.0.0.1:8080>。
@@ -64,7 +64,7 @@ docker run -d --name dockernt -p 127.0.0.1:8080:8080 -v dockernt:/data \
 
 | 栏目 | 填写 |
 | --- | --- |
-| 镜像 | `ghcr.io/mchypercubedev/dockernt:1.0.2` |
+| 镜像 | `ghcr.io/mchypercubedev/dockernt:1.0.3` |
 | 端口 | `8080`（HTTP 和 WebSocket） |
 | 数据文件夹 | `/data`，15 GB |
 | 内存 | 4 GB |

@@ -35,7 +35,7 @@ dockerNT는 사용자 모드 NT 커널입니다. Windows 자체 DLL의 시스템
 
 ## 설치
 
-x64 프로세서, 메모리 4 GB, 약 15 GB의 여유 공간이 필요합니다. [릴리스](https://github.com/MCHyperCubeDev/DockerNT/releases)에서 `dockernt-1.0.2-x64.zip`을 받아 압축을 풉니다.
+x64 프로세서, 메모리 4 GB, 약 15 GB의 여유 공간이 필요합니다. [릴리스](https://github.com/MCHyperCubeDev/DockerNT/releases)에서 `dockernt-1.0.3-x64.zip`을 받아 압축을 풉니다.
 
 ### Windows
 
@@ -55,7 +55,7 @@ bash dockernt.sh --direct   # Docker 없이 실행
 ```sh
 docker run -d --name dockernt -p 127.0.0.1:8080:8080 -v dockernt:/data \
   --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges \
-  -e DOCKERNT_PASSWORD='...' ghcr.io/mchypercubedev/dockernt:1.0.2
+  -e DOCKERNT_PASSWORD='...' ghcr.io/mchypercubedev/dockernt:1.0.3
 ```
 
 그런 다음 <http://127.0.0.1:8080>을 엽니다.
@@ -64,7 +64,7 @@ docker run -d --name dockernt -p 127.0.0.1:8080:8080 -v dockernt:/data \
 
 | 항목 | 값 |
 | --- | --- |
-| 이미지 | `ghcr.io/mchypercubedev/dockernt:1.0.2` |
+| 이미지 | `ghcr.io/mchypercubedev/dockernt:1.0.3` |
 | 포트 | `8080` (HTTP와 WebSocket) |
 | 데이터 폴더 | `/data`, 15 GB |
 | 메모리 | 4 GB |
