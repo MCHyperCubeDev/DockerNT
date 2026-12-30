@@ -79,17 +79,20 @@ jobs:
           rm "$ESD"
       - name: Get Chrome from Google
         run: ./scripts/get_x64_chrome.sh pnt
-      - name: Why (for now)
+      - name: WebGL after the GPU was lost
+        run: timeout 900 ./scripts/test_webgpu_x64.sh --webgl pnt build/browser-tool
+      - name: In the browser
+        run: timeout 600 ./scripts/test_webgpu_x64.sh --live pnt build/browser-tool
+      - name: Edge and Chrome, each window in a tab
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: for _ in 1 2 3; do timeout 300 ./scripts/test_webgpu_x64.sh --tabs pnt build/browser-tool || bad=1; done; [ -z "${bad:-}" ]  # another way each time, as the first leaves windows to restore
+      - name: How much is sent
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        env:
+          WEBNT_GPU_PACK: 1  # as when the browser is somewhere else
+        run: timeout 900 ./scripts/test_webgpu_x64.sh --traffic pnt build/browser-tool
+      - name: Videos from far away
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           WEBNT_GPU_PACK: 1
-        run: |
-          git fetch -q --depth 1 origin 86def93b54a26692879379d375decc9787cb02a5
-          mkdir -p build/old && git archive 86def93b54a26692879379d375decc9787cb02a5 driver | tar -x -C build/old
-          make() { g++ -std=c++20 -O2 -static $1/driver/webgpu/*.cpp $1/driver/gpu/dxbc.cpp $1/driver/gpu/bptc.cpp -DWEBNT_ZLIB -lpthread -lz -o build/pntgpu-$2 || g++ -std=c++20 -O2 -static $1/driver/webgpu/*.cpp $1/driver/gpu/dxbc.cpp -DWEBNT_ZLIB -lpthread -lz -o build/pntgpu-$2; }
-          make . new & make build/old old & wait
-          grep -m1 "model name" /proc/cpuinfo; nproc
-          for which in new old new old; do
-            cp build/pntgpu-$which pnt/pntgpu
-            echo "=== $which"
-            WHY=$which timeout 500 ./scripts/test_webgpu_x64.sh --video pnt build/browser-tool | grep -aE "why|over|===" || true
-          done
+        run: timeout 1900 ./scripts/test_webgpu_x64.sh --video pnt build/browser-tool
