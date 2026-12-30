@@ -116,7 +116,7 @@ docker run -d --name dockernt -p 127.0.0.1:8080:8080 -v dockernt:/data \
 - [架构](../architecture.md): 每个部分怎么工作
 - [开发](../run-x64.md#build): 构建、命令行运行、调试、测试
 - [路线图](../webnt-roadmap.md): 已完成和接下来要做的
-- [版本记录](../releases/): 每个版本带来了什么
+- [版本记录](https://github.com/MCHyperCubeDev/DockerNT/releases): 每个版本带来了什么
 - [PocketNT](../pocketnt.md): dockerNT 的上游项目
 
 ## 净室实现
