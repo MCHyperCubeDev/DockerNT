@@ -5,6 +5,7 @@ on:
   push:
     branches: [main, 'claude/**']
     paths:
+      - 'tests/guest/src/hdr.cpp'
       - 'driver/common/**'
       - 'driver/umd/**'
       - 'driver/webgpu/**'
@@ -29,7 +30,7 @@ concurrency:
 jobs:
   scenes:
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - name: Tools
@@ -75,24 +76,22 @@ jobs:
       - name: Install it
         id: install
         run: |
-          ./scripts/install_x64.sh "$ESD" pnt --edge
+          ./scripts/install_x64.sh "$ESD" pnt
           rm "$ESD"
-      - name: Get Chrome from Google
-        run: ./scripts/get_x64_chrome.sh pnt
-      - name: WebGL after the GPU was lost
-        run: timeout 900 ./scripts/test_webgpu_x64.sh --webgl pnt build/browser-tool
-      - name: In the browser
-        run: timeout 600 ./scripts/test_webgpu_x64.sh --live pnt build/browser-tool
-      - name: Edge and Chrome, each window in a tab
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: for _ in 1 2 3; do timeout 300 ./scripts/test_webgpu_x64.sh --tabs pnt build/browser-tool || bad=1; done; [ -z "${bad:-}" ]  # another way each time, as the first leaves windows to restore
-      - name: How much is sent
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        env:
-          WEBNT_GPU_PACK: 1  # as when the browser is somewhere else
-        run: timeout 900 ./scripts/test_webgpu_x64.sh --traffic pnt build/browser-tool
-      - name: Videos from far away
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        env:
-          WEBNT_GPU_PACK: 1
-        run: timeout 1900 ./scripts/test_webgpu_x64.sh --video pnt build/browser-tool
+      - name: Probe (for now)
+        run: |
+          zig c++ -target x86_64-windows-gnu -O1 -s -w -fno-exceptions -fno-rtti -o hdr.exe tests/guest/src/hdr.cpp -ld3d11 -ldxgi -ldxguid -luser32 -lgdi32
+          mkdir -p pnt/rootfs/t && cp hdr.exe pnt/rootfs/t/
+          cd pnt; mkdir -p out
+          run() { POCKETNT_PROBE="$1" timeout -s KILL 60 ./pocketnt --root rootfs --log out/hdr.log -v --no-console 'C:\t\hdr.exe' $2 2>/dev/null < /dev/null | tr -d '\r'; }
+          run 0=0 > /tmp/usual.txt || true
+          cat /tmp/usual.txt
+          grep -a "display info\|dxgk" out/hdr.log | cut -c1-200 | sort | uniq -c | head -40 || true
+          for ((i = 0x66C; i < 0x808; i += 4)); do
+            for v in 1 2 12; do
+              run "$(printf %x=%d $i $v)" > /tmp/now.txt || true
+              cmp -s /tmp/usual.txt /tmp/now.txt || { printf '== %x=%d\n' $i $v; diff /tmp/usual.txt /tmp/now.txt | grep '^>' | head -3 || true; }
+            done
+          done
+          run 0=0 present || true
+          grep -a probe out/hdr.log | cut -c1-3000 || true

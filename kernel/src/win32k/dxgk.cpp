@@ -477,6 +477,13 @@ NTSYS(NtUserDisplayConfigGetDeviceInfo) {
             // Red, green, blue and white of sRGB in 1/1024; the darkest, the brightest and the brightest whole picture in 1/10000 nit.
             const u32 colours[] = {655, 338, 307, 614, 154, 61, 320, 337, 5000, 2700000, 2700000};
             std::memcpy(gp<void>(p + 0x7C0), colours, sizeof colours);
+            for (const char* e = std::getenv("POCKETNT_PROBE"); e && *e;) {  // PROBE
+                char* end;
+                const u64 at = std::strtoull(e, &end, 16);
+                if (*end != '=') break;
+                *gp<u32>(p + at) = u32(std::strtoull(end + 1, &end, 0));
+                e = *end ? end + 1 : end;
+            }
         }
         return st::SUCCESS;
     }
@@ -878,6 +885,13 @@ NTSYS(NtGdiDdDDIPresent) {
     if (!bgra && !rgba && !other_bits) {
         PN_INFO("[dxgk] a frame of format %u is not supported", a.format);
         return st::NOT_SUPPORTED;
+    }
+    if (std::getenv("POCKETNT_PROBE")) {  // PROBE
+        std::string all;
+        char one[32];
+        for (u32 i = 0x50; i < 0x600; i += 4)
+            if (u32 v = *gp<u32>(p + i)) std::snprintf(one, sizeof one, " %x:%x", i, v), all += one;
+        PN_INFO("[probe] present of format %u:%s", a.format, all.c_str());
     }
     Rect to = *gp<Rect>(p + 0x20), from = *gp<Rect>(p + 0x30);
     PN_TRACE("    from %d,%d,%d,%d to %d,%d,%d,%d", from.left, from.top, from.right, from.bottom, to.left, to.top, to.right, to.bottom);
