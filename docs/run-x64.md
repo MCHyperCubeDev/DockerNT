@@ -95,11 +95,16 @@ downloaded from the list; *Upload files*, or dropping files on the page, puts th
 Windows' time zone, which counts from its next start on, and a button for that. These are of the server, for everybody, and are kept in
 `settings.json` beside Windows. *Save mobile data* is of the browser alone. *Send drawing commands* is an experiment and off at first: text, colours and what moves in ordinary windows then go to the browser as commands where that is less than pictures. What `DOCKERNT_UDP=0`, `DOCKERNT_GPU=0` or `DOCKERNT_COMMANDS=0` turns off cannot be turned on there.
 
-Under *Access* the desktop is made public, see below, with the minutes until it goes back and whether visitors need the password. This takes the password
+Under *Administrator* the desktop is made public, see below, with the minutes until it goes back and whether visitors need the password. This takes the password
 of the desktop once more, or the administrator's, `DOCKERNT_ADMIN_PASSWORD`, if there is one; there has to be one when visitors are given that of the
 desktop. It is only set where dockerNT is started, not on the page, and opens the login page, too. One that was set on the page, up to 1.0.3, is not taken any more. While the desktop is
 public, nothing on the page is changed without it. *Apply* starts Windows again. What is set there counts from then on, whatever the environment says, but
 `DOCKERNT_PUBLIC=0` always turns it off.
+
+The same page lists the devices that have logged in, or tried to, for 90 days: the browser, its address, where that is, and when. The server gives the
+list only for that password, and keeps it in `logins.json` beside Windows, where going back to what it was does not reach it. Tell your visitors, where the law asks for that.
+Behind a proxy the address is the last one in `X-Forwarded-For` that is neither near nor Cloudflare's, for which its `CF-Connecting-IP` counts.
+Where it is comes from the files of [ip2region](https://github.com/lionsoul2014/ip2region) in the package. Nobody else is asked.
 
 ## The graphics card
 
@@ -179,7 +184,7 @@ not been tried with Windows.
 
 ## A public desktop
 
-When this is turned on, on the page of the settings under *Access* or with `DOCKERNT_PUBLIC=1` among the platform's settings, whatever visitors do is undone when nobody has had the
+When this is turned on, on the page of the settings under *Administrator* or with `DOCKERNT_PUBLIC=1` among the platform's settings, whatever visitors do is undone when nobody has had the
 desktop, a program's tab or the list of programs open for 5 minutes: files, settings, installed programs. It is also undone whenever the
 container starts.
 

@@ -3,7 +3,7 @@ const {webntText: text} = window;
 const PAGES = [
   {Tag: 'display', Content: text('Display & connection', '显示与连接'), Icon: '\uE7F4'},
   {Tag: 'system', Content: text('Time & restart', '时间与重启'), Icon: '\uE917'},
-  {Tag: 'access', Content: text('Access', '访问权限'), Icon: '\uE72E'},
+  {Tag: 'admin', Content: text('Administrator', '管理员'), Icon: '\uE7EF'},
   {Tag: 'about', Content: text('About', '关于'), Icon: '\uE946'},
 ];
 </script>
