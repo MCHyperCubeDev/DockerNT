@@ -358,6 +358,49 @@ static void many(Dev& v, Out&) {
     v.c->IASetIndexBuffer(buffer(v, index, sizeof index, D3D11_BIND_INDEX_BUFFER), DXGI_FORMAT_R16_UINT, 0);
     v.c->DrawIndexedInstanced(6, 7, 1, 0, 5);
 }
+// Attributes at places that are no multiples of four, as pages with WebGL have them, in buffers that are filled by copying, as ANGLE does.
+static void tight(Dev& v, Out&) {
+    static const char x[] = "V packed(float2 p : A0, float a : A1, float b : A2, float2 q : A3, float c : A4) { V o; o.p = float4(p + q * .2, 0, 1); o.t = p; o.c = float4(a, b, c, 1); return o; }";
+    ID3DBlob* b = compile(x, "packed", "vs_5_0");
+    static const DXGI_FORMAT formats[] = {DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R16_UNORM, DXGI_FORMAT_R16G16_SNORM, DXGI_FORMAT_R16_UNORM};
+    static const UINT strides[] = {8, 1, 2, 8, 6}, offsets[] = {0, 3, 2, 4, 4};
+    D3D11_INPUT_ELEMENT_DESC e[5];
+    for (UINT i = 0; i < 5; ++i) e[i] = {"A", i, formats[i], i, 0, D3D11_INPUT_PER_VERTEX_DATA, 0};
+    ID3D11InputLayout* l = 0;
+    CK(v.d->CreateInputLayout(e, 5, b->GetBufferPointer(), b->GetBufferSize(), &l));
+    v.c->IASetInputLayout(l);
+    shaders(v, x, "packed", "color");
+    static u8 data[5][256];
+    static unsigned short index[60];
+    for (int i = 0; i < 24; ++i) {
+        float at[2] = {-.85f + .3f * (i % 6) + .02f * (i / 6), -.8f + .5f * (i / 6)};
+        unsigned short g = (unsigned short)(i * 2700), h = (unsigned short)(65535 - i * 2500);
+        short q[2] = {short(i * 900), short(-i * 700)};
+        memcpy(data[0] + i * 8, at, 8);
+        data[1][3 + i] = u8(i * 10);
+        memcpy(data[2] + 2 + i * 2, &g, 2);
+        memcpy(data[3] + 4 + i * 8, q, 4);
+        memcpy(data[4] + 4 + i * 6, &h, 2);
+    }
+    static const int corner[6] = {0, 6, 1, 1, 6, 7};
+    for (int i = 0; i < 60; ++i) index[i] = (unsigned short)(i / 30 * 12 + i / 6 % 5 + corner[i % 6]);
+    ID3D11Buffer* p[5];
+    for (int i = 0; i < 5; ++i) {
+        p[i] = buffer(v, 0, 256, D3D11_BIND_VERTEX_BUFFER);
+        v.c->CopyResource(p[i], buffer(v, data[i], 256, D3D11_BIND_VERTEX_BUFFER));
+    }
+    v.c->IASetVertexBuffers(0, 5, p, strides, offsets);
+    ID3D11Buffer* order = buffer(v, 0, sizeof index, D3D11_BIND_INDEX_BUFFER);
+    v.c->CopyResource(order, buffer(v, index, sizeof index, D3D11_BIND_INDEX_BUFFER));
+    v.c->IASetIndexBuffer(order, DXGI_FORMAT_R16_UINT, 0);
+    D3D11_RASTERIZER_DESC r = {D3D11_FILL_SOLID, D3D11_CULL_NONE};
+    r.DepthClipEnable = TRUE;
+    ID3D11RasterizerState* rs = 0;
+    CK(v.d->CreateRasterizerState(&r, &rs));
+    v.c->RSSetState(rs);
+    v.c->DrawIndexed(60, 0, 0);
+    v.c->Draw(3, 9);
+}
 static void raster(Dev& v, Out&) {
     D3D11_RASTERIZER_DESC r = {D3D11_FILL_SOLID, D3D11_CULL_BACK, TRUE, 0, 0, 0, TRUE, TRUE};
     ID3D11RasterizerState* rs = 0;
@@ -799,7 +842,7 @@ static const struct {
     {"gradient", gradient, 2, 40}, {"point", point, 1, 0}, {"linear", linear, 3, 0}, {"border", border, 1, 0}, {"srgb", srgb, 2, 0}, {"load", load, 1, 0}, {"gather", gather, 1, 0}, {"mips", mips, 3, 0},
     {"BC1", blocks<DXGI_FORMAT_BC1_UNORM, 8>, 4, 0}, {"BC3", blocks<DXGI_FORMAT_BC3_UNORM, 16>, 4, 0}, {"BC5", blocks<DXGI_FORMAT_BC5_UNORM, 16>, 4, 0}, {"BC6H", blocks<DXGI_FORMAT_BC6H_UF16, 16>, 1, 0}, {"BC7", blocks<DXGI_FORMAT_BC7_UNORM, 16>, 1, 0},
     {"depth", depth, 2, 60}, {"stencil", stencil, 2, 60}, {"depth read", depth_read, 2, 60}, {"alpha", alpha, 2, 60}, {"factor", factor, 2, 60}, {"subtract", subtract, 2, 60}, {"mask", mask, 2, 60}, {"dual source", dual, 2, 0},
-    {"multisample", multisample, 6, 200}, {"instances", instances, 1, 0}, {"many buffers", many, 2, 100}, {"raster", raster, 2, 60}, {"strip", strip, 2, 60}, {"geometry", geometry, 1, 60}, {"tessellation", tessellation, 4, 200},
+    {"multisample", multisample, 6, 200}, {"instances", instances, 1, 0}, {"many buffers", many, 2, 100}, {"tight vertices", tight, 2, 100}, {"raster", raster, 2, 60}, {"strip", strip, 2, 60}, {"geometry", geometry, 1, 60}, {"tessellation", tessellation, 4, 200},
     {"compute", compute, 1, 0}, {"append", append, 1, 0}, {"indirect", indirect, 2, 60}, {"stream output", stream, 2, 60}, {"queries", queries, 1, 0}, {"dynamic", dynamic, 1, 60}, {"copies", copies, 1, 0},
     {"cube", cube, 1, 60}, {"volume", volume, 3, 0}, {"layers", layers, 1, 0}, {"targets", targets, 1, 0}, {"buffers", buffers, 1, 0}, {"large buffer", large_buffer, 1, 0}, {"arithmetic", arithmetic, 2, 40}, {"deferred", deferred, 2, 60}, {"video", video, 1, 0}, {"again", again, 1, 0},
     {"passed on", passed, 1, 0}, {"cleared", cleared, 1, 0},

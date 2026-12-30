@@ -1029,12 +1029,24 @@ struct Ready {
     Variant *vs = nullptr, *ps = nullptr;
     PipelineKey key;
     u32 slots[8];              // of Direct3D, for each vertex buffer; 32 is nought; kPacked and more: what pack_vertices puts together
+    u32 last[8];               // where the last vertex ends that is read from each, in the vertex
     struct Part { u32 element, offset; };
     std::vector<Part> packed[2];  // of the vertices, and of the instances
     u32 buffers = 0, needed = 0;  // needed: those with something in them
 } g_ready;
 
 constexpr u32 kPacked = 33;
+
+// Whether WebGPU cannot read an attribute from where it is: it wants multiples of four, and Direct3D has bytes anywhere. ANGLE gives each
+// attribute's place in a vertex as that of the buffer, so one byte or short after others, or packed by itself, is such a one.
+bool odd(const LayoutElement& e) {
+    auto& v = g_ctx->vertex[e.slot & 31];
+    Buffer* b = g_buffers.get(v.buffer);
+    if (!b) return false;
+    const u32 bytes = format_of(e.format).bytes, stride = e.per_instance && !e.step ? 0 : v.stride;
+    return ((v.offset + (b->own ? 0 : b->at.offset)) & 3) || (stride & 3) || (e.offset & (std::min(4u, bytes) - 1)) || (stride && e.offset + bytes > stride) ||
+           stride > limit("maxVertexBufferArrayStride", 2048);
+}
 
 // Finds the shaders. What depends on what is bound, such as the layouts, comes after.
 bool prepare(bool indexed) {
@@ -1044,6 +1056,7 @@ bool prepare(bool indexed) {
     memset(&k, 0, sizeof k);
     r.vs = r.ps = nullptr;
     r.buffers = r.needed = 0;
+    std::fill_n(r.last, 8, 0u);
     r.packed[0].clear(), r.packed[1].clear();
     Shader *vs = g_shaders.get(x.stage[1].shader), *ps = g_shaders.get(x.stage[0].shader), *gs = g_shaders.get(x.stage[2].shader);
     if (!vs) return false;
@@ -1128,19 +1141,23 @@ bool prepare(bool indexed) {
     k.module[0] = r.vs->module, k.module[1] = r.ps ? r.ps->module : 0;
 
     // WebGPU has eight vertex buffers and Direct3D 32, of which ANGLE uses one for each attribute. When they are too many, those of
-    // the instances become one, or those of the vertices, or both.
-    bool pack[2] = {};
+    // the instances become one, or those of the vertices, or both. So do those that are at odd places.
+    bool pack[2] = {}, some[2] = {};
     if (l) {
         std::set<std::pair<u32, u32>> used[2];
         u32 seen = 0;
         for (auto& e : l->elements) {
             if (e.reg >= 32 || !format_of(e.format).vertex || !(r.vs->info.inputs >> e.reg & 1) || (seen >> e.reg & 1)) continue;
             seen |= 1u << e.reg;
+            if (odd(e)) {
+                some[e.per_instance != 0] = true;
+                continue;
+            }
             auto& b = x.vertex[e.slot & 31];
             const bool there = g_buffers.get(b.buffer);
             used[e.per_instance != 0].insert({there ? e.slot & 31 : 32, there && !(e.per_instance && !e.step) ? b.stride : 0});
         }
-        const size_t of_vertices = used[0].size(), of_instances = used[1].size();
+        const size_t of_vertices = used[0].size() + some[0], of_instances = used[1].size() + some[1];
         if (of_vertices + of_instances > 8) {
             pack[1] = of_instances > 1 && of_vertices < 8;
             pack[0] = !pack[1] || of_vertices + 1 > 8;
@@ -1154,7 +1171,7 @@ bool prepare(bool indexed) {
             if (e.reg >= 32 || !f.vertex || !(r.vs->info.inputs >> e.reg & 1) || (covered >> e.reg & 1)) continue;
             covered |= 1u << e.reg;
             const u32 kind = e.per_instance != 0;
-            if (pack[kind]) {
+            if (pack[kind] || odd(e)) {
                 auto& parts = r.packed[kind];
                 u32 at = 0;
                 while (at < r.buffers && r.slots[at] != kPacked + kind) ++at;
@@ -1168,14 +1185,13 @@ bool prepare(bool indexed) {
             auto& b = x.vertex[e.slot & 31];
             const bool there = g_buffers.get(b.buffer);
             const u32 stride = there && !(e.per_instance && !e.step) ? b.stride : 0, slot = there ? e.slot & 31 : 32, offset = there ? e.offset : 0;
-            if ((stride & 3) || (offset & (std::min<u32>(4, f.bytes) - 1)) || (stride && offset + f.bytes > stride) || stride > limit("maxVertexBufferArrayStride", 2048))
-                return once("vertices " + n(stride) + " bytes apart with one of format " + n(e.format) + " at " + n(offset)), false;
             u32 at = 0;
             while (at < r.buffers && (r.slots[at] != slot || k.stride[at] != stride)) ++at;
             if (at == 8) return once("vertices from more than 8 buffers"), false;
             if (at == r.buffers) r.slots[at] = slot, k.stride[at] = stride, ++r.buffers;
             u32* to = k.element[k.elements++];
             to[0] = wgsl::location(r.vs->info.inputs, e.reg), to[1] = at, to[2] = offset, to[3] = name_number(f.vertex), to[4] = e.per_instance;
+            r.last[at] = std::max(r.last[at], offset + f.bytes);
         }
     return true;
 }
@@ -1251,7 +1267,7 @@ void step_instances(const Call& c) {
     for (auto& e : l->elements) {
         auto& v = g_ctx->vertex[e.slot & 31];
         Buffer* b = g_buffers.get(v.buffer);
-        if (!e.per_instance || e.step < 2 || !b || !v.stride) continue;
+        if (!e.per_instance || e.step < 2 || !b || !v.stride || odd(e)) continue;
         if (c.instances > 65536 || std::any_of(g_stepped.begin(), g_stepped.end(), [&](auto& s) { return s.slot == (e.slot & 31); })) continue;
         outside();
         u64 size = u64(c.first_instance + c.instances) * v.stride;
@@ -1276,18 +1292,41 @@ bool readable(Buffer* b, u32 offset, u32 size) {
     return here;
 }
 
+// A buffer with these vertices. Most are drawn in one picture after another, so they are kept for a while and not sent each time.
+struct KeptVertices { u32 id, used; };
+std::unordered_map<std::string, KeptVertices> g_kept_vertices;
+size_t g_kept_bytes = 0;
+u32 kept_buffer(std::string&& data) {
+    if (auto it = g_kept_vertices.find(data); it != g_kept_vertices.end()) return it->second.used = g_submission, it->second.id;
+    if (g_kept_bytes + data.size() > (32u << 20)) {  // those of the last submissions stay, unless they are too many by themselves
+        for (u32 age : {60u, 4u, 0u}) {
+            std::erase_if(g_kept_vertices, [&](auto& v) {
+                if (g_submission - v.second.used < age) return false;
+                g_drop.push_back(v.second.id), g_kept_bytes -= v.first.size();
+                return true;
+            });
+            if (g_kept_bytes + data.size() <= (32u << 20)) break;
+        }
+    }
+    const u32 id = new_buffer(data.size(), 8 | 32), head[2] = {id, 0};
+    g_out.put(To::Write, head, 8, data.data(), data.size());
+    g_kept_bytes += data.size();
+    g_kept_vertices.emplace(std::move(data), KeptVertices{id, g_submission});
+    return id;
+}
+
 // Puts what a draw needs of several vertex buffers into one. 0: it cannot.
 u32 pack_vertices(const Call& c, u32 kind, u32 stride) {
     auto& x = *g_ctx;
     auto& layout = *g_layouts.get(x.layout);
-    if (c.args) return once("a draw with counts from a buffer, of more than 8 vertex buffers"), 0;
+    if (c.args) return once("a draw with counts from a buffer, of vertices that have to be packed"), 0;
     u64 first = c.first, end = u64(c.first) + c.count;
     if (kind) first = c.first_instance, end = first + c.instances;
     else if (c.indexed) {
         Buffer* b = g_buffers.get(x.index);
         const u32 size = x.index_format == 42 ? 4 : 2;
         const u64 at_first = u64(x.index_offset) + u64(c.first) * size, bytes = u64(c.count) * size;
-        if (at_first + bytes > b->size || !readable(b, u32(at_first), u32(bytes))) return once("indices of more than 8 vertex buffers that only the browser has"), 0;
+        if (at_first + bytes > b->size || !readable(b, u32(at_first), u32(bytes))) return once("indices, of vertices that have to be packed, that only the browser has"), 0;
         const u8* p = at(b->at) + at_first;
         int64_t low = INT64_MAX, high = -1;
         for (u32 i = 0; i < c.count; ++i) {
@@ -1299,7 +1338,7 @@ u32 pack_vertices(const Call& c, u32 kind, u32 stride) {
         if (high < low || low < 0) return 0;
         first = u64(low), end = u64(high) + 1;
     }
-    if (end * stride > (16u << 20)) return once("too much of more than 8 vertex buffers"), 0;
+    if (end * stride > (16u << 20)) return once("too many vertices to pack"), 0;
     std::string data(size_t(end * stride), '\0');
     struct Copy { Where from; u32 to, size; };
     std::vector<Copy> copies;  // of what only the browser has
@@ -1313,7 +1352,7 @@ u32 pack_vertices(const Call& c, u32 kind, u32 stride) {
         const u64 low = from(first), high = std::min<u64>(from(end - 1) + bytes, b->size);
         if (low >= high) continue;
         const bool here = readable(b, u32(low), u32(high - low));
-        if (!here && copies.size() + (end - first) > 65536) return once("too much of more than 8 vertex buffers that only the browser has"), 0;
+        if (!here && copies.size() + (end - first) > 65536) return once("too many vertices to pack that only the browser has"), 0;
         for (u64 i = first; i < end; ++i) {
             const u64 f = from(i);
             if (f + bytes > b->size) continue;  // nought, as Direct3D has it
@@ -1325,7 +1364,8 @@ u32 pack_vertices(const Call& c, u32 kind, u32 stride) {
             }
         }
     }
-    if (!copies.empty()) outside();
+    if (copies.empty()) return kept_buffer(std::move(data));
+    outside();
     const u32 id = data_buffer(data.data(), data.size(), 8 | 32);
     for (auto& o : copies) g_out.put(To::CopyBuffer, {o.from.buffer, o.from.offset, id, o.to, o.size});
     return id;
@@ -1346,13 +1386,9 @@ void draw_once(const Call& c) {
     // Where the vertices are, before the pass: a draw that reaches past the end would take the whole submission with it.
     struct { u32 buffer, offset; } vertex[8];
     for (u32 i = 0; i < r.buffers; ++i) {
-        u32 last = 0;
         bool per_instance = false;
         for (u32 e = 0; e < r.key.elements; ++e)
-            if (r.key.element[e][1] == i) {
-                last = std::max(last, r.key.element[e][2] + 16);
-                per_instance = r.key.element[e][4];
-            }
+            if (r.key.element[e][1] == i) per_instance = r.key.element[e][4];
         Where w;
         if (r.slots[i] >= kPacked) {
             w = {pack_vertices(c, r.slots[i] - kPacked, r.key.stride[i]), 0};
@@ -1363,7 +1399,7 @@ void draw_once(const Call& c) {
             for (auto& s : g_stepped)
                 if (s.slot == r.slots[i]) w = {s.buffer, 0, (first_instance + c.instances) * b.stride};
             u64 n = c.args ? 1 : per_instance ? u64(first_instance) + c.instances : c.indexed ? 1 : u64(c.first) + c.count;
-            if ((w.offset & 3) || (n && (n - 1) * r.key.stride[i] + (r.key.stride[i] ? r.key.stride[i] : last) > w.room)) return once("a draw of vertices that are not there");
+            if ((w.offset & 3) || (n && (n - 1) * r.key.stride[i] + r.last[i] > w.room)) return once("a draw of vertices that are not there");
         }
         vertex[i] = {w.buffer, w.offset};
     }
@@ -1679,6 +1715,26 @@ void copy_buffer(Buffer& to, u32 to_offset, const Where& from, u32 bytes) {
     if (!to.own) overwritten({to.at.arena, to.at.offset + to_offset}, bytes);
 }
 
+// Copies in the program's memory what is there, for pack_vertices: ANGLE fills buffers that way. False: the browser has to do it, because only it
+// has the bytes, or because what was drawn already in this submission needs the old ones.
+bool copy_here(Buffer& to, u32 to_offset, Place from, u32 room, u32 bytes) {
+    if (to_offset >= to.size || to.own || !to.at.arena || !from.arena || g_arenas[to.at.arena].read || g_arenas[from.arena].read) return false;
+    bytes = std::min({bytes, to.size - to_offset, room});
+    if (!bytes || to.used == g_submission) return false;
+    const Place there = {to.at.arena, to.at.offset + to_offset};
+    bool can = true;
+    grains(from, bytes, [&](u8& g) { can &= !(g & 1); });
+    u32 g = there.offset / kGrain;
+    grains(there, bytes, [&](u8& state) {
+        const u64 begins = u64(g++) * kGrain;
+        if (state & 1) can &= begins >= there.offset && begins + kGrain <= u64(there.offset) + bytes;
+    });
+    if (!can) return false;
+    memmove(at(there), at(from), bytes);
+    renew(there, bytes);
+    return true;
+}
+
 void create_image(const ImageCmd& c) {
     auto im = std::make_shared<Image>();
     im->is = c;
@@ -1911,6 +1967,8 @@ void run(const Command* c) {
         auto& k = as<CopyBufferCmd>(c);
         Buffer *to = g_buffers.get(k.to), *from = g_buffers.get(k.from);
         if (!to || !k.bytes) break;
+        if (from ? !from->own && from->size > k.from_offset && copy_here(*to, k.to_offset, {from->at.arena, from->at.offset + k.from_offset}, from->size - k.from_offset, k.bytes)
+                 : copy_here(*to, k.to_offset, k.place, k.bytes, k.bytes)) break;
         if (from) {
             copy_buffer(*to, k.to_offset, where(from, k.from_offset), k.bytes);
         } else {

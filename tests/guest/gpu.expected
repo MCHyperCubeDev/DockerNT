@@ -22,6 +22,7 @@ dual source: same
 multisample: same
 instances: same
 many buffers: same
+tight vertices: same
 raster: same
 strip: same
 geometry: same
@@ -44,6 +45,6 @@ deferred: same
 again: same
 passed on: same
 cleared: same
-45 of 45 scenes are the same
+46 of 46 scenes are the same
 exit code 0
 [exit 0]
