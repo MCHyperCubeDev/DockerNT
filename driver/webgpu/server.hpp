@@ -39,6 +39,7 @@ namespace link {
 bool open(const char* name);  // the gateway's socket (web/desktop/gateway.py); false when no browser is there
 size_t send(const std::string& message);  // how many bytes that took
 void pack_from_now_on();
+void loose_from_now_on();  // each message says which it is: they may come to the page in another order
 bool receive(std::string& message);  // the next one; false when the browser has gone
 bool failed();                       // it is there still, and has given up this connection: its GPU was lost
 // The gateway has a socket for as long as somebody looks at the desktop: a connection to it, or -1.

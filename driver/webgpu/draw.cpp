@@ -2335,6 +2335,7 @@ void away() {
 }
 
 void told(const std::string& m) {
+    if (m == "loose\n") return link::loose_from_now_on();
     if (m.starts_with("webgpu\n")) {
         for (size_t i = 7, e; i < m.size(); i = e + 1) {
             e = std::min(m.find('\n', i), m.size());

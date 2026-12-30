@@ -1470,26 +1470,66 @@ struct Place { at: vec4<i32>, area: vec4<i32> }
 
 importScripts(`scroll.js${self.location.search}`, `pace.js${self.location.search}`);  // what the wheel moves, and when pictures are shown
 
+// Messages that may come in another order, some of them over UDP by way of the page: driver/webgpu/link.cpp says what is in them. All
+// that came before the first one has come over the socket before.
+class Loose {
+  static is(data) { return typeof data !== 'string' && data.byteLength >= 12 && new Uint32Array(data, 0, 1)[0] === 0xFFFFFFFF; }
+  constructor(give) { Object.assign(this, {give, next: 0, early: new Map(), last: Promise.resolve(), rest: []}); }
+  take(data) {
+    const [, number] = new Uint32Array(data, 0, 2);
+    if (number < this.next || this.early.has(number)) return;
+    this.early.set(number, data);
+    for (let one; (one = this.early.get(this.next)); ++this.next) {
+      this.early.delete(this.next);
+      const [size] = new Uint32Array(one, 8, 1);
+      this.last = this.last.then(async () => this.give(size ? await this.unpack(new Uint8Array(one, 12), size) : one.slice(12)))
+        .catch(error => console.error('gpu.js', error));
+    }
+  }
+  async unpack(data, size) {
+    if (!this.from) {
+      const stream = new DecompressionStream('deflate-raw');
+      this.into = stream.writable.getWriter(), this.from = stream.readable.getReader();
+    }
+    const whole = new Uint8Array(size);
+    this.into.write(data).catch(() => {});
+    this.into.write(new Uint8Array([0, 0, 255, 255])).catch(() => {});  // what is left out at the end of each
+    for (let at = 0; at < size;) {
+      const {value, done} = await this.from.read();
+      if (done) throw new Error('it ends too early');
+      whole.set(value, at);
+      at += value.length;
+    }
+    return whole.buffer;
+  }
+}
+
 // The page starts one of these for each program that draws, with the address to get the lists from. What it says after that is
 // what is to be seen of the program's pictures.
 const early = [];
 self.onmessage = async ({data: {address, ways, tabs}}) => {
   let gpu;
-  const number = Number(address.match(/\d+$/)[0]);
+  const number = Number(address.match(/\/(\d+)(\?|$)/)[1]);
   if (tabs) {
     const channel = new BroadcastChannel('dockernt-gpu');
     channel.onmessage = ({data}) => { if (data.tab && (data.gpu ?? number) === number) gpu ? gpu.page(data) : early.push(data); };
     channel.postMessage({begun: number});
   }
-  self.onmessage = ({data}) => gpu ? gpu.page(data) : early.push(data);
   let socket;
   const waiting = [];
+  const loose = new Loose(m => gpu ? gpu.take(m) : waiting.push(m));
+  const from_page = data => {
+    if (data.part) loose.take(data.part);
+    else if (data.loose) socket.send('loose\n');
+    else gpu.page(data);
+  };
+  self.onmessage = ({data}) => gpu || data.part ? from_page(data) : early.push(data);
   const connect = () => new Promise((good, bad) => {
     socket = new WebSocket(address);
     socket.binaryType = 'arraybuffer';
     socket.onopen = good;
     socket.onerror = socket.onclose = () => bad(new Error('no connection'));
-    socket.onmessage = e => gpu ? gpu.take(e.data) : waiting.push(e.data);
+    socket.onmessage = ({data}) => Loose.is(data) ? loose.take(data) : gpu ? gpu.take(data) : waiting.push(data);
   });
   try {
     // A phone's network fails now and then. The program waits, but not for long: a browser that got no GPU does without from then on.
@@ -1514,7 +1554,7 @@ self.onmessage = async ({data: {address, ways, tabs}}) => {
       socket.close();
     });
     for (const m of waiting) gpu.take(m);
-    for (const m of early) gpu.page(m);
+    for (const m of early) from_page(m);
   } catch (e) {
     console.error('gpu.js', e);
     socket.close();

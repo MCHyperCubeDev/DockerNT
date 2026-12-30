@@ -141,9 +141,9 @@ const drawn = computed(() => {
   }
   return '';
 });
-// The ways that sound and input take, each by itself: the user's choice, and what of it there is.
+// The ways that pictures, sound and input take, each by itself: the user's choice, and what of it there is.
 const WAYS = [['auto', text('Automatic', '自动')], ['direct', text('UDP, direct', 'UDP 直连')], ['relay', text('UDP, relayed', 'UDP 中转')], ['tcp', 'TCP']];
-const OF = [['sound', text('Way for sound', '声音的线路')], ['input', text('Way for mouse and keyboard', '键鼠的线路')]];
+const OF = [['pictures', text('Way for pictures', '画面的线路')], ['sound', text('Way for sound', '声音的线路')], ['input', text('Way for mouse and keyboard', '键鼠的线路')]];
 const ways = () => Object.fromEntries(OF.map(([what]) => {
   const {chosen, able, relay, now, late} = window.webntWays[what];
   return [what, {chosen, able, relay, now: late ? '' : now}];
@@ -170,7 +170,7 @@ const leave = ref();
 const facts = computed(() => [
   ['fps', text('Pictures a second', '帧率'), `${fps.value} FPS`],
   ['line', 'Ping', line.value && `${line.value.away} ms`],
-  ['pictures', text('Pictures', '画面连接'), 'TCP'],
+  ['pictures', text('Pictures', '画面连接'), goes(way.value.pictures)],
   ['voice', text('Sound', '声音连接'), goes(way.value.sound)],
   ['way', text('Mouse, keyboard', '键鼠连接'), goes(way.value.input)],
   ['rate', text('Download', '下载流量'), line.value && amount(line.value.rate)],

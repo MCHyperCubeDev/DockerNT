@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <cstddef>
 #include <cstring>
@@ -62,14 +63,16 @@ void frame(u8 kind, const void* data, size_t n, bool packed = false) {
 }
 
 bool g_pack = false;
+std::atomic<bool> g_loose = false;
 #ifdef WEBNT_ZLIB
 // What was sent before is what the next message is packed with: programs ask for nearly the same again and again.
-void pack(const std::string& in, std::string& out) {
+void pack(const std::string& in, std::string& out, bool anew = false) {
     static z_stream& z = *[] {
         auto* s = new z_stream{};
         if (deflateInit2(s, 1, Z_DEFLATED, -15, 8, Z_DEFAULT_STRATEGY) != Z_OK) die("no memory to pack in");
         return s;
     }();
+    if (anew) deflateReset(&z);
     out.resize(deflateBound(&z, in.size()) + 16);
     z.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(in.data())), z.avail_in = uInt(in.size());
     z.next_out = reinterpret_cast<Bytef*>(out.data()), z.avail_out = uInt(out.size());
@@ -97,7 +100,7 @@ bool unpack(std::string& message) {  // the browser packs each by itself
 }
 const char kHello[] = "gpu deflate\n";
 #else
-void pack(const std::string&, std::string&) {}
+void pack(const std::string&, std::string&, bool = false) {}
 bool unpack(std::string&) { return false; }
 const char kHello[] = "gpu\n";
 #endif
@@ -105,6 +108,22 @@ const char kHello[] = "gpu\n";
 }  // namespace
 
 void pack_from_now_on() { g_pack = true; }
+void loose_from_now_on() { g_loose = true; }
+
+// For a page that gets some of it over UDP (web/desktop/gateway.py, Gpus): u32 ~0, which no message begins with; u32 number, from 0; u32 how
+// many bytes it has when it is unpacked, 0 if it is not packed; the message. The page unpacks it itself, as one stream from number 0 on.
+static size_t send_loose(const std::string& message) {
+    static u32 number = 0;
+    static std::string body, packed;
+    u32 head[3] = {~0u, number, 0};
+    if (g_pack && !message.empty()) pack(message, packed, !number), head[2] = u32(message.size());
+    const std::string& rest = head[2] ? packed : message;
+    body.assign(reinterpret_cast<const char*>(head), sizeof head);
+    body += rest;
+    ++number;
+    frame(2, body.data(), body.size());
+    return body.size();
+}
 
 static int reach(const std::string& name) {
     sockaddr_un a{};
@@ -141,6 +160,7 @@ bool open(const char* name) {
 }
 
 size_t send(const std::string& message) {
+    if (g_loose) return send_loose(message);
     if (!g_pack) return frame(2, message.data(), message.size()), message.size();
     static std::string packed;  // only the thread that draws comes here
     pack(message, packed);
