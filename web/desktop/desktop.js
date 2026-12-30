@@ -105,14 +105,32 @@ function look_at_painted() {
   // Where programs draw with the GPU it is to be empty.
   const open = [];
   for (let i = 0; i + 16 <= onDesktop.length; i += 16) open.push(onDesktop.slice(i + 12, i + 16));
+  // Small ones may have none of those pixels in them: all of theirs are looked at.
+  const small = ([, , w, h]) => w < 2 * kLook || w * h < 16 * kLook * kLook, narrow = new Map();  // by where they are across
+  for (const one of all) if (small(one)) narrow.set(`${one[0]} ${one[2]}`, [...narrow.get(`${one[0]} ${one[2]}`) ?? [], one]);
+  const lost_small = () => [...narrow.values()].some(those => {
+    const [x, , w] = those[0], top = Math.min(...those.map(t => t[1])), bottom = Math.min(canvas.height, Math.max(...those.map(t => t[1] + t[3])));
+    if (bottom <= top) return false;
+    glance_at.canvas.width = w, glance_at.canvas.height = bottom - top;
+    glance_at.drawImage(canvas, x, top, w, bottom - top, 0, 0, w, bottom - top);
+    const {data} = glance_at.getImageData(0, 0, w, bottom - top);
+    return those.some(([, y, , h]) => {
+      let empty = 0, seen = 0;
+      for (let j = y; j < Math.min(y + h, bottom); ++j) for (let i = 0; i < w; ++i)
+        if (++seen && !data[((j - top) * w + i) * 4 + 3] && !open.some(([l, t, r, b]) => x + i >= l && x + i < r && j >= t && j < b)) ++empty;
+      return empty > 3 * kLook && empty * 4 > seen;
+    });
+  });
   // A few pixels may be meant to be empty anywhere.
-  const lost = all.some(([x, y, w, h]) => {
+  const lost = all.some(one => {
+    const [x, y, w, h] = one;
+    if (small(one)) return false;
     let empty = 0, seen = 0;
     for (let j = Math.ceil(y / kLook); (j + 1) * kLook <= Math.min(y + h, canvas.height); ++j)
       for (let i = Math.ceil(x / kLook); (i + 1) * kLook <= Math.min(x + w, canvas.width); ++i)
         if (++seen && !data[(j * width + i) * 4 + 3] && !open.some(([l, t, r, b]) => (i + 1) * kLook > l && i * kLook < r && (j + 1) * kLook > t && j * kLook < b)) ++empty;
     return empty > 3 && empty * 4 > seen;
-  });
+  }) || lost_small();
   if (!lost) return;
   console.warn('the canvas has lost what was painted from another one');
   document.documentElement.dataset.bypixels = by_pixels = true;
@@ -546,6 +564,9 @@ function told(line) {
   case '~':
     udp.told(rest);
     break;
+  case '^':
+    udp_sound.told(rest);
+    break;
   case '{':
     shell.told(JSON.parse(line));
     break;
@@ -601,6 +622,9 @@ function told(line) {
   case 'q':
     canvas.style.cursor = kPointers[rest] ?? 'default';
     break;
+  case 'R':
+    hold(rest === '1');
+    break;
   case 'p':
     navigator.clipboard?.writeText(rest.replace(/\\(.)/g, (_, c) => c === 'n' ? '\n' : c)).catch(() => {});  // if the browser lets us
     break;
@@ -653,7 +677,11 @@ audio.audioWorklet?.addModule(`/sound.js${version}`).then(() => {
   player.connect(audio.destination);
   player.port.postMessage({port: port1}, [port1]);
   voice = new Worker(`/voice.js${version}`);
-  voice.onmessage = ({data}) => data.bytes ? here += data.bytes : heard = data;
+  voice.onmessage = ({data}) => {
+    if (data.bytes) return void (here += data.bytes);
+    heard = data;
+    webntWays.sound.late = data.tcp && !data.udp;  // there is a way over UDP, but the server finds it too slow, or nothing gets through
+  };
   voice.postMessage({player: port2}, [port2]);
   listen();
 }).catch(error => console.error(error));
@@ -670,37 +698,48 @@ socket.onmessage = ({data}) => {
   here += data.byteLength ?? data.length;
   arrived_as(came++, data);
 };
-// The way that sound and input take. Kept in this browser.
-let way = 'auto';
-try { way = localStorage.getItem('dockernt-way') ?? way; } catch { /* there is no storage */ }
-if (!['auto', 'direct', 'relay', 'tcp'].includes(way)) way = 'auto';
-window.webntWay = {
-  get chosen() { return way; },
-  get able() { return udp.able; },
-  get relay() { return udp.relay; },
-  turn(to) {
-    way = to;
-    try { localStorage.setItem('dockernt-way', way); } catch { /* there is no storage */ }
-    udp.turn(way);
-  },
-};
+// The ways that input and sound take, each by itself. Kept in this browser.
+function chosen(link, ...names) {
+  let way = null;
+  try { for (const name of names) way ??= localStorage.getItem(name); } catch { /* there is no storage */ }
+  if (!['auto', 'direct', 'relay', 'tcp'].includes(way)) way = 'auto';
+  return {
+    now: '',  // how it goes over UDP: direct, relay or not at all
+    get chosen() { return way; },
+    get able() { return link.able; },
+    get relay() { return link.relay; },
+    turn(to) {
+      way = to;
+      try { localStorage.setItem(names[0], way); } catch { /* there is no storage */ }
+      link.turn(way);
+    },
+    turned(up, relayed) {
+      this.now = up ? relayed ? 'relay' : 'direct' : '';
+      dispatchEvent(new Event('webnt-line'));
+    },
+  };
+}
+window.webntWays = {input: chosen(udp, 'dockernt-way'), sound: chosen(udp_sound, 'dockernt-way-sound', 'dockernt-way')};
 udp.ready({
   say: send,
   take(number, data, bytes) {
     here += bytes;
     arrived_as(number, data);
   },
+  hear() {},
+  turned: (...how) => webntWays.input.turned(...how),
+});
+udp_sound.ready({
+  say: send,
+  take() {},
   hear(data) {
     here += data.byteLength;
     voice?.postMessage({sound: data}, [data]);
   },
-  turned(up, relayed) {
-    if (!up) voice?.postMessage({udp: false});
-    window.webntUdp = up && (relayed ? 'relay' : 'direct');
-    dispatchEvent(new Event('webnt-line'));
-  },
+  turned: (...how) => webntWays.sound.turned(...how),
 });
-udp.turn(way);  // nothing is said before the server has
+udp.turn(webntWays.input.chosen);  // nothing is said before the server has
+udp_sound.turn(webntWays.sound.chosen);
 function received(data) {
   last = last.then(() => typeof data === 'string' ? told(data) : draw(data)).catch(error => console.error(error));
 }
@@ -710,6 +749,7 @@ function closed() {
   lost = true;
   const own = twin;
   udp.close();
+  udp_sound.close();
   name = '';
   listen();
   own?.close();
@@ -719,6 +759,17 @@ function closed() {
     say.classList.toggle('still', !!ended);  // nothing that one could wait for
     if (off) say.append(turnOn());
     // Windows goes on meanwhile. The page begins anew: what it had been told may no longer be so.
+    // But not before what is on its way to the shared folder or from it has come (web/ui/files.js), unless the user wants that.
+    if (!ended && window.webntFiles?.busy) {
+      const button = document.createElement('button'), now = new Promise(done => { button.onclick = done; });
+      button.id = 'turn-on';
+      button.textContent = text('Connect now', '立即重新连接');
+      say.textContent = text('The connection was lost. The page connects again when the files have been transferred. Doing so now would stop them.', '连接已断开。文件传完后会自动重新连接；现在就重连会中断传输。');
+      say.append(button);
+      await Promise.race([window.webntFiles.idle(), now]);
+      button.remove();
+      say.textContent = text('Connecting again …', '正在重新连接…');
+    }
     for (let wait = 500; !ended; wait = Math.min(wait * 1.5, 5000)) {
       await new Promise(r => setTimeout(r, wait));
       const answer = await fetch('/state', {cache: 'no-store', signal: AbortSignal.timeout(10000)}).catch(() => null);
@@ -839,7 +890,55 @@ app?.start({send, listen, wishes, counted, say_who_draws});
 
 // The browser's bits are left, right, middle, as the session's are.
 let at = '';
+// A program holds the mouse, as games do that turn their view by it: it hides the pointer and puts it back into the middle all the time.
+// Then only how far the mouse goes counts, and the browser is asked to hold it too, or it would stop at the edge of the screen.
+let holds = false;
+const kAgain = 1400;  // ms after Escape in which Chrome does not let it be taken again
+let taking = 0, freed = 0, escaped = 0, left_over = [0, 0];
+function hold(on) {
+  if (holds === on) return;
+  holds = on;
+  document.documentElement.dataset.holds = on;
+  at = '';
+  left_over = [0, 0];
+  if (on) take_mouse();
+  else clearTimeout(taking), document.pointerLockElement === canvas && document.exitPointerLock();
+}
+async function take_mouse() {
+  clearTimeout(taking);
+  if (!holds || document.pointerLockElement || !document.hasFocus() || !matchMedia('(any-pointer: fine)').matches) return;
+  const wait = freed + kAgain - performance.now();
+  if (freed && wait > 0) return void (taking = setTimeout(take_mouse, wait));
+  try { await canvas.requestPointerLock?.(); } catch { /* the next click asks again */ }
+}
+document.addEventListener('pointerlockchange', () => {
+  if (document.pointerLockElement === canvas) {
+    if (!holds) document.exitPointerLock();  // it has changed its mind meanwhile
+    return;
+  }
+  freed = 0;
+  if (!holds) return;
+  // The user wants out. The browser has kept the Escape for itself, but it is what brings up the menu of a game.
+  if (!document.hasFocus()) return;  // to another window, not out of the game
+  freed = performance.now();
+  if (freed - escaped > 300) send('k 27 1'), send('k 27 0');
+});
+function moved_by(event) {
+  const by = [event.movementX, event.movementY].map((n, i) => {
+    const all = (event.type === 'pointermove' ? n * scale : 0) + left_over[i], whole = Math.trunc(all);
+    left_over[i] = all - whole;
+    return Math.max(-9999, Math.min(9999, whole));
+  });
+  const line = `${by[0]} ${by[1]} ${event.buttons & 7}`;
+  if (event.type !== 'pointermove' || by[0] || by[1] || line !== at) send(`R ${line}`);
+  at = `0 0 ${event.buttons & 7}`;
+  ahead.rest();
+}
 function pointer(event) {
+  if (holds) {
+    if (event.type === 'pointerdown') take_mouse();
+    return moved_by(event);
+  }
   const x = Math.round(event.offsetX * scale), y = Math.round(event.offsetY * scale), line = `m ${x} ${y} ${event.buttons & 7}`;
   if (event.buttons & 1 || event.type === 'pointerup') {
     held = [x, y];
@@ -893,7 +992,7 @@ function touch(event) {
 }
 for (const type of Object.keys(kStates)) canvas.addEventListener(type, event => {
   if (type === 'pointerdown') {
-    canvas.setPointerCapture(event.pointerId);
+    if (!document.pointerLockElement) canvas.setPointerCapture(event.pointerId);  // else it throws
     keys.style.left = event.clientX + 'px';
     keys.style.top = event.clientY + 'px';
   }
@@ -934,13 +1033,13 @@ canvas.addEventListener('wheel', event => {
   ahead.rest();
   // It turns what the mouse is over. That may last have been in another tab, and no move tells of it when the mouse comes back to
   // where it had left this one.
-  if (app) send(at = `m ${Math.round(event.offsetX * scale)} ${Math.round(event.offsetY * scale)} ${event.buttons & 7}`);
+  if (app && !holds) send(at = `m ${Math.round(event.offsetX * scale)} ${Math.round(event.offsetY * scale)} ${event.buttons & 7}`);
   for (const [line, delta] of [['w', -event.deltaY], ['h', event.deltaX]]) {
     turned[line] += delta * kStep[event.deltaMode] * 1.2;
     const whole = Math.trunc(turned[line]);
     turned[line] -= whole;
     if (whole) send(`${line} ${Math.max(-9999, Math.min(9999, whole))}`);
-    if (whole && line === 'w' && !event.ctrlKey && !event.shiftKey) ahead.turn(whole, Math.round(event.offsetX * scale), Math.round(event.offsetY * scale));
+    if (whole && line === 'w' && !holds && !event.ctrlKey && !event.shiftKey) ahead.turn(whole, Math.round(event.offsetX * scale), Math.round(event.offsetY * scale));
   }
 }, {passive: false});
 
@@ -985,6 +1084,7 @@ keys.addEventListener('keydown', event => {
   const vk = key(event.code);
   if (!vk) return;
   event.preventDefault();
+  if (vk === 27) escaped = performance.now();
   down.add(vk);
   send(`k ${vk} 1`);
 });

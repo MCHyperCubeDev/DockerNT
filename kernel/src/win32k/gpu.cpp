@@ -98,12 +98,14 @@ NTSTATUS add_arena(Escape& e) {
 
 bool gpu_viewer_left() { return g_header && g_header->left; }
 
-void gpu_beat() {
-    if (!g_header) return;
+bool gpu_beat() {
+    if (!g_header) return false;
     __atomic_fetch_add(&g_header->beats, 1, __ATOMIC_RELAXED);
     g_header->hertz = display().hertz;
     const u32 ms = g_header->behind;
-    if (ms && !g_header->lost) wait_word(&g_header->behind, ms, ms);
+    if (!ms || g_header->lost) return false;
+    wait_word(&g_header->behind, ms, ms);
+    return true;
 }
 
 u32 gpu_submitted() { return g_header ? __atomic_load_n(&g_header->submitted, __ATOMIC_ACQUIRE) : 0; }

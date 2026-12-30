@@ -7,6 +7,8 @@ const text = window.webntText;
 // there to the nearer side. A click on it opens what there is to do and to know.
 import {computed, onMounted, reactive, ref} from 'vue';
 import {Border, Button, Flyout, StackPanel, TextBlock, ToggleSwitch} from 'winuionweb';
+import Files from './Files.vue';
+import {moving, send, take_dropped} from './files.js';
 
 const kSize = 52, kEdge = 6, kStill = 6;  // pixels: how large it is, how far from the side, and how far a click may move
 const keys = document.getElementById('keys');
@@ -67,6 +69,10 @@ function up(event) {
 const clicked = () => { if (!moved) toggle_panel(); };
 async function toggle_panel() {
   if (open.value) return panel.value.Hide(false);
+  if (!moving.length) files.value = false;
+  await show_panel();
+}
+async function show_panel() {
   open.value = true;
   await panel.value.ShowAt(ball.value, {Placement: place.right ? 'Left' : 'Right'});
 }
@@ -82,6 +88,15 @@ function close() {
   panel.value.Hide(false);
   keys.focus({preventScroll: true});
 }
+
+// The shared folder, in the place of the rest.
+const shares = ref(false), files = ref(false), folder = ref('');
+take_dropped(async dropped => {
+  if (!shares.value) return;
+  send(dropped, files.value ? folder.value : '');
+  files.value = true;
+  if (!open.value) await show_panel();
+});
 
 const full = ref(false), can = document.fullscreenEnabled;
 const go = path => location.assign(path + location.search);
@@ -126,19 +141,23 @@ const drawn = computed(() => {
   }
   return '';
 });
-// The way that sound and input take: the user's choice, and what of it there is.
+// The ways that sound and input take, each by itself: the user's choice, and what of it there is.
 const WAYS = [['auto', text('Automatic', '自动')], ['direct', text('UDP, direct', 'UDP 直连')], ['relay', text('UDP, relayed', 'UDP 中转')], ['tcp', 'TCP']];
-const ways = () => ({chosen: window.webntWay.chosen, able: window.webntWay.able, relay: window.webntWay.relay});
+const OF = [['sound', text('Way for sound', '声音的线路')], ['input', text('Way for mouse and keyboard', '键鼠的线路')]];
+const ways = () => Object.fromEntries(OF.map(([what]) => {
+  const {chosen, able, relay, now, late} = window.webntWays[what];
+  return [what, {chosen, able, relay, now: late ? '' : now}];
+}));
 const way = ref(ways());
 addEventListener('webnt-line', () => { way.value = ways(); });
-const can_go = id => id === 'relay' ? way.value.relay : id !== 'direct' || way.value.able;
-function turn_way(id) {
-  window.webntWay.turn(id);
+const can_go = ({relay, able}, id) => id === 'relay' ? relay : id !== 'direct' || able;
+function turn_way(what, id) {
+  window.webntWays[what].turn(id);
   way.value = ways();
 }
+const goes = ({now}) => now === 'relay' ? text('UDP, relayed', 'UDP（中转）') : now ? 'UDP' : 'TCP';
 const line = ref(window.webntLine);
-const udp = ref(window.webntUdp);
-addEventListener('webnt-line', () => { line.value = window.webntLine, udp.value = window.webntUdp; });
+addEventListener('webnt-line', () => { line.value = window.webntLine; });
 const amount = n => n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB/s` : `${Math.round(n / 1e3)} KB/s`;
 const size = ref('');
 const measure = () => { size.value = window.webntScreen ?? ''; };
@@ -146,12 +165,14 @@ addEventListener('webnt-screen', measure);
 onMounted(measure);
 // What runs here, for pictures of it that people send.
 const made = ref('');
-fetch('/state').then(r => r.json()).then(state => { made.value = state.made ?? ''; }).catch(() => {});
+fetch('/state').then(r => r.json()).then(state => { made.value = state.made ?? '', shares.value = !!state.files; }).catch(() => {});
 const leave = ref();
 const facts = computed(() => [
   ['fps', text('Pictures a second', '帧率'), `${fps.value} FPS`],
   ['line', 'Ping', line.value && `${line.value.away} ms`],
-  ['way', text('Connection', '连接方式'), udp.value === 'relay' ? text('UDP, relayed', 'UDP（中转）') : udp.value ? 'UDP' : 'TCP'],
+  ['pictures', text('Pictures', '画面连接'), 'TCP'],
+  ['voice', text('Sound', '声音连接'), goes(way.value.sound)],
+  ['way', text('Mouse, keyboard', '键鼠连接'), goes(way.value.input)],
   ['rate', text('Download', '下载流量'), line.value && amount(line.value.rate)],
   ['card', text('GPU', 'GPU 状态'), drawn.value],
   ['lost', text('GPU was lost', '显卡中途丢失'), card.value?.losses?.times && text(`${card.value.losses.times} times: ${card.value.losses.why}`, `${card.value.losses.times} 次：${card.value.losses.why}`)],
@@ -164,7 +185,10 @@ const facts = computed(() => [
 <template>
   <!-- It does not take the focus when it opens: no ring around a switch for a finger, and the keyboard stays as it is. -->
   <Flyout ref="panel" :AllowFocusOnInteraction="false" @Closed="closed">
-    <StackPanel id="panel" :Spacing="16" Width="264">
+    <StackPanel v-if="files" id="panel" Width="304">
+      <Files v-model:path="folder" :shown="open" @back="files = false" />
+    </StackPanel>
+    <StackPanel v-else id="panel" :Spacing="16" Width="264">
       <div class="facts">
         <template v-for="[id, name, value] in facts" :key="id">
           <TextBlock :Text="name" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
@@ -173,19 +197,20 @@ const facts = computed(() => [
       </div>
       <ToggleSwitch v-if="touched" id="typing" :Header="text('Touch keyboard', '触摸键盘')" :IsOn="typing" :OnContent="text('On', '开')" :OffContent="text('Off', '关')" @update:IsOn="turn_typing" />
       <ToggleSwitch id="saving" :Header="text('Save mobile data', '移动数据优化')" :IsOn="saving" :OnContent="text('On', '开')" :OffContent="text('Off', '关')" @update:IsOn="turn_saving" />
-      <StackPanel v-if="way.able" :Spacing="8">
-        <TextBlock :Text="text('Way for sound and input', '声音和操作的线路')" />
-        <DropDownButton id="ways" :Content="WAYS.find(([id]) => id === way.chosen)[1]">
+      <StackPanel v-for="[what, title] in OF.filter(([what]) => way[what].able)" :key="what" :Spacing="8">
+        <TextBlock :Text="title" />
+        <DropDownButton :id="`ways-${what}`" :Content="WAYS.find(([id]) => id === way[what].chosen)[1]">
           <DropDownButton.Flyout>
             <MenuFlyout Placement="BottomEdgeAlignedLeft">
-              <RadioMenuFlyoutItem v-for="[id, name] in WAYS" :key="id" GroupName="ways" :IsChecked="id === way.chosen" :IsEnabled="can_go(id)"
-                                   :Text="id === 'relay' && !way.relay ? `${name}${text(' (not set up)', '（未配置）')}` : name" @Click="turn_way(id)" />
+              <RadioMenuFlyoutItem v-for="[id, name] in WAYS" :key="id" :GroupName="`ways-${what}`" :IsChecked="id === way[what].chosen" :IsEnabled="can_go(way[what], id)"
+                                   :Text="id === 'relay' && !way[what].relay ? `${name}${text(' (not set up)', '（未配置）')}` : name" @Click="turn_way(what, id)" />
             </MenuFlyout>
           </DropDownButton.Flyout>
         </DropDownButton>
       </StackPanel>
       <form ref="leave" class="buttons" method="post" action="/logout" @submit.prevent>
         <Button v-if="can" id="full" @Click="toggle_full">{{ full ? text('Leave full screen', '退出全屏') : text('Full screen', '全屏') }}</Button>
+        <Button v-if="shares" id="share" @Click="files = true">{{ text('Shared folder', '共享文件夹') }}</Button>
         <Button id="apps" @Click="go('/apps')">{{ tab ? text('All programs', '全部程序') : text('Tabs mode', '多标签页模式') }}</Button>
         <Button v-if="tab" id="desktop" @Click="go('/')">{{ text('Desktop mode', '桌面模式') }}</Button>
         <Button id="settings" @Click="settings">{{ text('Settings', '设置') }}</Button>

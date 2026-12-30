@@ -33,8 +33,9 @@ class Udp:
         cls.relay = cls.relay or Relay()
         return cls.relay
 
-    def __init__(self, tell, take):
-        """tell: takes a line for the page; take: what is small that came from it."""
+    def __init__(self, tell, take, file=None):
+        """tell: takes a line for the page; take: what is small that came from it. file: this is only for that one (files.py)."""
+        self.file, self.paced = file, None
         self.tell, self.take = tell, take
         self.up = False
         self.lately = collections.deque(maxlen=40)  # seconds there and back, for 10 seconds
@@ -52,8 +53,13 @@ class Udp:
         if self.way == 'tcp' or self.way == 'relay' and not relays:
             return
         env = {**os.environ, 'WEBNT_UDP_RELAYED': '1'} if self.way == 'relay' else None
-        self.process = await asyncio.create_subprocess_exec(PROGRAM, ','.join(SERVERS), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, env=env)
+        command, kept = [PROGRAM, ','.join(SERVERS)], ()
+        if self.file is not None:  # the desktop comes first
+            command, kept = ['nice', '-n', '10', *command, str(self.file)], (self.file,)
+        self.process = await asyncio.create_subprocess_exec(*command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, env=env, pass_fds=kept)
         self.give('t', json.dumps(relays).encode())
+        if self.paced:
+            self.give('p', self.paced())
         self.reading = asyncio.ensure_future(self.read())
 
     def invitation(self):

@@ -63,6 +63,30 @@ void keep_in_clip(i32& x, i32& y) {
     y = std::clamp(y, r.top, r.bottom - 1);
 }
 
+// Hidden, and kept in a place, put back to one all the time, or listened to as raw input: such a program turns a view by the mouse.
+// Programs that only hide it, as for a film, do none of that. Once it is so it stays until the pointer is seen again or another
+// program is in front: most put it back only when it moves.
+bool mouse_held() {
+    Input& in = input_state();
+    Queue* front = find_queue(in.foreground);
+    const bool hidden = front && (in.x || in.y) && pointer_hidden();
+    if (!hidden || (in.held && in.held != front->pid)) in.held = 0;
+    if (!hidden || in.held) return hidden;
+    auto its = [&](u32 tid) { Queue* q = tid ? find_queue(tid) : nullptr; return q && q->pid == front->pid; };
+    const bool listens = std::any_of(in.raw.begin(), in.raw.end(), [&](auto& r) { return r.usage == 2 && r.pid == front->pid; });
+    if (its(in.clip_tid) || listens || (its(in.warped_by) && now_ms() - in.warped < 1000)) in.held = front->pid;
+    return in.held != 0;
+}
+
+// No pointer, or ShowCursor(FALSE) by the thread whose window it is on.
+bool pointer_hidden() {
+    const Input& in = input_state();
+    if (!in.cursor) return true;
+    Window* w = window(in.capture ? in.capture : in.over);
+    Queue* q = w && w->tid ? find_queue(w->tid) : nullptr;
+    return q && q->cursor_count < 0;
+}
+
 u64 mouse_keys() {
     u32 b = input_state().buttons, m = key_modifiers();
     return (b & 3) | ((b & 4) ? 0x10 : 0) | ((m & 1) ? 4 : 0) | ((m & 2) ? 8 : 0);
@@ -189,8 +213,25 @@ NTSYS(NtUserSetKeyboardState) {
 NTSYS(NtUserSetCursorPos) {
     i32 x = static_cast<i32>(c.arg32(0)), y = static_cast<i32>(c.arg32(1));
     keep_in_clip(x, y);
+    Input& in = input_state();
+    const i32 old_x = in.x, old_y = in.y;
     set_cursor_pos(x, y);
-    input_state().warped = now_ms();
+    in.warped = now_ms();
+    in.warped_by = w32(c).tid;
+    if (in.x == old_x && in.y == old_y) return 1;
+    // As on Windows its window hears where the pointer is now, and a move that nobody has taken yet is to there: games count from the
+    // place where they put it, and would take the old one for a leap.
+    Window* w = window(in.capture);
+    if (!w) w = window_from_point(in.x, in.y);
+    if (!w || !w->tid) return 1;
+    Queue& q = queue_of(w->tid);
+    if (!q.input.empty() && q.input.back().raw && q.input.back().message == 0x200) {
+        q.input.back().x = in.x;
+        q.input.back().y = in.y;
+        return 1;
+    }
+    q.input.push_back(Msg{w->hwnd, 0x200, mouse_keys(), 0, static_cast<u32>(now_ms()), in.x, in.y, true});
+    q.notify(0x2);
     return 1;
 }
 
@@ -267,6 +308,7 @@ NTSYS(NtUserVkKeyScanEx) {
 //   t <utf-8 text>      characters
 //   m <x> <y> <buttons> [<dx> <dy>]  the pointer, in screen pixels; buttons: 1 left, 2 right, 4 middle; how far a
 //                       mouse went, which is more than the pointer does at the edge of the screen
+//   R <dx> <dy> <buttons>  how far a mouse went, and nothing else: for a program that holds it (mouse_held)
 //   w <delta>           the mouse wheel, in WHEEL_DELTA units of 120; positive is away
 //   h <delta>           the same sideways; positive is to the right
 //   p <utf-8 text>      the clipboard's text, from outside; \\n and \\\\ are escapes
@@ -548,7 +590,7 @@ void input_line(const std::string& line) {
     if (line.size() < 2) return;
     const char* a = line.c_str() + 2;
     UserGuard g;
-    if (std::strchr("kctmwh", line[0])) input_came();
+    if (std::strchr("kctmwhR", line[0])) input_came();
     switch (line[0]) {
     case 'k': {
         unsigned vk = 0, down = 0, ch = 0;
@@ -584,6 +626,15 @@ void input_line(const std::string& line) {
         touch_stop_rolling();
         const int n = std::sscanf(a, "%d %d %u %d %d", &x, &y, &b, &by[0], &by[1]);
         if (n >= 3) pointer(x, y, b, n == 5 ? by : nullptr);
+        break;
+    }
+    case 'R': {
+        int by[2] = {};
+        unsigned b = 0;
+        touch_stop_rolling();
+        if (std::sscanf(a, "%d %d %u", &by[0], &by[1], &b) != 3) break;
+        const Input& in = input_state();
+        pointer(in.x + by[0], in.y + by[1], b, by);
         break;
     }
     case 'I':

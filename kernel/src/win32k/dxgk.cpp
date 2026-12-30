@@ -966,11 +966,14 @@ NTSYS(NtGdiDdDDIGetScanLine) {
 NTSYS(NtGdiDdDDIWaitForVerticalBlankEvent) {
     u64 p = c.arg(0);
     if (!p || !is_adapter(*gp<u32>(p)) || *gp<u32>(p + 8)) return st::INVALID_PARAMETER;
-    const u64 now = display_clock(), height = static_cast<u64>(screen()->height), all = height + blank_lines(u32(height)), picture = picture_time();
-    const u64 blank = now / picture * picture + picture * height / all, until = blank > now ? blank : blank + picture;
-    timespec t{time_t(until / 1'000'000'000), long(until % 1'000'000'000)};
-    while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &t, nullptr) == EINTR) {}
-    gpu_beat();
+    auto blank_begins = [] {
+        const u64 now = display_clock(), height = static_cast<u64>(screen()->height), all = height + blank_lines(u32(height)), picture = picture_time();
+        const u64 blank = now / picture * picture + picture * height / all, until = blank > now ? blank : blank + picture;
+        timespec t{time_t(until / 1'000'000'000), long(until % 1'000'000'000)};
+        while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &t, nullptr) == EINTR) {}
+    };
+    blank_begins();
+    if (gpu_beat()) blank_begins();  // pictures are left out whole: pages see from the time between two whether they are in step
     return st::SUCCESS;
 }
 

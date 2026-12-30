@@ -21,6 +21,7 @@ mask: same
 dual source: same
 multisample: same
 instances: same
+many buffers: same
 raster: same
 strip: same
 geometry: same

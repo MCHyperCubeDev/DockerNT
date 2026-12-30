@@ -8,7 +8,7 @@ WEBNT_PASSWORD or made up and printed; and without a certificate it only listens
 or give --cert and --key. Needs nothing but Python.
 
 What goes over the WebSocket. To the browser, text: the session's own lines (kernel/src/win32k/host.cpp), of which it
-uses q, p, w, n and x, and "f <width> <height>" for the size of the screen. To the browser, binary: what changed, always whole:
+uses q, p, w, n, x and R, and "f <width> <height>" for the size of the screen. To the browser, binary: what changed, always whole:
 x, y, width, height, the rows in a strip and the number of strips as 16-bit little-endian numbers, the length of each strip as 32-bit
 ones, then the strips, their pixels (BGRX) deflated. From the browser: "a" for each picture it has drawn, "z <width> <height> <DPI>"
 for the screen it wants, "H <pictures a second>" that this one shows, "g" when it can draw with WebGPU, and input lines (kernel/src/win32k/input.cpp).
@@ -34,6 +34,8 @@ From the browser: "opus" or "plain", "on" and "off", and "rate <kilobits a secon
 What the page's taskbar shows is JSON: bar.py.
 
 The page /settings says and changes what is in settings.py.
+
+The ball lists the shared folder, and takes files from it and puts others there: files.py.
 
 Each program can have a tab of the browser to itself instead: apps.py. "/app/..." shows one window, over a WebSocket like the desktop's.
 
@@ -72,6 +74,7 @@ import bar
 import direct
 import udp
 from apps import Apps
+from files import FOLDER, Files
 from settings import Settings
 
 HERE = Path(__file__).resolve().parent
@@ -123,7 +126,7 @@ OURS = _ours()
 DRAWN_AT = 4096         # where the commands are in their memory: kDrawnAt in host.cpp
 PIECE = 1 << 18         # bytes that go on at a time between pntgpu and the browser
 # What a browser may say to the session. Starting programs (r) is not among it: that is what the desktop is for.
-ALLOWED = re.compile(r'(?:k \d{1,3} [01]|c \d{1,7}|m -?\d{1,5} -?\d{1,5} [0-7]|[wh] -?\d{1,5}|z \d{1,4} \d{1,4}(?: \d{2,3})?|H \d{2,3}|f|T \d{1,2}|F \d{1,10}(?: \d \d{1,5} \d{1,5} [1-4](?: \d{1,4}){3}){1,10}|[tp] [^\r\n\0]*)')
+ALLOWED = re.compile(r'(?:k \d{1,3} [01]|c \d{1,7}|m -?\d{1,5} -?\d{1,5} [0-7]|R -?\d{1,4} -?\d{1,4} [0-7]|[wh] -?\d{1,5}|z \d{1,4} \d{1,4}(?: \d{2,3})?|H \d{2,3}|f|T \d{1,2}|F \d{1,10}(?: \d \d{1,5} \d{1,5} [1-4](?: \d{1,4}){3}){1,10}|[tp] [^\r\n\0]*)')
 
 
 PACKERS = ThreadPoolExecutor(STRIPS)
@@ -515,6 +518,14 @@ class WebSocket:
         self.reader, self.writer = reader, writer
         self.away = [float('inf')] * 2  # seconds there and back, as pings say it: the least lately, and before
         self.heard = time.monotonic()   # when the browser last said anything
+        self.took, self.asked = 0.0, None   # the same of the last one, and since when one is on its way: for files.py
+
+    def time(self):
+        """Asks how long it takes, unless that is under way."""
+        if not self.asked:
+            self.asked = time.monotonic()
+            with contextlib.suppress(OSError, RuntimeError):
+                self.put(9, struct.pack('<d', self.asked))
 
     async def ping(self):
         if self.writer.transport.get_write_buffer_size() == 0:
@@ -534,8 +545,8 @@ class WebSocket:
         head += bytes([n]) if n < 126 else struct.pack('>BH', 126, n) if n < 65536 else struct.pack('>BQ', 127, n)
         self.writer.write(head + body)
 
-    async def receive(self):
-        """The next message as text; None at the end."""
+    async def receive(self, plain=False):
+        """The next message as text, or as the bytes that it is; None at the end."""
         whole = b''
         while True:
             a, b = await self.reader.readexactly(2)
@@ -558,16 +569,19 @@ class WebSocket:
             if kind == 9:
                 await self.frame(10, body)
             elif kind == 10 and n == 8:
-                self.away[0] = min(self.away[0], max(0.0, time.monotonic() - struct.unpack('<d', body)[0]))
+                sent, = struct.unpack('<d', body)
+                self.away[0] = min(self.away[0], max(0.0, time.monotonic() - sent))
+                if sent == self.asked:
+                    self.took, self.asked = time.monotonic() - sent, None
             elif kind in (0, 1, 2):
                 whole += body
                 if a & 128:
-                    return whole.decode('utf-8', 'replace')
+                    return whole if plain else whole.decode('utf-8', 'replace')
 
 
 class Twin:
     """The browser's connection for a session, and the second one that has everything small as well; and a third over UDP, if there is
-    a way for it (udp.py). Pictures only go over the first: WebRTC takes several times as long for so much, and all that comes later
+    a way for it (udp.py). Sound has another one of those for itself (`voice`; its lines begin with ^ and not ~). Pictures only go over the first: WebRTC takes several times as long for so much, and all that comes later
     would wait for it."""
     SMALL = 4096    # bytes
 
@@ -581,7 +595,10 @@ class Twin:
         self.wake = asyncio.Event()
         self.line = Line()
         self.watching = None
-        self.udp = udp.Udp(self.send, self.take_numbered) if udp.Udp.possible() else None
+        self.udp = self.voice = None
+        if udp.Udp.possible():
+            self.udp = udp.Udp(self.send, self.take_numbered)
+            self.voice = udp.Udp(lambda line: self.send('^' + line[1:]), lambda text: None)
 
     async def send(self, data):
         number, self.sent = self.sent, self.sent + 1
@@ -604,6 +621,7 @@ class Twin:
         """Tells the page that there may be a way over UDP."""
         if self.udp and not self.watching:
             await self.send(self.udp.invitation())
+            await self.send('^' + self.voice.invitation()[1:])
             self.watching = asyncio.ensure_future(self.watch())
 
     async def picture(self, data):
@@ -654,10 +672,10 @@ class Twin:
                 await self.ready.wait()
             self.next += 1
             text = self.early.pop(self.next - 1)
-            if not text.startswith('~ '):
+            if not text.startswith(('~ ', '^ ')):
                 return text
             if self.udp:
-                self.udp.heard(text)
+                (self.udp if text[0] == '~' else self.voice).heard(text)
 
     async def second(self, web):
         little_waits(web.writer, 2048)
@@ -687,6 +705,7 @@ class Twin:
                 task.cancel()
         if self.udp:
             self.udp.close()
+            self.voice.close()
         if self.other:
             self.other.writer.close()
 
@@ -770,6 +789,8 @@ class Sounds:
                 await asyncio.sleep(0.01)
                 lines = [line for line in self.lines if line.on]
                 fast = bool(self.udp) and self.udp.quick(self.away()) and any(line.opus for line in self.lines)
+                if not fast:
+                    self.opuses.clear()  # they would come long after their time
                 if not self.heard(bool(lines or fast)) or not self.session.sound_memory:
                     at = None
                     self.lately.clear()
@@ -793,7 +814,7 @@ class Sounds:
                         except (OSError, asyncio.IncompleteReadError):  # the desktop goes on without this bit of sound
                             packer = None
                             continue
-                    if fast:
+                    if fast:  # as well: only the page knows what gets there
                         self.opuses.append((number, opus))
                         rough = min(line.rate for line in self.lines) < 96
                         self.udp.sound(b''.join(struct.pack('<IH', n, len(o)) + o for n, o in list(self.opuses)[-(3 if rough else 2):]))
@@ -907,6 +928,7 @@ class Gateway:
         self.left = None       # when the last of them went
         self.settings = Settings()
         self.settings.password = password
+        self.files = Files(self)
 
     async def answer(self, writer, status, body=b'', kind='text/plain; charset=utf-8', more=(), cache='no-store'):
         head = [f'HTTP/1.1 {status} {http.HTTPStatus(status).phrase}', f'Content-Type: {kind}', f'Content-Length: {len(body)}',
@@ -963,7 +985,7 @@ class Gateway:
 
     def told(self):
         """What /state answers. setup.py, whose page waits for the desktop, has more to tell."""
-        return {'phase': 'desktop', 'made': made_from()}
+        return {'phase': 'desktop', 'made': made_from(), 'files': bool(FOLDER)}
 
     async def request(self, reader, writer, method, path, headers):
         if path == '/login' and method == 'POST':
@@ -980,6 +1002,10 @@ class Gateway:
                 os._exit(75)  # who started us starts Windows and us again (scripts/run_desktop_x64.sh)
         if path in ('/settings/state', '/settings/restart', '/settings/unlock') and method == 'POST' and self.name:
             return await self.set(reader, writer, path, headers)
+        if path.startswith('/files/') and FOLDER and self.name:
+            if not self.known(headers):
+                return await self.answer(writer, 401)
+            return await self.files.request(reader, writer, method, path, headers)
         if method != 'GET':
             return await self.answer(writer, 405)
         if path in PUBLIC:
@@ -1081,6 +1107,9 @@ class Gateway:
             writer.close()
             await asyncio.sleep(0.2)
             os._exit(ACCESS_CHANGED)
+
+    def socket(self, reader, writer):
+        return WebSocket(reader, writer)
 
     async def wallpaper(self):
         """The picture of the desktop, for the page of the settings: pntshell.exe tells every connection where it is."""
@@ -1238,7 +1267,7 @@ class Gateway:
             if tab:
                 tab.listens = listens
             return listens and (not tab or self.apps.loud(tab))
-        self.sounds[web.name] = sounds = Sounds(session, heard, web.udp, lambda: min(web.web.away))
+        self.sounds[web.name] = sounds = Sounds(session, heard, web.voice, lambda: min(web.web.away))
         saving = False          # the browser pays for what it gets: fewer pictures
         wake = asyncio.Event()
         taskbar = None if tab else bar.Bar(self.name, session, web)
@@ -1290,7 +1319,7 @@ class Gateway:
                         return True
                     elif tab and line == 'm':
                         await web.send('m')
-                    elif line[:2] in ('k ', 'q ', 'p ', 'w ', 'n ', 'x '):
+                    elif line[:2] in ('R ', 'k ', 'q ', 'p ', 'w ', 'n ', 'x '):
                         await web.send(line)
                     elif taskbar:
                         await taskbar.told(line)
@@ -1328,7 +1357,7 @@ class Gateway:
                     await session.send(text)
                 elif ALLOWED.fullmatch(text):
                     if tab:
-                        if text[0] in 'fktp' or text[0] == 'm' and not text.endswith(' 0'):
+                        if text[0] in 'fktp' or text[0] in 'mR' and not text.endswith(' 0'):
                             tab.used = time.monotonic()
                         if text[0] == 'z':
                             text = f'v {tab.window}{text[1:]}'
@@ -1503,6 +1532,8 @@ async def main():
     server = await listen(gateway, args.host, args.port, tls)
     gateway.open = args.no_password
     gateway.settings.public, gateway.settings.asks = args.public, not args.no_password
+    if args.public:
+        gateway.files.forget()
     if os.environ.get('WEBNT_AGAIN'):  # who restarted Windows may not have come back
         gateway.left = time.monotonic()
     async with server:
