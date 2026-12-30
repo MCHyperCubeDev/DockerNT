@@ -87,7 +87,7 @@ docker run -d --name dockernt -p 127.0.0.1:8080:8080 -v dockernt:/data \
   -e DOCKERNT_PASSWORD='...' ghcr.io/mchypercubedev/dockernt:1.0.3
 ```
 
-On a cloud platform such as Altare: image `ghcr.io/mchypercubedev/dockernt:1.0.3`, port `8080` (HTTP and WebSocket), data folder `/data` (15 GB), 4 GB of memory, no start command. Set `DOCKERNT_PASSWORD` (12 characters or more, not only digits, at least 6 different ones) and `TZ`, such as `Europe/Berlin`.
+On a cloud platform such as Altare: image `ghcr.io/mchypercubedev/dockernt:1.0.3`, port `8080` (HTTP and WebSocket), data folder `/data` (15 GB), 4 GB of memory, no start command. Set `DOCKERNT_PASSWORD` (12 characters or more, not only digits, at least 6 different ones), `DOCKERNT_ADMIN_PASSWORD` (another one, for changing the settings of a public desktop) and `TZ`, such as `Europe/Berlin`.
 
 [Install in detail](docs/run-x64.md)
 

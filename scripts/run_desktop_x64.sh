@@ -12,7 +12,7 @@ mkdir -p out
 # What the page /settings keeps (web/desktop/settings.py).
 export WEBNT_SETTINGS=$PWD/settings.json
 # The folder whose files the page lists, sends and takes (web/desktop/files.py).
-export WEBNT_FILES=$PWD/rootfs/Users/user/Downloads
+export WEBNT_ROOT=$PWD/rootfs WEBNT_FILES=$PWD/rootfs/Users/user/Downloads
 kernel='' gateway=''
 trap 'kill $kernel $gateway 2>/dev/null || true' EXIT
 # Windows ends with 75 when it is to be restarted (Start, Restart): then both begin again. After a shut down the page stays and
@@ -23,7 +23,7 @@ while :; do
         sleep 0.1
     done
     zone=$(python3 "$here/web/desktop/settings.py" "$WEBNT_SETTINGS" zone) || zone=''
-    env -u WEBNT_PASSWORD -u WEBNT_COOKIE -u WEBNT_TURN_KEY -u WEBNT_TURN -u DOCKERNT_PASSWORD -u DOCKERNT_TURN_KEY -u DOCKERNT_TURN ${zone:+-u POCKETNT_ZONE "TZ=$zone"} ./pocketnt --root rootfs --log out/desktop.log "${WEBNT_LOG:--v}" --no-console --session "$name" > out/desktop.txt 2>&1 < /dev/null &
+    env -u WEBNT_PASSWORD -u WEBNT_ADMIN_PASSWORD -u DOCKERNT_ADMIN_PASSWORD -u WEBNT_COOKIE -u WEBNT_TURN_KEY -u WEBNT_TURN -u DOCKERNT_PASSWORD -u DOCKERNT_TURN_KEY -u DOCKERNT_TURN ${zone:+-u POCKETNT_ZONE "TZ=$zone"} ./pocketnt --root rootfs --log out/desktop.log "${WEBNT_LOG:--v}" --no-console --session "$name" > out/desktop.txt 2>&1 < /dev/null &
     kernel=$!
     for _ in $(seq 100); do
         grep -q "@$name\$" /proc/net/unix && break

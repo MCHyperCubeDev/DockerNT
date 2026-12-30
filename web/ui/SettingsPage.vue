@@ -4,8 +4,12 @@ import {computed, reactive, ref, shallowRef} from 'vue';
 const {webntText: text, webntChinese: chinese} = window;
 const WHY = {
   password: text('That is not the password.', '密码不对。'),
+  own: text('That is not the administrator\'s password. It is what DOCKERNT_ADMIN_PASSWORD says where dockerNT is started, not the password of the desktop.',
+            '管理密码不对。它是启动 dockerNT 时环境变量 DOCKERNT_ADMIN_PASSWORD 的值，不是登录用的桌面密码。'),
   wait: text('Too many tries. Wait a few seconds.', '尝试次数太多，请等几秒再试。'),
-  admin: text('The administrator\'s password needs 8 characters or more, and to be another than that of the desktop.', '管理密码至少 8 位，并且不能和桌面密码相同。'),
+  admin: text('Visitors are given the password of the desktop, so there has to be one for the administrator. Set DOCKERNT_ADMIN_PASSWORD where dockerNT is started, such as the platform\'s console, and deploy again.',
+              '访客会知道桌面密码，所以要先有管理密码。请在启动 dockerNT 的地方（例如云平台的控制台）设置环境变量 DOCKERNT_ADMIN_PASSWORD，再重新部署。'),
+  unfit: text('DOCKERNT_ADMIN_PASSWORD is not taken: it needs 8 characters or more, and to be another than the password of the desktop.', 'DOCKERNT_ADMIN_PASSWORD 没有生效：它至少要有 8 位，并且不能和桌面密码相同。'),
   links: text('The storage has no hard links, which a public desktop needs.', '这里的存储不支持硬链接，无法使用公共模式。'),
   fixed: text('This was turned off where dockerNT is started.', '这一项已在启动 dockerNT 的地方关闭。'),
 };
@@ -23,7 +27,7 @@ const state = shallowRef(null), error = ref(''), restarting = ref(false), restar
 const version = ref(0);  // the switches are made anew when the server has refused what they show
 const zones = shallowRef([]);
 const typed = ref(''), key = ref('');  // the password that who may come in is changed with: typed, and found to be right
-const want = reactive({public: false, minutes: 5, open: false, admin: ''}), applied = ref(false);
+const want = reactive({public: false, minutes: 5, open: false}), applied = ref(false);
 
 async function ask(what, body) {
   const answer = await fetch(`/settings/${what}`, {cache: 'no-store', headers: {'X-WebNT': '1'}, ...body && {method: 'POST', body: JSON.stringify({password: key.value, ...body})}});
@@ -53,7 +57,7 @@ async function change(name, value) {
 }
 function refused(e) {
   if (e.message === 'password') key.value = '';
-  error.value = WHY[e.message] ?? text(`This could not be done: ${e.message}`, `没有成功：${e.message}`);
+  error.value = WHY[e.message === 'password' && state.value?.key === 'own' ? 'own' : e.message] ?? text(`This could not be done: ${e.message}`, `没有成功：${e.message}`);
 }
 async function unlock() {
   error.value = '';
@@ -86,16 +90,15 @@ async function restart() {
   restarting.value = false;
 }
 function as_it_is() {
-  Object.assign(want, {public: state.value.public, minutes: state.value.minutes, open: state.value.public && state.value.open, admin: ''});
+  Object.assign(want, {public: state.value.public, minutes: state.value.minutes, open: state.value.public && state.value.open});
 }
 async function apply() {
-  const {began} = state.value, admin = want.admin;
+  const {began} = state.value;
   restarting.value = true;
   error.value = '';
   applied.value = false;
   try {
-    const now = await (await ask('state', {set: {public: want.public, minutes: want.minutes, open: want.public && want.open, ...admin && {admin}}})).json();
-    if (admin) key.value = admin;
+    const now = await (await ask('state', {set: {public: want.public, minutes: want.minutes, open: want.public && want.open}})).json();
     if (now.again) await again(began, 300);
     else state.value = now;
     as_it_is();
@@ -107,8 +110,8 @@ async function apply() {
 }
 
 const locked = computed(() => !state.value || state.value.public && !key.value);
-const needs_admin = computed(() => want.public && !want.open && !state.value.admin);
-const changed = computed(() => want.admin || want.public !== state.value.public || want.public && (want.minutes !== state.value.minutes || want.open !== state.value.open));
+const needs_admin = computed(() => want.public && !want.open && state.value.admin !== 'set');
+const changed = computed(() => want.public !== state.value.public || want.public && (want.minutes !== state.value.minutes || want.open !== state.value.open));
 const can = name => !locked.value && !state.value.fixed.includes(name);
 const about = (name, what) => state.value?.fixed.includes(name) ? `${what} ${WHY.fixed}` : what;
 
@@ -129,6 +132,8 @@ export {as_it_is, look, state};
 import {Button, ComboBox, InfoBar, NumberBox, PasswordBox, ProgressRing, ScrollViewer, SettingsCard, TextBlock, ToggleSwitch} from 'winuionweb';
 import DirectDialog from './DirectDialog.vue';
 defineProps({Parameter: {type: String, required: true}});  // which: Frame hands it on
+// Browsers would fill in the password of the desktop, which they know from the login.
+const vNotSaved = el => el.querySelectorAll('input').forEach(input => { input.autocomplete = 'new-password'; });
 const leave = ref(), dialog = ref();
 </script>
 
@@ -137,11 +142,11 @@ const leave = ref(), dialog = ref();
     <div class="cards">
       <InfoBar v-if="error" id="error" :IsOpen="true" :IsClosable="false" Severity="Error" :Message="error" />
       <InfoBar v-if="state && !state.key && Parameter !== 'about'" id="shut" :IsOpen="true" :IsClosable="false" Severity="Warning"
-               :Message="text('Visitors know the password of the desktop, and there is none for the administrator yet. Start dockerNT with DOCKERNT_PUBLIC=0 once and set one here.', '访客也知道桌面密码，而管理密码还没有设置。请先用 DOCKERNT_PUBLIC=0 启动一次，再到这里设置。')" />
+               :Message="WHY[state.admin === 'unfit' ? 'unfit' : 'admin']" />
       <form v-else-if="state && !key && (Parameter === 'access' || state.public && Parameter !== 'about')" class="first" @submit.prevent="unlock">
         <SettingsCard id="unlock" :Header="state.key === 'own' ? text('The administrator\'s password', '管理密码') : text('The password of the desktop', '桌面密码')" HeaderIcon="&#xE72E;"
                       :Description="state.public ? text('While this is public, nothing is changed without it', '公共模式下，输入后才能修改设置') : text('Type it to change what is below', '输入后才能修改下面的选项')">
-          <div class="row">
+          <div v-not-saved class="row">
             <PasswordBox v-model:Password="typed" Width="200" />
             <Button Style="AccentButtonStyle" :IsEnabled="!!typed" @Click="unlock">{{ text('Unlock', '解锁') }}</Button>
           </div>
@@ -201,14 +206,15 @@ const leave = ref(), dialog = ref();
                       :Description="text('Can only be turned off for a public desktop. Whoever finds the address can then use Windows and its network.', '只有公共模式能关闭。关闭后，知道网址的人都能使用这个 Windows 和它的网络。')">
           <ToggleSwitch id="asks" :IsOn="!want.public || !want.open" :IsEnabled="!!key && want.public && !restarting" v-bind="on" @update:IsOn="v => want.open = !v" />
         </SettingsCard>
-        <SettingsCard v-if="key" :Header="state.admin ? text('Another administrator\'s password', '更换管理密码') : text('A password for the administrator', '单独的管理密码')" HeaderIcon="&#xE8D7;"
-                      :Description="needs_admin ? text('Needed here: visitors are given that of the desktop. 8 characters or more.', '必须设置，因为访客会知道桌面密码。至少 8 位。') : text('Only for this page, 8 characters or more. Leave it empty to keep it as it is.', '只用于修改设置，至少 8 位。留空则不变。')">
-          <PasswordBox id="admin" v-model:Password="want.admin" Width="200" :IsEnabled="!restarting" />
+        <SettingsCard id="admin" :Header="text('The administrator\'s password', '管理密码')" HeaderIcon="&#xE72E;"
+                      :Description="state.admin === 'unfit' ? WHY.unfit : text('Changes the settings, and opens the desktop too. It is only set where dockerNT is started, as DOCKERNT_ADMIN_PASSWORD.', '用来修改设置，也能登录桌面。只能在启动 dockerNT 的地方用环境变量 DOCKERNT_ADMIN_PASSWORD 设置，这里不能修改。')">
+          <TextBlock :Text="state.admin === 'set' ? text('Set', '已设置') : text('Not set', '未设置')" />
         </SettingsCard>
+        <InfoBar v-if="key && needs_admin" id="needs-admin" :IsOpen="true" :IsClosable="false" Severity="Warning" :Message="WHY[state.admin === 'unfit' ? 'unfit' : 'admin']" />
         <SettingsCard v-if="key" :Header="text('Apply', '应用')" HeaderIcon="&#xE777;"
                       :Description="text('Windows restarts if who may come in changes: programs that are open are closed. When it was public, what visitors have done is undone.', '公共模式的改动会重启 Windows，打开的程序会关闭。如果之前是公共模式，访客的改动会被还原。')">
           <ProgressRing v-if="restarting" :IsActive="true" Width="20" Height="20" MinWidth="20" MinHeight="20" />
-          <Button id="apply" Style="AccentButtonStyle" :IsEnabled="!!changed && !restarting && (!needs_admin || want.admin.length >= 8)" @Click="apply">{{ text('Apply', '应用') }}</Button>
+          <Button id="apply" Style="AccentButtonStyle" :IsEnabled="!!changed && !restarting && !needs_admin" @Click="apply">{{ text('Apply', '应用') }}</Button>
         </SettingsCard>
         <InfoBar v-if="applied && !changed" id="applied" :IsOpen="true" :IsClosable="false" Severity="Success" :Message="text('Done.', '已生效。')" />
         <form ref="leave" method="post" action="/logout" @submit.prevent>

@@ -16,6 +16,7 @@ import json
 import re
 
 from apps import file_of, icon_of, png, programs_in
+from inside import inside
 
 ALLOWED = re.compile(r'x \d{1,10}|O \d{1,10} \d{1,3} \d{1,3}|U (?:[2-9]|1[0-6]) \d{1,19}')
 TELL_ALL = 'U 1 0'          # shell/taskbar.cpp: command
@@ -93,7 +94,7 @@ class Bar:
     @staticmethod
     def shell(file):
         out = {'pins': [], 'tray': [], 'unread': 0}
-        with open(file, encoding='utf-8', errors='replace') as f:
+        with inside(file, 'r', encoding='utf-8', errors='replace') as f:
             for line in f:
                 kind, *rest = line.rstrip('\n').split('\t')
                 if kind == 'pin':

@@ -25,6 +25,7 @@ import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import inside
 import udp
 
 FOLDER = os.environ.get('WEBNT_FILES', '')
@@ -66,6 +67,11 @@ def opened(path, folder=False):
     if not folder and not names:
         raise Refused(400)
     at = os.open(FOLDER, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        inside.check(at)
+    except BaseException:
+        os.close(at)
+        raise
     for i, name in enumerate(names):
         kind = os.O_DIRECTORY if folder or i < len(names) - 1 else os.O_NONBLOCK
         try:

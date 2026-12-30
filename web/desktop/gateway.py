@@ -76,6 +76,7 @@ import direct
 import udp
 from apps import Apps
 from files import FOLDER, Files
+from inside import inside
 from settings import Settings
 
 HERE = Path(__file__).resolve().parent
@@ -1292,7 +1293,8 @@ class Gateway:
             while (lines := await session.lines()) is not None:
                 for line in lines:
                     if line.startswith('s wallpaper '):
-                        return Path(line.partition(' wallpaper ')[2]).read_bytes()
+                        with inside(line.partition(' wallpaper ')[2]) as f:
+                            return f.read()
             return b''
         try:
             session = Session(self.name)
@@ -1325,7 +1327,8 @@ class Gateway:
             to = '/'
         if not await self.may_try():
             return await self.answer(writer, 429, b'Too many tries. Wait a few seconds.')
-        if not hmac.compare_digest(form.get('password', [''])[0].encode(), self.password.encode()):
+        password = form.get('password', [''])[0]
+        if not hmac.compare_digest(password.encode(), self.password.encode()) and not (self.settings.key() == 'own' and self.settings.opens(password)):
             return await self.answer(writer, 303, more=[f'Location: {to}#wrong'])
         # A proxy in front of this may be what has the certificate.
         secure = self.secure or headers.get('x-forwarded-proto', '').partition(',')[0].strip() == 'https'

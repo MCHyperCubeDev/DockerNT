@@ -96,9 +96,10 @@ Windows' time zone, which counts from its next start on, and a button for that. 
 `settings.json` beside Windows. *Save mobile data* is of the browser alone. *Send drawing commands* is an experiment and off at first: text, colours and what moves in ordinary windows then go to the browser as commands where that is less than pictures. What `DOCKERNT_UDP=0`, `DOCKERNT_GPU=0` or `DOCKERNT_COMMANDS=0` turns off cannot be turned on there.
 
 Under *Access* the desktop is made public, see below, with the minutes until it goes back and whether visitors need the password. This takes the password
-of the desktop once more, or one of its own if you set one there; it has to be set when visitors are given that of the desktop. While the desktop is
+of the desktop once more, or the administrator's, `DOCKERNT_ADMIN_PASSWORD`, if there is one; there has to be one when visitors are given that of the
+desktop. It is only set where dockerNT is started, not on the page, and opens the login page, too. One that was set on the page, up to 1.0.3, is not taken any more. While the desktop is
 public, nothing on the page is changed without it. *Apply* starts Windows again. What is set there counts from then on, whatever the environment says, but
-`DOCKERNT_PUBLIC=0` always turns it off. Who has forgotten the password of its own starts once with that, and sets another with the desktop's.
+`DOCKERNT_PUBLIC=0` always turns it off.
 
 ## The graphics card
 
@@ -145,6 +146,7 @@ then on. Of the sources a platform has `download` and an uploaded file.
 | Storage | `/data`, 15 GB: 12 GB while it installs, 7 GB afterwards |
 | Memory | 4 GB |
 | `DOCKERNT_PASSWORD` | the page's password: 12 characters or more, not only digits, 6 different ones; without it one is made up and written to the log |
+| `DOCKERNT_ADMIN_PASSWORD` | the administrator's, for the page of the settings: 8 characters or more, and not the one above. Needed for a public desktop that asks for the password |
 | `TZ` | the time zone, such as `Asia/Shanghai`; without it UTC |
 | `DOCKERNT_GPU` | `0`: the processor always draws |
 | `DOCKERNT_UDP` | `0`: the desktop goes over TCP only |
@@ -157,7 +159,7 @@ then on. Of the sources a platform has `download` and an uploaded file.
 | `DOCKERNT_TURN_GB` | after how many GB in a month the relay is not used any more, 950 if nothing is said |
 | `DOCKERNT_ADDRESS` | the page's address, only if the log says that a proxy hides it |
 
-`dockernt.sh` and `dockernt.cmd` hand on `DOCKERNT_GPU`, `DOCKERNT_UDP`, `DOCKERNT_COMMANDS`, `DOCKERNT_PUBLIC`, `DOCKERNT_PUBLIC_MINUTES`,
+`dockernt.sh` and `dockernt.cmd` hand on `DOCKERNT_ADMIN_PASSWORD`, `DOCKERNT_GPU`, `DOCKERNT_UDP`, `DOCKERNT_COMMANDS`, `DOCKERNT_PUBLIC`, `DOCKERNT_PUBLIC_MINUTES`,
 `DOCKERNT_NO_PASSWORD` and those of the relay from where they are started: `DOCKERNT_PUBLIC=1 ./dockernt.sh`, or `set DOCKERNT_PUBLIC=1` and then `dockernt.cmd` in the same window.
 
 From many mobile networks UDP only gets through with a relay. Without one the desktop goes over TCP there. Cloudflare's is free up to 1000 GB a month and

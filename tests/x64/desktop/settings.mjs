@@ -4,6 +4,7 @@
 import {execFileSync, spawn} from 'node:child_process';
 import {createRequire} from 'node:module';
 import {strict as assert} from 'node:assert';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -65,7 +66,7 @@ try {
   for (const bad of ['', '[]', '{}', '{"set":[]}', '{"set":{"udp":0}}', '{"set":{"zone":"../../etc/passwd"}}', '{"set":{"zone":["Asia/Tokyo"]}}', '{"set":{"udp":false,"x":"x"}}']) assert.equal(await post(bad), 400, bad);
   const visitors = {public: true, minutes: 7, open: true};
   for (const wrong of [undefined, '', 'another one', 5]) assert.equal(await set(visitors, wrong), 403);
-  for (const bad of [{public: true}, {...visitors, minutes: 0}, {...visitors, minutes: true}, {...visitors, open: false}, {...visitors, open: false, admin: 'a password'}, {admin: 'short'}, {admin: {salt: '', hash: ''}}]) {
+  for (const bad of [{public: true}, {...visitors, minutes: 0}, {...visitors, minutes: true}, {...visitors, open: false}, {admin: 'one of its own'}, {...visitors, admin: true}]) {
     assert.equal(await set(bad, 'a password'), 400, JSON.stringify(bad));
     await new Promise(r => setTimeout(r, 1000));  // one try a second
   }
@@ -156,24 +157,45 @@ try {
   // With the password for visitors there has to be one of its own.
   await flip('asks');
   assert.equal(await page.locator('#apply:is(:disabled, .is-disabled, [aria-disabled=true])').count(), 1);
-  await type('#admin', 'only for me');
+  await page.waitForSelector('#needs-admin');
+  assert.equal(await page.locator('#admin input').count(), 0, 'it can be set here');
+  await picture('needs-admin');
+  const own = {WEBNT_ADMIN_PASSWORD: 'only for me'};
+  await serve(own, '--public', '300', '--no-password');
+  await page.reload();
+  await page.waitForSelector('#unlock');
+  assert.equal(await page.locator('#unlock input').getAttribute('autocomplete'), 'new-password');
+  await type('#unlock', 'a password');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('#error');
+  await new Promise(r => setTimeout(r, 1000));
+  await type('#unlock', 'only for me');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('#apply');
+  await flip('asks');
   await picture('admin');
   const over = new Promise(r => gateway.on('exit', r));
   await page.click('#apply');
   assert.equal(await over, 77);
   assert.equal(access(), '1 5 0');
   assert.ok(!fs.readFileSync(file, 'utf8').includes('only for me'));
-  await serve({}, '--public', '300');
+  await serve(own, '--public', '300');
   await page.waitForSelector('#applied', {timeout: 20000});
   assert.equal(await set({udp: true}, 'a password'), 403);
   await new Promise(r => setTimeout(r, 1000));
   assert.equal(await set({udp: true}, 'only for me'), 200);
+  const login = password => fetch(`${url}login`, {method: 'POST', body: new URLSearchParams({password, to: '/'}), redirect: 'manual'}).then(r => !!r.headers.get('set-cookie'));
+  for (const [password, right] of [['a password', true], ['only for me', true], ['neither', false]]) {
+    await new Promise(r => setTimeout(r, 1000));
+    assert.equal(await login(password), right, `the login with "${password}"`);
+  }
+  console.log('ok      the login takes either password');
   await flip('is-public');
   const off = new Promise(r => gateway.on('exit', r));
   await page.click('#apply');
   assert.equal(await off, 77);
   assert.equal(access().split(' ')[0], '0');
-  await serve();
+  await serve(own);
   await page.waitForSelector('#applied', {timeout: 20000});
   console.log('ok      with a password of its own, and not public again');
   await open('关于');
@@ -217,11 +239,25 @@ try {
   await page.goto(`${url}settings#access`);
   await page.reload();
   await page.waitForSelector('#shut');
-  fs.writeFileSync(file, JSON.stringify({admin: {salt: 'a', hash: 'forgotten'}}));
+  await picture('shut');
+  // One that was set on the page, up to 1.0.3, is not taken any more, and that of the desktop does not take its place while it is public.
+  const old = {salt: 'a', hash: crypto.scryptSync('the old one', 'a', 64, {N: 1 << 14, r: 8, p: 1}).toString('hex')};
+  const tries = async (what, ...passwords) => { for (const p of passwords) { await new Promise(r => setTimeout(r, 1000)); assert.equal(await set({udp: true}, p), 403, `${what}: ${p}`); } };
+  for (const options of [['--public', '300'], ['--public', '300', '--no-password']]) {
+    fs.writeFileSync(file, JSON.stringify({admin: old}));
+    await serve({}, ...options);
+    await tries('an old one', 'the old one', 'a password');
+  }
+  // Nor is one that visitors know, or that is easily found.
+  for (const unfit of ['a password', 'short']) {
+    await serve({WEBNT_ADMIN_PASSWORD: unfit}, '--public', '300');
+    await tries('unfit', unfit, 'a password');
+  }
   await serve({WEBNT_PUBLIC: '0'});
   assert.equal(await set(visitors, 'a password'), 403);  // it stays off
   await new Promise(r => setTimeout(r, 1000));
-  assert.equal(await set({admin: 'a new one'}, 'a password'), 200);
+  assert.equal(await set({public: false, minutes: 5, open: false}, 'a password'), 200);
+  assert.ok(!('admin' in kept()));
   console.log('ok      what is said where it is started');
 
   // The desktop's page has the library's ring while it connects again.

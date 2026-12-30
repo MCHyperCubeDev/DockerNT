@@ -2,6 +2,7 @@
 #include "image.hpp"
 
 #include <dirent.h>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/inotify.h>
 #include <sys/statfs.h>
@@ -15,7 +16,29 @@
 namespace pn {
 
 static std::string g_root;
+static std::vector<std::string> g_kept_in;  // where the drives really are; empty where a drive has all of the host
 static std::vector<Volume> g_volumes = {{u'C', 3, "", u"Windows", false, true}, {u'Z', 9, "", u"Android", false, true}};
+
+// Where a path leads on the host, all links followed; empty if nothing is there.
+static std::string real_path(const std::string& path) {
+    const int fd = ::open(path.empty() ? "/" : path.c_str(), O_PATH | O_CLOEXEC);
+    if (fd < 0) return {};
+    char at[32], real[4096];
+    snprintf(at, sizeof at, "/proc/self/fd/%d", fd);
+    const ssize_t n = readlink(at, real, sizeof real);
+    ::close(fd);
+    return n > 0 && n < static_cast<ssize_t>(sizeof real) ? std::string(real, static_cast<size_t>(n)) : std::string("?");
+}
+
+// Whether what is there is on one of the drives.
+static bool on_a_drive(const std::string& path) {
+    if (g_kept_in.empty()) return true;
+    const std::string real = real_path(path);
+    if (real.empty()) return true;
+    for (const std::string& root : g_kept_in)
+        if (real.compare(0, root.size(), root) == 0 && (real.size() == root.size() || real[root.size()] == '/')) return true;
+    return false;
+}
 
 void fs_init(const std::string& root) {
     g_root = root;
@@ -26,6 +49,7 @@ void fs_init(const std::string& root) {
     g_volumes.back().host = g_root;
     g_volumes.back().label = u"dockerNT root";
     g_volumes.back().listed = false;
+    g_kept_in = {real_path(g_root)};
 #else
     if (access("/", R_OK) != 0) g_volumes.back().listed = false;  // an app may not look there
 #endif
@@ -50,6 +74,7 @@ bool add_drive(const std::string& spec, bool optical) {
         if (o.letter == v.letter) return false;
         if (o.letter == u'Z' && !optical) o.listed = false;
     }
+    if (!g_kept_in.empty()) g_kept_in.push_back(real_path(v.host));
     g_volumes.insert(g_volumes.end() - 1, v);  // Z: has everything, and comes last
     return true;
 }
@@ -347,6 +372,7 @@ NTSTATUS resolve_nt_path(const std::u16string& nt_in, ResolvedPath& out, struct 
             }
             std::string real;
             if (!have_parent || !find_entry(dir, parent, name, real)) {
+                if (have_parent && !on_a_drive(dir)) return st::OBJECT_PATH_NOT_FOUND;
                 out.host = std::move(cur);
                 out.parent_exists = k + 1 == comps.size();
                 return out.parent_exists ? st::SUCCESS : st::OBJECT_PATH_NOT_FOUND;
@@ -356,9 +382,11 @@ NTSTATUS resolve_nt_path(const std::u16string& nt_in, ResolvedPath& out, struct 
             if (k + 1 == comps.size()) found = lstat(cur.c_str(), &sb) == 0;
         }
     }
+    if (comps.size() > 1 && !on_a_drive(cur.substr(0, cur.rfind('/')))) return st::OBJECT_PATH_NOT_FOUND;
     Link link;
-    out.link = found && S_ISLNK(sb.st_mode) && read_link(cur, link);
-    out.exists = (found && !S_ISLNK(sb.st_mode)) || stat(cur.c_str(), &sb) == 0;
+    const bool linked = found && S_ISLNK(sb.st_mode);
+    out.link = linked && read_link(cur, link);
+    out.exists = (found && !linked) || (stat(cur.c_str(), &sb) == 0 && (!linked || on_a_drive(cur)));
     auto redirect = [&](const std::string& ours) {
         struct stat replacement;
         if (stat(ours.c_str(), &replacement) == 0) {

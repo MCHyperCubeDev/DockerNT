@@ -21,7 +21,7 @@ function Docker-Quietly { $ErrorActionPreference = 'Continue'; & docker @args 2>
 # Nothing the containers do needs a privilege. Docker's own filter of system calls stays on.
 $limits = '--user', '1000:1000', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges'
 # What entry.sh takes from the environment, where it is set in ours: set DOCKERNT_PUBLIC=1, then dockernt.
-$settings = 'DOCKERNT_PUBLIC', 'DOCKERNT_PUBLIC_MINUTES', 'DOCKERNT_NO_PASSWORD', 'DOCKERNT_GPU', 'DOCKERNT_UDP', 'DOCKERNT_COMMANDS',
+$settings = 'DOCKERNT_ADMIN_PASSWORD', 'DOCKERNT_PUBLIC', 'DOCKERNT_PUBLIC_MINUTES', 'DOCKERNT_NO_PASSWORD', 'DOCKERNT_GPU', 'DOCKERNT_UDP', 'DOCKERNT_COMMANDS',
     'DOCKERNT_TURN_KEY_ID', 'DOCKERNT_TURN_KEY', 'DOCKERNT_TURN', 'DOCKERNT_TURN_GB'
 
 function Test-Docker {
