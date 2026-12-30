@@ -1028,9 +1028,13 @@ struct Ready {
     u32 pipeline = 0;
     Variant *vs = nullptr, *ps = nullptr;
     PipelineKey key;
-    u32 slots[8];              // of Direct3D, for each vertex buffer; 32 is nought
+    u32 slots[8];              // of Direct3D, for each vertex buffer; 32 is nought; kPacked and more: what pack_vertices puts together
+    struct Part { u32 element, offset; };
+    std::vector<Part> packed[2];  // of the vertices, and of the instances
     u32 buffers = 0, needed = 0;  // needed: those with something in them
 } g_ready;
+
+constexpr u32 kPacked = 33;
 
 // Finds the shaders. What depends on what is bound, such as the layouts, comes after.
 bool prepare(bool indexed) {
@@ -1040,6 +1044,7 @@ bool prepare(bool indexed) {
     memset(&k, 0, sizeof k);
     r.vs = r.ps = nullptr;
     r.buffers = r.needed = 0;
+    r.packed[0].clear(), r.packed[1].clear();
     Shader *vs = g_shaders.get(x.stage[1].shader), *ps = g_shaders.get(x.stage[0].shader), *gs = g_shaders.get(x.stage[2].shader);
     if (!vs) return false;
     if (gs && (gs->stage == dxbc::Stage::Geometry || gs->streams)) return once("geometry shaders and stream output are not there yet"), false;
@@ -1122,12 +1127,44 @@ bool prepare(bool indexed) {
     if (!r.vs) return false;
     k.module[0] = r.vs->module, k.module[1] = r.ps ? r.ps->module : 0;
 
+    // WebGPU has eight vertex buffers and Direct3D 32, of which ANGLE uses one for each attribute. When they are too many, those of
+    // the instances become one, or those of the vertices, or both.
+    bool pack[2] = {};
+    if (l) {
+        std::set<std::pair<u32, u32>> used[2];
+        u32 seen = 0;
+        for (auto& e : l->elements) {
+            if (e.reg >= 32 || !format_of(e.format).vertex || !(r.vs->info.inputs >> e.reg & 1) || (seen >> e.reg & 1)) continue;
+            seen |= 1u << e.reg;
+            auto& b = x.vertex[e.slot & 31];
+            const bool there = g_buffers.get(b.buffer);
+            used[e.per_instance != 0].insert({there ? e.slot & 31 : 32, there && !(e.per_instance && !e.step) ? b.stride : 0});
+        }
+        const size_t of_vertices = used[0].size(), of_instances = used[1].size();
+        if (of_vertices + of_instances > 8) {
+            pack[1] = of_instances > 1 && of_vertices < 8;
+            pack[0] = !pack[1] || of_vertices + 1 > 8;
+            if (pack[0] && of_instances + 1 > 8) pack[1] = true;
+        }
+    }
     u32 covered = 0;
     if (l)
         for (auto& e : l->elements) {
             Format f = format_of(e.format);
             if (e.reg >= 32 || !f.vertex || !(r.vs->info.inputs >> e.reg & 1) || (covered >> e.reg & 1)) continue;
             covered |= 1u << e.reg;
+            const u32 kind = e.per_instance != 0;
+            if (pack[kind]) {
+                auto& parts = r.packed[kind];
+                u32 at = 0;
+                while (at < r.buffers && r.slots[at] != kPacked + kind) ++at;
+                if (at == r.buffers) r.slots[at] = kPacked + kind, k.stride[at] = 0, ++r.buffers;
+                parts.push_back({u32(&e - l->elements.data()), k.stride[at]});
+                u32* to = k.element[k.elements++];
+                to[0] = wgsl::location(r.vs->info.inputs, e.reg), to[1] = at, to[2] = k.stride[at], to[3] = name_number(f.vertex), to[4] = kind;
+                k.stride[at] += (f.bytes + 3) & ~3u;
+                continue;
+            }
             auto& b = x.vertex[e.slot & 31];
             const bool there = g_buffers.get(b.buffer);
             const u32 stride = there && !(e.per_instance && !e.step) ? b.stride : 0, slot = there ? e.slot & 31 : 32, offset = there ? e.offset : 0;
@@ -1230,6 +1267,70 @@ void step_instances(const Call& c) {
     }
 }
 
+// Whether the program's memory has what is in this part of a buffer: else only the browser has it.
+bool readable(Buffer* b, u32 offset, u32 size) {
+    if (b->own || !b->at.arena) return false;
+    bool here = true;
+    grains({b->at.arena, b->at.offset + offset}, size, [&](u8& g) { here &= !(g & 1); });
+    if (here) settle({b->at.arena, b->at.offset + offset}, size);
+    return here;
+}
+
+// Puts what a draw needs of several vertex buffers into one. 0: it cannot.
+u32 pack_vertices(const Call& c, u32 kind, u32 stride) {
+    auto& x = *g_ctx;
+    auto& layout = *g_layouts.get(x.layout);
+    if (c.args) return once("a draw with counts from a buffer, of more than 8 vertex buffers"), 0;
+    u64 first = c.first, end = u64(c.first) + c.count;
+    if (kind) first = c.first_instance, end = first + c.instances;
+    else if (c.indexed) {
+        Buffer* b = g_buffers.get(x.index);
+        const u32 size = x.index_format == 42 ? 4 : 2;
+        const u64 at_first = u64(x.index_offset) + u64(c.first) * size, bytes = u64(c.count) * size;
+        if (at_first + bytes > b->size || !readable(b, u32(at_first), u32(bytes))) return once("indices of more than 8 vertex buffers that only the browser has"), 0;
+        const u8* p = at(b->at) + at_first;
+        int64_t low = INT64_MAX, high = -1;
+        for (u32 i = 0; i < c.count; ++i) {
+            u32 v = 0;
+            memcpy(&v, p + size_t(i) * size, size);
+            if (v == (size == 4 ? ~0u : 0xFFFFu) && (x.topology == 3 || x.topology == 5)) continue;  // it cuts a strip
+            low = std::min(low, int64_t(v) + c.base), high = std::max(high, int64_t(v) + c.base);
+        }
+        if (high < low || low < 0) return 0;
+        first = u64(low), end = u64(high) + 1;
+    }
+    if (end * stride > (16u << 20)) return once("too much of more than 8 vertex buffers"), 0;
+    std::string data(size_t(end * stride), '\0');
+    struct Copy { Where from; u32 to, size; };
+    std::vector<Copy> copies;  // of what only the browser has
+    for (auto& part : g_ready.packed[kind]) {
+        auto& e = layout.elements[part.element];
+        auto& v = x.vertex[e.slot & 31];
+        Buffer* b = g_buffers.get(v.buffer);
+        if (!b) continue;
+        const u32 bytes = format_of(e.format).bytes;
+        auto from = [&](u64 i) { return u64(v.offset) + e.offset + (!kind ? i : e.step ? c.first_instance + (i - first) / e.step : 0) * v.stride; };
+        const u64 low = from(first), high = std::min<u64>(from(end - 1) + bytes, b->size);
+        if (low >= high) continue;
+        const bool here = readable(b, u32(low), u32(high - low));
+        if (!here && copies.size() + (end - first) > 65536) return once("too much of more than 8 vertex buffers that only the browser has"), 0;
+        for (u64 i = first; i < end; ++i) {
+            const u64 f = from(i);
+            if (f + bytes > b->size) continue;  // nought, as Direct3D has it
+            if (here) memcpy(&data[size_t(i * stride + part.offset)], at(b->at) + f, bytes);
+            else {
+                Where w = where(b, u32(f));
+                if ((w.offset & 3) || (bytes & 3)) return once("vertices that only the browser has, at odd places"), 0;
+                copies.push_back({w, u32(i * stride + part.offset), bytes});
+            }
+        }
+    }
+    if (!copies.empty()) outside();
+    const u32 id = data_buffer(data.data(), data.size(), 8 | 32);
+    for (auto& o : copies) g_out.put(To::CopyBuffer, {o.from.buffer, o.from.offset, id, o.to, o.size});
+    return id;
+}
+
 void draw_once(const Call& c) {
     auto& x = *g_ctx;
     if (!prepare(c.indexed)) return;
@@ -1253,7 +1354,10 @@ void draw_once(const Call& c) {
                 per_instance = r.key.element[e][4];
             }
         Where w;
-        if (r.slots[i] < 32) {
+        if (r.slots[i] >= kPacked) {
+            w = {pack_vertices(c, r.slots[i] - kPacked, r.key.stride[i]), 0};
+            if (!w.buffer) return;
+        } else if (r.slots[i] < 32) {
             auto& b = x.vertex[r.slots[i]];
             w = where(g_buffers.get(b.buffer), b.offset);
             for (auto& s : g_stepped)

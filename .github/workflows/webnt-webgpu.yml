@@ -84,3 +84,6 @@ jobs:
       - name: WebGL after the GPU was lost
         if: ${{ !cancelled() }}
         run: timeout 900 ./scripts/test_webgpu_x64.sh --webgl pnt build/browser-tool
+      - name: In the browser
+        if: ${{ !cancelled() }}
+        run: timeout 600 ./scripts/test_webgpu_x64.sh --live pnt build/browser-tool

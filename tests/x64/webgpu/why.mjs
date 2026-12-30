@@ -34,10 +34,24 @@ try {
   });
   tab.on('console', m => say('console', m.text().slice(0, 300)));
   tab.on('pageerror', e => say('error', String(e).slice(0, 300)));
+  await inside.addInitScript(() => {
+    const seen = window.__seen = {};
+    const plain = v => typeof v === 'object' && v ? `${v.constructor?.name} ${v.width ?? ''}x${v.height ?? ''} ${v.id ?? ''}` : typeof v === 'number' ? Math.round(v * 100) / 100 : String(v).slice(0, 40);
+    for (const T of [CanvasRenderingContext2D, OffscreenCanvasRenderingContext2D, WebGLRenderingContext, WebGL2RenderingContext]) for (const k of Object.getOwnPropertyNames(T.prototype)) {
+      const d = Object.getOwnPropertyDescriptor(T.prototype, k);
+      if (typeof d.value !== 'function') continue;
+      T.prototype[k] = function (...a) {
+        const id = `${T.name.replace('RenderingContext', '')}.${k} on ${this.canvas?.id || '?'} ${this.canvas?.width}x${this.canvas?.height}`, s = seen[id] ??= {n: 0, last: []};
+        ++s.n, s.last = [a.map(plain).join(', ') + (this.globalCompositeOperation ? ` (${this.globalCompositeOperation} ${this.globalAlpha} ${String(this.fillStyle).slice(0, 20)} ${this.filter})` : ''), ...s.last].slice(0, 2);
+        return d.value.apply(this, a);
+      };
+    }
+  });
   for (const [name, url] of [['ufo', 'https://testufo.com/'], ['minecraft', 'https://classic.minecraft.net/']]) try {
     await tab.goto(url, {timeout: 60000, waitUntil: 'domcontentloaded'}).catch(e => say(name, e.message.slice(0, 200)));
     await wait(15000);
     say(name, await facts());
+    say(name, 'calls', JSON.stringify(await tab.evaluate(() => window.__seen)).slice(0, 9000));
     say(name, 'text', (await tab.evaluate(() => document.body.innerText)).replace(/\s+/g, ' ').slice(0, 1500));
     say(name, 'canvases', await tab.evaluate(() => JSON.stringify([...document.querySelectorAll('canvas')].map(c => {
       const r = c.getBoundingClientRect(), g = c.getContext('2d'), o = {id: c.id, size: [c.width, c.height], at: [r.x, r.y, r.width, r.height].map(Math.round), how: g?.getContextAttributes?.() ?? 'not 2d', style: c.style.cssText};

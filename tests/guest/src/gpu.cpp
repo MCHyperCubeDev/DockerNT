@@ -305,6 +305,59 @@ static void instances(Dev& v, Out&) {
     v.c->RSSetState(rs);
     v.c->DrawIndexedInstanced(6, 14, 1, 1, 2);
 }
+// Eleven vertex buffers, as ANGLE has one for each attribute: some that the program writes, one that the GPU has copied, and one with
+// a step for two instances. WebGPU has eight.
+static void many(Dev& v, Out&) {
+    static const char x[] = "V lots(float2 p : A0, float2 q : A1, float r : A2, float g : A3, float2 at : A4, float2 size : A5, float4 c : A6, float4 d : A7, float2 e : A8, float2 f : A9, float2 h : A10) {"
+        " V o; o.p = float4((p + q) * size + at + e + f * r + h * g, 0, 1); o.t = p; o.c = float4(c.rgb * (1 - r * .5) + d.rgb * g, 1); return o; }";
+    ID3DBlob* b = compile(x, "lots", "vs_5_0");
+    D3D11_INPUT_ELEMENT_DESC e[11];
+    static const DXGI_FORMAT formats[] = {DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R16G16_SNORM, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R32G32_FLOAT,
+                                          DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R16G16_SNORM, DXGI_FORMAT_R32G32_FLOAT};
+    static const UINT sizes[] = {8, 4, 4, 4, 8, 8, 4, 16, 8, 4, 8};
+    for (UINT i = 0; i < 11; ++i) e[i] = {"A", i, formats[i], i, 0, i < 4 ? D3D11_INPUT_PER_VERTEX_DATA : D3D11_INPUT_PER_INSTANCE_DATA, i < 4 ? 0u : i == 6 ? 2u : 1u};
+    ID3D11InputLayout* l = 0;
+    CK(v.d->CreateInputLayout(e, 11, b->GetBufferPointer(), b->GetBufferSize(), &l));
+    v.c->IASetInputLayout(l);
+    shaders(v, x, "lots", "color");
+    static float f[11][64];
+    static short s[2][32];
+    static unsigned colors[16];
+    static const float corner[6][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 0}, {1, 1}, {0, 1}};
+    for (int i = 0; i < 6; ++i) {
+        f[0][2 * i] = corner[i][0], f[0][2 * i + 1] = corner[i][1];
+        s[0][2 * i] = short(i * 700), s[0][2 * i + 1] = short(-i * 500);
+        f[2][i] = i / 6.f, f[3][i] = 1 - i / 6.f;
+    }
+    for (int i = 0; i < 12; ++i) {
+        f[4][2 * i] = -.9f + .45f * (i % 4), f[4][2 * i + 1] = -.8f + .55f * (i / 4);
+        f[5][2 * i] = .2f + .01f * i, f[5][2 * i + 1] = .35f - .01f * i;
+        colors[i] = 0xFF000000 | 0x130B1F * (i + 1);
+        for (int k = 0; k < 4; ++k) f[7][4 * i + k] = (i + k) % 5 / 8.f;
+        f[8][2 * i] = .01f * (i % 3), f[8][2 * i + 1] = 0;
+        s[1][2 * i] = short(900 * (i % 2)), s[1][2 * i + 1] = 300;
+        f[10][2 * i] = 0, f[10][2 * i + 1] = .02f * (i % 2);
+    }
+    ID3D11Buffer* p[11];
+    UINT zero[11] = {};
+    for (int i = 0; i < 11; ++i) {
+        const void* from = i == 1 ? (void*)s[0] : i == 9 ? (void*)s[1] : i == 6 ? (void*)colors : (void*)f[i];
+        p[i] = buffer(v, from, 12 * sizes[i], D3D11_BIND_VERTEX_BUFFER);
+    }
+    ID3D11Buffer* copied = buffer(v, 0, 12 * sizes[5], D3D11_BIND_VERTEX_BUFFER);
+    v.c->CopyResource(copied, p[5]);
+    p[5] = copied;
+    v.c->IASetVertexBuffers(0, 11, p, sizes, zero);
+    D3D11_RASTERIZER_DESC r = {D3D11_FILL_SOLID, D3D11_CULL_NONE};
+    r.DepthClipEnable = TRUE;
+    ID3D11RasterizerState* rs = 0;
+    CK(v.d->CreateRasterizerState(&r, &rs));
+    v.c->RSSetState(rs);
+    v.c->DrawInstanced(6, 5, 0, 0);
+    static const unsigned short index[] = {9, 0, 1, 2, 3, 4, 5};
+    v.c->IASetIndexBuffer(buffer(v, index, sizeof index, D3D11_BIND_INDEX_BUFFER), DXGI_FORMAT_R16_UINT, 0);
+    v.c->DrawIndexedInstanced(6, 7, 1, 0, 5);
+}
 static void raster(Dev& v, Out&) {
     D3D11_RASTERIZER_DESC r = {D3D11_FILL_SOLID, D3D11_CULL_BACK, TRUE, 0, 0, 0, TRUE, TRUE};
     ID3D11RasterizerState* rs = 0;
@@ -746,7 +799,7 @@ static const struct {
     {"gradient", gradient, 2, 40}, {"point", point, 1, 0}, {"linear", linear, 3, 0}, {"border", border, 1, 0}, {"srgb", srgb, 2, 0}, {"load", load, 1, 0}, {"gather", gather, 1, 0}, {"mips", mips, 3, 0},
     {"BC1", blocks<DXGI_FORMAT_BC1_UNORM, 8>, 4, 0}, {"BC3", blocks<DXGI_FORMAT_BC3_UNORM, 16>, 4, 0}, {"BC5", blocks<DXGI_FORMAT_BC5_UNORM, 16>, 4, 0}, {"BC6H", blocks<DXGI_FORMAT_BC6H_UF16, 16>, 1, 0}, {"BC7", blocks<DXGI_FORMAT_BC7_UNORM, 16>, 1, 0},
     {"depth", depth, 2, 60}, {"stencil", stencil, 2, 60}, {"depth read", depth_read, 2, 60}, {"alpha", alpha, 2, 60}, {"factor", factor, 2, 60}, {"subtract", subtract, 2, 60}, {"mask", mask, 2, 60}, {"dual source", dual, 2, 0},
-    {"multisample", multisample, 6, 200}, {"instances", instances, 1, 0}, {"raster", raster, 2, 60}, {"strip", strip, 2, 60}, {"geometry", geometry, 1, 60}, {"tessellation", tessellation, 4, 200},
+    {"multisample", multisample, 6, 200}, {"instances", instances, 1, 0}, {"many buffers", many, 2, 100}, {"raster", raster, 2, 60}, {"strip", strip, 2, 60}, {"geometry", geometry, 1, 60}, {"tessellation", tessellation, 4, 200},
     {"compute", compute, 1, 0}, {"append", append, 1, 0}, {"indirect", indirect, 2, 60}, {"stream output", stream, 2, 60}, {"queries", queries, 1, 0}, {"dynamic", dynamic, 1, 60}, {"copies", copies, 1, 0},
     {"cube", cube, 1, 60}, {"volume", volume, 3, 0}, {"layers", layers, 1, 0}, {"targets", targets, 1, 0}, {"buffers", buffers, 1, 0}, {"large buffer", large_buffer, 1, 0}, {"arithmetic", arithmetic, 2, 40}, {"deferred", deferred, 2, 60}, {"video", video, 1, 0}, {"again", again, 1, 0},
     {"passed on", passed, 1, 0}, {"cleared", cleared, 1, 0},
