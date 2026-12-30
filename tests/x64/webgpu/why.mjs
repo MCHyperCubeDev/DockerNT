@@ -13,12 +13,12 @@ const browser = await chromium.launch({channel: 'chromium', args: [
   '--use-gl=angle', '--use-angle=swiftshader', '--use-vulkan=swiftshader', '--use-webgpu-adapter=swiftshader', '--enable-features=Vulkan',
   '--enable-unsafe-webgpu', '--enable-unsafe-swiftshader', '--disable-dev-shm-usage']});
 try {
-  const context = await browser.newContext({viewport: {width: 412, height: 760}, deviceScaleFactor: 1.5, isMobile: true, hasTouch: true});
+  const context = await browser.newContext({viewport: {width: 1100, height: 900}});
   await context.addCookies([{name: 'webnt', value: cookie, url: address}]);
   const page = await context.newPage();
   await page.goto(`${address}?gpu=any`);
   await page.waitForFunction(() => Number(document.documentElement.dataset.pictures) > 0, null, {timeout: 60000});
-  spawnSync('python3', [path.join(root, 'scripts/desktop_picture.py'), 'test', path.join(dir, 'out/why.png'), '--size', '618x1140', '--settle', '0', '--wait', '1', '--run',
+  spawnSync('python3', [path.join(root, 'scripts/desktop_picture.py'), 'test', path.join(dir, 'out/why.png'), '--size', '1100x900', '--settle', '0', '--wait', '1', '--run',
     ['C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', '--no-first-run', '--no-default-browser-check', '--start-maximized', '--remote-debugging-port=9333', '--user-data-dir=C:\\Users\\Public\\why', 'about:blank'].join('\t')], {stdio: 'ignore'});
   let edge;
   for (let i = 0; i < 60 && !edge; ++i) edge = await chromium.connectOverCDP('http://127.0.0.1:9333', {timeout: 10000}).catch(e => { i % 10 || say(String(e.message).slice(0, 200)); return wait(1000); });
@@ -64,7 +64,7 @@ try {
     say(name, 'layers', await layers());
     await picture(`${name}_seen`, page);
     await picture(`${name}_inside`, tab);
-    await tab.mouse.move(300, 700), await tab.mouse.wheel(0, -600);
+    await tab.mouse.move(700, 500), await tab.mouse.wheel(0, -600);
     await wait(8000);
     await picture(`${name}_nearer`, page);
   } catch (e) { say(name, String(e).slice(0, 400)); }

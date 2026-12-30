@@ -382,6 +382,7 @@ struct Variant {
     wgsl::Key key;
     wgsl::Info info;
     u32 module = 0, number = 0;
+    std::string piece;            // of WGSL, for the vertex shader: a geometry shader's
     bool failed = false;
     std::map<u64, u32> layouts;  // by which of the slots cannot be filtered
 };
@@ -459,7 +460,7 @@ std::unordered_map<u32, std::unique_ptr<Context>> g_contexts;
 Context* g_ctx;
 
 struct PipelineKey {
-    u32 module[2], layout[2];
+    u32 module[2], layout[3];
     u32 topology, index_format;
     BlendTarget blend[8];
     u32 color[8], deep, samples, coverage, mask, fixed_depth;
@@ -485,8 +486,8 @@ u32 name_number(const std::string& s) {
 struct Recorded {
     bool pass = false, dirty = true;  // dirty: the pipeline has to be looked for
     u32 pipeline = 0, width = 0, height = 0;
-    u32 group[2] = {};
-    std::vector<u32> offsets[2];
+    u32 group[3] = {};
+    std::vector<u32> offsets[3];
     u32 vertex[8][2] = {}, index[3] = {};
     bool viewport = false;
     int query = -1;                   // the slot of the count that is under way
@@ -676,7 +677,7 @@ void find_slots(Shader& s) {
     }
 }
 
-Variant* variant(Shader& s, const wgsl::Key& key) {
+Variant* variant(Shader& s, const wgsl::Key& key, const Variant* geometry = nullptr) {
     for (auto& v : s.variants)
         if (v->key == key) return v->failed ? nullptr : v.get();
     static u32 number = 0;
@@ -685,12 +686,14 @@ Variant* variant(Shader& s, const wgsl::Key& key) {
     v.key = key;
     v.number = ++number;
     std::string code, error;
-    if (!wgsl::translate(s.code.data(), u32(s.code.size()), key, code, v.info, error)) {
+    const wgsl::Piece piece{geometry ? geometry->piece : code, geometry ? geometry->info : v.info};
+    if (!wgsl::translate(s.code.data(), u32(s.code.size()), key, code, v.info, error, geometry ? &piece : nullptr)) {
         once("a shader of stage " + n(u32(s.stage)) + " cannot be translated: " + error);
         v.failed = true;
         return nullptr;
     }
     std::sort(v.info.slots.begin(), v.info.slots.end(), [](auto& a, auto& b) { return a.binding < b.binding; });
+    if (s.stage == dxbc::Stage::Geometry) return v.piece = std::move(code), &v;
     v.module = g_next_id++;
     g_out.json("{\"k\":\"shader\",\"id\":" + n(v.module) + ",\"code\":" + in_quotes(code) + "}");
     return &v;
@@ -785,6 +788,7 @@ bool is_target(const View& v) {  // whether it is drawn to at the moment
     return !(g_views.get(t.depth)->is.flags & (v.f.aspect == 2 ? 2 : 1));
 }
 
+u32 g_points = 0;  // in an instance, for the vertex shaders that have a geometry shader in them
 Bound bind(const Stage& s, Variant& v, const u32* uavs, u32 uav_start, u32 uav_count, u32 first_vertex, u32 first_instance, bool drawing) {
     Bound b;
     auto& slots = v.info.slots;
@@ -792,9 +796,10 @@ Bound bind(const Stage& s, Variant& v, const u32* uavs, u32 uav_start, u32 uav_c
     static std::vector<u32> entries;  // binding, kind (0 buffer, 1 view, 2 sampler), number, offset, size
     static u32 rows[256][4];
     entries.clear();
-    if (v.info.extra) memset(rows, 0, v.info.extra * 16), rows[0][0] = first_vertex, rows[0][1] = first_instance;
+    if (v.info.extra) memset(rows, 0, v.info.extra * 16), rows[0][0] = first_vertex, rows[0][1] = first_instance, rows[0][2] = g_points;
     u64 rough = 0;  // slots that are not filtered
     u32 slot_of[128], sampler_of[16], dynamic = 0;
+    const u32 moving = v.info.stage == dxbc::Stage::Geometry ? 0 : 3;  // a pipeline has only eight whose place is given for each draw
     for (u32 i = 0; i < slots.size(); ++i) {
         auto& x = slots[i];
         View* view = nullptr;
@@ -811,7 +816,7 @@ Bound bind(const Stage& s, Variant& v, const u32* uavs, u32 uav_start, u32 uav_c
             e[4] = std::min(65536u, x.bytes);
             if (w.room < e[4] || (w.offset & 255)) w = {};
             e[2] = w.buffer;
-            if (dynamic < 3) b.offsets[dynamic++] = w.offset;
+            if (dynamic < moving) b.offsets[dynamic++] = w.offset;
             else e[3] = w.offset;
             break;
         }
@@ -877,7 +882,7 @@ Bound bind(const Stage& s, Variant& v, const u32* uavs, u32 uav_start, u32 uav_c
     if (!layout) {
         layout = g_next_id++;
         std::string j = "{\"k\":\"layout\",\"id\":" + n(layout) + ",\"d\":{\"entries\":[";
-        const u32 seen = v.info.stage == dxbc::Stage::Pixel ? 2 : v.info.stage == dxbc::Stage::Vertex ? 1 : 4;
+        const u32 seen = v.info.stage == dxbc::Stage::Pixel ? 2 : v.info.stage == dxbc::Stage::Vertex || v.info.stage == dxbc::Stage::Geometry ? 1 : 4;
         u32 dyn = 0;
         for (u32 i = 0; i < slots.size(); ++i) {
             auto& x = slots[i];
@@ -885,7 +890,7 @@ Bound bind(const Stage& s, Variant& v, const u32* uavs, u32 uav_start, u32 uav_c
             static const char* kTypes[] = {"float", "uint", "sint"};
             const bool off = rough >> i & 1;
             switch (x.kind) {
-            case Kind::Constants: j += std::string("\"buffer\":{\"type\":\"uniform\",\"hasDynamicOffset\":") + (dyn++ < 3 ? "true" : "false") + "}"; break;
+            case Kind::Constants: j += std::string("\"buffer\":{\"type\":\"uniform\",\"hasDynamicOffset\":") + (dyn++ < moving ? "true" : "false") + "}"; break;
             case Kind::Sampler: j += "\"sampler\":{\"type\":" + q(x.compared ? "comparison" : off ? "non-filtering" : "filtering") + "}"; break;
             case Kind::Texture:
                 j += "\"texture\":{\"sampleType\":" + q(x.compared ? "depth" : !x.type && (off || x.dim == dxbc::Tex2DMS) ? "unfilterable-float" : kTypes[x.type]) + ",\"viewDimension\":" + q(kDims[x.dim]) +
@@ -914,8 +919,8 @@ Bound bind(const Stage& s, Variant& v, const u32* uavs, u32 uav_start, u32 uav_c
     return b;
 }
 
-u32 plan(u32 a, u32 b) {  // a pipeline layout
-    std::string k = n(a) + "," + n(b);
+u32 plan(u32 a, u32 b, u32 c = 0) {  // a pipeline layout
+    std::string k = n(a) + "," + n(b) + (c ? "," + n(c) : "");
     u32& id = g_plans[k];
     if (!id) id = g_next_id++, g_out.json("{\"k\":\"plan\",\"id\":" + n(id) + ",\"groups\":[" + k + "]}");
     return id;
@@ -958,7 +963,7 @@ const char* kFuncs[] = {"always", "never", "less", "equal", "less-equal", "great
 
 u32 make_pipeline(const PipelineKey& k, const Variant* ps) {
     u32 id = g_next_id++;
-    std::string j = "{\"k\":\"render\",\"id\":" + n(id) + ",\"vs\":" + n(k.module[0]) + ",\"ps\":" + n(k.module[1]) + ",\"plan\":" + n(plan(k.layout[0], k.layout[1])) + ",\"d\":{\"vertex\":{\"buffers\":[";
+    std::string j = "{\"k\":\"render\",\"id\":" + n(id) + ",\"vs\":" + n(k.module[0]) + ",\"ps\":" + n(k.module[1]) + ",\"plan\":" + n(plan(k.layout[0], k.layout[1], k.layout[2])) + ",\"d\":{\"vertex\":{\"buffers\":[";
     for (u32 b = 0, some = 0; b < 8; ++b) {
         std::string at;
         u32 per_instance = 0;
@@ -1024,14 +1029,24 @@ u32 make_pipeline(const PipelineKey& k, const Variant* ps) {
     return id;
 }
 
+struct Call {
+    u32 count, instances, first, first_instance;
+    int32_t base;
+    bool indexed;
+    Buffer* args = nullptr;
+    u32 args_at = 0;
+};
+
 struct Ready {
     u32 pipeline = 0;
-    Variant *vs = nullptr, *ps = nullptr;
+    Variant *vs = nullptr, *ps = nullptr, *gs = nullptr;  // gs: a geometry shader of points, which is in vs
+    u32 leads[2] = {};         // the vertex of lines and triangles that WebGPU has to be given first
+    bool scattered = false;    // points that have to be packed, each with what is its instance's
     PipelineKey key;
     u32 slots[8];              // of Direct3D, for each vertex buffer; 32 is nought; kPacked and more: what pack_vertices puts together
     u32 last[8];               // where the last vertex ends that is read from each, in the vertex
     struct Part { u32 element, offset; };
-    std::vector<Part> packed[2];  // of the vertices, and of the instances
+    std::vector<Part> packed[3];  // of the vertices, of the instances, and of points for a geometry shader
     u32 buffers = 0, needed = 0;  // needed: those with something in them
 } g_ready;
 
@@ -1049,21 +1064,33 @@ bool odd(const LayoutElement& e) {
 }
 
 // Finds the shaders. What depends on what is bound, such as the layouts, comes after.
-bool prepare(bool indexed) {
+bool prepare(const Call& c) {
+    const bool indexed = c.indexed;
     auto& x = *g_ctx;
     Ready& r = g_ready;
     PipelineKey& k = r.key;
     memset(&k, 0, sizeof k);
-    r.vs = r.ps = nullptr;
+    r.vs = r.ps = r.gs = nullptr;
+    r.leads[0] = r.leads[1] = 0, r.scattered = false;
     r.buffers = r.needed = 0;
     std::fill_n(r.last, 8, 0u);
-    r.packed[0].clear(), r.packed[1].clear();
+    for (auto& p : r.packed) p.clear();
     Shader *vs = g_shaders.get(x.stage[1].shader), *ps = g_shaders.get(x.stage[0].shader), *gs = g_shaders.get(x.stage[2].shader);
     if (!vs) return false;
-    if (gs && (gs->stage == dxbc::Stage::Geometry || gs->streams)) return once("geometry shaders and stream output are not there yet"), false;
+    if (gs && gs->streams) return once("stream output is not there yet"), false;
+    if (gs && gs->stage != dxbc::Stage::Geometry) gs = nullptr;
     if (g_shaders.get(x.stage[3].shader) || x.topology >= 33) return once("tessellation is not there yet"), false;
     if (x.topology >= 10) return once("primitives with neighbours are not there yet"), false;
     k.topology = x.topology >= 1 && x.topology <= 5 ? x.topology : 4;
+    if (gs && k.topology == 1) {
+        static wgsl::Key gk;
+        gk = {};
+        fill_key(gk, *gs, x.stage[2], nullptr, 0, 0);
+        r.gs = variant(*gs, gk);
+        if (!r.gs) return false;
+        if (c.args) return once("a geometry shader with counts from a buffer"), false;
+        k.topology = r.gs->info.topology;
+    }
     if (indexed && (k.topology == 3 || k.topology == 5)) k.index_format = x.index_format == 42 ? 42 : 57;
 
     auto* blend = g_blends.get(x.blend);
@@ -1126,6 +1153,13 @@ bool prepare(bool indexed) {
         vk.next = r.ps->info.inputs;
         memcpy(vk.next_mode, r.ps->info.mode, sizeof vk.next_mode);
     }
+    if (gs && !r.gs) {
+        u32 flat = 0;
+        for (u32 i = 0; r.ps && i < 32; ++i) flat |= u32(r.ps->info.mode[i] == 1) << i;
+        if (!wgsl::passes_on(gs->code.data(), u32(gs->code.size()), r.ps ? r.ps->info.inputs : 0, flat, r.leads))
+            return once("geometry shaders of lines and triangles that do more than pass them on"), false;
+    }
+    if (r.gs) vk.geometry = r.gs->number;
     vk.clips = can("clip-distances");
     fill_key(vk, *vs, x.stage[1], nullptr, 0, 0);
     std::fill_n(vk.in, 32, u8(3));
@@ -1136,19 +1170,20 @@ bool prepare(bool indexed) {
             if (format_of(e.format).vertex) vk.in[e.reg] = format_of(e.format).type;
             else once("vertices of format " + n(e.format));
         }
-    r.vs = variant(*vs, vk);
+    r.vs = variant(*vs, vk, r.gs);
     if (!r.vs) return false;
     k.module[0] = r.vs->module, k.module[1] = r.ps ? r.ps->module : 0;
 
     // WebGPU has eight vertex buffers and Direct3D 32, of which ANGLE uses one for each attribute. When they are too many, those of
     // the instances become one, or those of the vertices, or both. So do those that are at odd places.
-    bool pack[2] = {}, some[2] = {};
+    bool pack[2] = {}, some[2] = {}, stepped = false;
     if (l) {
         std::set<std::pair<u32, u32>> used[2];
         u32 seen = 0;
         for (auto& e : l->elements) {
             if (e.reg >= 32 || !format_of(e.format).vertex || !(r.vs->info.inputs >> e.reg & 1) || (seen >> e.reg & 1)) continue;
             seen |= 1u << e.reg;
+            stepped |= e.per_instance;
             if (odd(e)) {
                 some[e.per_instance != 0] = true;
                 continue;
@@ -1164,21 +1199,22 @@ bool prepare(bool indexed) {
             if (pack[0] && of_instances + 1 > 8) pack[1] = true;
         }
     }
+    r.scattered = r.gs && (indexed || c.instances > 1 || stepped);
     u32 covered = 0;
     if (l)
         for (auto& e : l->elements) {
             Format f = format_of(e.format);
             if (e.reg >= 32 || !f.vertex || !(r.vs->info.inputs >> e.reg & 1) || (covered >> e.reg & 1)) continue;
             covered |= 1u << e.reg;
-            const u32 kind = e.per_instance != 0;
-            if (pack[kind] || odd(e)) {
+            const u32 kind = r.scattered ? 2 : e.per_instance != 0;
+            if (kind == 2 || pack[kind] || odd(e)) {
                 auto& parts = r.packed[kind];
                 u32 at = 0;
                 while (at < r.buffers && r.slots[at] != kPacked + kind) ++at;
                 if (at == r.buffers) r.slots[at] = kPacked + kind, k.stride[at] = 0, ++r.buffers;
                 parts.push_back({u32(&e - l->elements.data()), k.stride[at]});
                 u32* to = k.element[k.elements++];
-                to[0] = wgsl::location(r.vs->info.inputs, e.reg), to[1] = at, to[2] = k.stride[at], to[3] = name_number(f.vertex), to[4] = kind;
+                to[0] = wgsl::location(r.vs->info.inputs, e.reg), to[1] = at, to[2] = k.stride[at], to[3] = name_number(f.vertex), to[4] = kind || r.gs;
                 k.stride[at] += (f.bytes + 3) & ~3u;
                 continue;
             }
@@ -1190,7 +1226,7 @@ bool prepare(bool indexed) {
             if (at == 8) return once("vertices from more than 8 buffers"), false;
             if (at == r.buffers) r.slots[at] = slot, k.stride[at] = stride, ++r.buffers;
             u32* to = k.element[k.elements++];
-            to[0] = wgsl::location(r.vs->info.inputs, e.reg), to[1] = at, to[2] = offset, to[3] = name_number(f.vertex), to[4] = e.per_instance;
+            to[0] = wgsl::location(r.vs->info.inputs, e.reg), to[1] = at, to[2] = offset, to[3] = name_number(f.vertex), to[4] = e.per_instance || r.gs;
             r.last[at] = std::max(r.last[at], offset + f.bytes);
         }
     return true;
@@ -1249,13 +1285,6 @@ void start_count() {
     }
 }
 
-struct Call {
-    u32 count, instances, first, first_instance;
-    int32_t base;
-    bool indexed;
-    Buffer* args = nullptr;
-    u32 args_at = 0;
-};
 
 // Vertex buffers of which an element is for more than one instance: copies with an element for each.
 struct Stepped { u32 slot, buffer; };
@@ -1308,11 +1337,54 @@ u32 kept_buffer(std::string&& data) {
             if (g_kept_bytes + data.size() <= (32u << 20)) break;
         }
     }
-    const u32 id = new_buffer(data.size(), 8 | 32), head[2] = {id, 0};
+    const u32 id = new_buffer(data.size(), 8 | 16 | 32), head[2] = {id, 0};
     g_out.put(To::Write, head, 8, data.data(), data.size());
     g_kept_bytes += data.size();
     g_kept_vertices.emplace(std::move(data), KeptVertices{id, g_submission});
     return id;
+}
+
+// What a draw has of its index buffer, if it is here.
+const u8* indices(const Call& c) {
+    Buffer* b = g_buffers.get(g_ctx->index);
+    const u32 size = g_ctx->index_format == 42 ? 4 : 2;
+    const u64 first = u64(g_ctx->index_offset) + u64(c.first) * size, bytes = u64(c.count) * size;
+    if (!b || first + bytes > b->size || !readable(b, u32(first), u32(bytes))) return once("indices that have to be known here, and that only the browser has"), nullptr;
+    return at(b->at) + first;
+}
+
+// The lines or triangles of a draw as a list, each beginning with the vertex that what is not interpolated comes from. 0: they stay as they are.
+u32 turned(const Call& c, u32& count) {
+    auto& x = *g_ctx;
+    const u32 kind = x.topology;  // 2 lines, 3 a strip of them, 4 triangles, 5 a strip
+    const u32 *leads = g_ready.leads, corners = kind <= 3 ? 2 : 3, size = x.index_format == 42 ? 4 : 2;
+    if ((!leads[0] && !leads[1]) || kind < 2 || kind > 5 || c.count > (1u << 20)) return 0;
+    if (c.args) return once("what is not interpolated is of the first vertex: counts from a buffer"), 0;
+    const u8* p = nullptr;
+    if (c.indexed && !(p = indices(c))) return 0;
+    std::string data;
+    data.reserve(size_t(c.count) * (kind == 3 || kind == 5 ? corners : 1) * 4);
+    u32 row[3], have = 0, number = 0;  // of the vertices since a strip began, and of the primitives
+    for (u32 i = 0; i < c.count; ++i) {
+        u32 v = i;
+        if (p) v = 0, memcpy(&v, p + size_t(i) * size, size);
+        const bool strip = kind == 3 || kind == 5;
+        if (strip && p && v == (size == 4 ? ~0u : 0xFFFFu)) {
+            have = 0;
+            continue;
+        }
+        if (strip && have >= corners) std::copy(row + 1, row + corners, row), row[corners - 1] = v;
+        else row[have] = v;
+        ++have;
+        if (have < corners) continue;
+        u32 t[3] = {row[0], row[1], corners == 3 ? row[2] : 0};
+        if (kind == 5 && ((have - 3) & 1)) std::swap(t[1], t[2]);  // every other one goes the other way round
+        const u32 lead = leads[number++ & 1] % corners;
+        for (u32 k = 0; k < corners; ++k) data.append(reinterpret_cast<const char*>(&t[(lead + k) % corners]), 4);
+        if (!strip) have = 0;
+    }
+    count = u32(data.size() / 4);
+    return count ? kept_buffer(std::move(data)) : 0;
 }
 
 // Puts what a draw needs of several vertex buffers into one. 0: it cannot.
@@ -1321,13 +1393,24 @@ u32 pack_vertices(const Call& c, u32 kind, u32 stride) {
     auto& layout = *g_layouts.get(x.layout);
     if (c.args) return once("a draw with counts from a buffer, of vertices that have to be packed"), 0;
     u64 first = c.first, end = u64(c.first) + c.count;
-    if (kind) first = c.first_instance, end = first + c.instances;
-    else if (c.indexed) {
-        Buffer* b = g_buffers.get(x.index);
+    std::vector<int64_t> which;  // for each point its vertex
+    if (kind == 2) {
+        if (u64(c.count) * c.instances * std::max(stride, 1u) > (16u << 20)) return once("too many vertices to pack"), 0;
+        which.resize(c.count);
+        const u8* p = nullptr;
         const u32 size = x.index_format == 42 ? 4 : 2;
-        const u64 at_first = u64(x.index_offset) + u64(c.first) * size, bytes = u64(c.count) * size;
-        if (at_first + bytes > b->size || !readable(b, u32(at_first), u32(bytes))) return once("indices, of vertices that have to be packed, that only the browser has"), 0;
-        const u8* p = at(b->at) + at_first;
+        if (c.indexed && !(p = indices(c))) return 0;
+        for (u32 i = 0; i < c.count; ++i) {
+            u32 v = i;
+            if (p) v = 0, memcpy(&v, p + size_t(i) * size, size);
+            which[i] = int64_t(v) + (p ? int64_t(c.base) : int64_t(c.first));
+        }
+        first = 0, end = u64(c.count) * c.instances;
+    } else if (kind) first = c.first_instance, end = first + c.instances;
+    else if (c.indexed) {
+        const u32 size = x.index_format == 42 ? 4 : 2;
+        const u8* p = indices(c);
+        if (!p) return 0;
         int64_t low = INT64_MAX, high = -1;
         for (u32 i = 0; i < c.count; ++i) {
             u32 v = 0;
@@ -1348,8 +1431,16 @@ u32 pack_vertices(const Call& c, u32 kind, u32 stride) {
         Buffer* b = g_buffers.get(v.buffer);
         if (!b) continue;
         const u32 bytes = format_of(e.format).bytes;
-        auto from = [&](u64 i) { return u64(v.offset) + e.offset + (!kind ? i : e.step ? c.first_instance + (i - first) / e.step : 0) * v.stride; };
-        const u64 low = from(first), high = std::min<u64>(from(end - 1) + bytes, b->size);
+        auto from = [&](u64 i) {
+            const u64 instance = kind == 2 ? i / c.count : i - first;
+            const u64 row = kind == 2 && !e.per_instance ? u64(which[i % c.count]) : !kind ? i : e.step ? c.first_instance + instance / e.step : 0;
+            return u64(v.offset) + e.offset + row * v.stride;
+        };
+        u64 low = from(first), high = from(end - 1);
+        if (kind == 2 && !e.per_instance)
+            for (u32 i = 0; i < c.count; ++i) low = std::min(low, from(i)), high = std::max(high, from(i));
+        if (high > b->size) high = b->size;
+        else high = std::min<u64>(high + bytes, b->size);
         if (low >= high) continue;
         const bool here = readable(b, u32(low), u32(high - low));
         if (!here && copies.size() + (end - first) > 65536) return once("too many vertices to pack that only the browser has"), 0;
@@ -1373,13 +1464,23 @@ u32 pack_vertices(const Call& c, u32 kind, u32 stride) {
 
 void draw_once(const Call& c) {
     auto& x = *g_ctx;
-    if (!prepare(c.indexed)) return;
+    if (!prepare(c)) return;
     Ready& r = g_ready;
-    const u32 first_vertex = c.args ? 0 : c.indexed ? u32(c.base) : c.first, first_instance = c.args ? 0 : c.first_instance;
-    Bound v = bind(x.stage[1], *r.vs, nullptr, 0, 0, first_vertex, first_instance, true), p;
+    Call last = c;  // as it goes to the browser
+    u32 turned_to = 0;
+    if (r.gs) {  // its points are instances
+        last = {r.gs->info.vertices, r.scattered ? c.count * c.instances : c.count, 0, r.scattered ? 0 : c.first, 0, false};
+        g_points = c.count;
+    } else if ((turned_to = turned(c, last.count))) {
+        last.first = 0, last.base = c.indexed ? c.base : int32_t(c.first), last.indexed = true;
+        r.key.topology = c.count && x.topology <= 3 ? 2 : 4, r.key.index_format = 0;
+    }
+    const u32 first_vertex = c.args ? 0 : c.indexed ? u32(c.base) : c.first, first_instance = c.args ? 0 : last.first_instance;
+    Bound v = bind(x.stage[1], *r.vs, nullptr, 0, 0, first_vertex, first_instance, true), p, g;
     if (r.ps) p = bind(x.stage[0], *r.ps, x.targets.uav, x.targets.uav_start, x.targets.uav_count, 0, 0, true);
-    if (v.group == ~0u || p.group == ~0u) return;
-    r.key.layout[0] = v.layout, r.key.layout[1] = p.layout;
+    if (r.gs) g = bind(x.stage[2], *r.gs, nullptr, 0, 0, 0, 0, true);
+    if (v.group == ~0u || p.group == ~0u || g.group == ~0u) return;
+    r.key.layout[0] = v.layout, r.key.layout[1] = p.layout, r.key.layout[2] = g.layout;
     u32& id = g_pipelines[std::string(reinterpret_cast<char*>(&r.key), sizeof r.key)];
     if (!id) id = make_pipeline(r.key, r.ps);
 
@@ -1398,16 +1499,17 @@ void draw_once(const Call& c) {
             w = where(g_buffers.get(b.buffer), b.offset);
             for (auto& s : g_stepped)
                 if (s.slot == r.slots[i]) w = {s.buffer, 0, (first_instance + c.instances) * b.stride};
-            u64 n = c.args ? 1 : per_instance ? u64(first_instance) + c.instances : c.indexed ? 1 : u64(c.first) + c.count;
+            u64 n = c.args ? 1 : per_instance ? u64(first_instance) + last.instances : c.indexed ? 1 : u64(c.first) + c.count;
             if ((w.offset & 3) || (n && (n - 1) * r.key.stride[i] + r.last[i] > w.room)) return once("a draw of vertices that are not there");
         }
         vertex[i] = {w.buffer, w.offset};
     }
     Where index, args;
-    if (c.indexed) {
+    if (last.indexed) {
         u32 size = x.index_format == 42 ? 4 : 2;
-        index = where(g_buffers.get(x.index), x.index_offset);
-        if ((index.offset & (size - 1)) || (!c.args && (u64(c.first) + c.count) * size > index.room)) return once("a draw of indices that are not there");
+        if (!turned_to) index = where(g_buffers.get(x.index), x.index_offset);
+        if (turned_to) index = {turned_to, 0};
+        else if ((index.offset & (size - 1)) || (!c.args && (u64(c.first) + c.count) * size > index.room)) return once("a draw of indices that are not there");
     }
     if (c.args) {
         args = where(c.args, c.args_at);
@@ -1418,20 +1520,21 @@ void draw_once(const Call& c) {
     if (!g_rec.pass) return;
     start_count();
     if (g_rec.pipeline != id) g_out.put(To::Pipeline, {id}), g_rec.pipeline = id;
-    set_group(0, v), set_group(1, p);
+    set_group(0, v), set_group(1, p), set_group(2, g);
     for (u32 i = 0; i < r.buffers; ++i)
         if (g_rec.vertex[i][0] != vertex[i].buffer || g_rec.vertex[i][1] != vertex[i].offset) {
             g_out.put(To::Vertex, {i, vertex[i].buffer, vertex[i].offset});
             g_rec.vertex[i][0] = vertex[i].buffer, g_rec.vertex[i][1] = vertex[i].offset;
         }
-    if (c.indexed && (g_rec.index[0] != index.buffer || g_rec.index[1] != index.offset || g_rec.index[2] != x.index_format)) {
-        g_out.put(To::Index, {index.buffer, x.index_format == 42 ? 1u : 0u, index.offset});
-        g_rec.index[0] = index.buffer, g_rec.index[1] = index.offset, g_rec.index[2] = x.index_format;
+    const u32 index_format = turned_to ? 42 : x.index_format;
+    if (last.indexed && (g_rec.index[0] != index.buffer || g_rec.index[1] != index.offset || g_rec.index[2] != index_format)) {
+        g_out.put(To::Index, {index.buffer, index_format == 42 ? 1u : 0u, index.offset});
+        g_rec.index[0] = index.buffer, g_rec.index[1] = index.offset, g_rec.index[2] = index_format;
     }
     set_viewport();
     if (c.args) g_out.put(To::DrawIndirect, {args.buffer, args.offset, c.indexed});
-    else if (c.indexed) g_out.put(To::DrawIndexed, {c.count, c.instances, c.first, u32(c.base), c.first_instance});
-    else g_out.put(To::Draw, {c.count, c.instances, c.first, c.first_instance});
+    else if (last.indexed) g_out.put(To::DrawIndexed, {last.count, last.instances, last.first, u32(last.base), last.first_instance});
+    else g_out.put(To::Draw, {last.count, last.instances, last.first, last.first_instance});
 }
 void draw(const Call& c) {
     if (!g_ctx || (!c.args && (!c.count || !c.instances))) return;

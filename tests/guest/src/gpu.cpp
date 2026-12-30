@@ -434,6 +434,61 @@ static void geometry(Dev& v, Out&) {
     v.c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
     v.c->Draw(16, 0);
 }
+// What browsers have geometry shaders for (ANGLE): what is not interpolated comes from the last vertex, and points are squares.
+static const char kPassing[] = "struct W { float4 p : SV_Position; float2 t : TEXCOORD; nointerpolation float4 c : COLOR; };\n"
+    "W corner(float3 p : P, float2 t : T, float4 c : C) { W o; o.p = float4(p, 1); o.t = p.xy; o.c = c; return o; }\n"
+    "float4 seen(W i) : SV_Target { return float4(i.c.rgb * (.7 + .3 * i.t.x), 1); }\n"
+    "W with(W i, W last) { i.c = last.c; return i; }\n"
+    "[maxvertexcount(3)] void three(triangle W i[3], inout TriangleStream<W> s) { [unroll] for (uint k = 0; k < 3; ++k) s.Append(with(i[k], i[2])); s.RestartStrip(); }\n"
+    "[maxvertexcount(3)] void strip(triangle W i[3], uint n : SV_PrimitiveID, inout TriangleStream<W> s) { uint l = n % 2 == 0 ? 2 : 1; [unroll] for (uint k = 0; k < 3; ++k) s.Append(with(i[k], i[l])); s.RestartStrip(); }\n"
+    "[maxvertexcount(2)] void two(line W i[2], inout LineStream<W> s) { s.Append(with(i[0], i[1])); s.Append(with(i[1], i[1])); s.RestartStrip(); }\n";
+static void passing(Dev& v, Out&) {
+    static Vertex q[24];
+    for (int i = 0; i < 24; ++i) {
+        const int k = i % 12, row = i / 12;
+        q[i] = {{-.9f + .15f * k, (k & 1 ? .85f : .15f) - row, 0}, {0, 0}, {(i % 3) / 2.f, (i % 5) / 4.f, (i % 7) / 6.f, 1}};
+    }
+    shaders(v, kPassing, "corner", "seen");
+    feed(v, q, 24);
+    D3D11_RASTERIZER_DESC r = {D3D11_FILL_SOLID, D3D11_CULL_BACK};
+    r.DepthClipEnable = TRUE;
+    ID3D11RasterizerState* rs = 0;
+    CK(v.d->CreateRasterizerState(&r, &rs));
+    v.c->RSSetState(rs);
+    v.c->GSSetShader(makeGeometry(v, kPassing, "strip", "gs_5_0"), 0, 0);
+    v.c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+    v.c->Draw(7, 0);
+    static const unsigned short cut[] = {7, 8, 9, 10, 0xFFFF, 12, 13, 14, 15, 16};
+    v.c->IASetIndexBuffer(buffer(v, cut, sizeof cut, D3D11_BIND_INDEX_BUFFER), DXGI_FORMAT_R16_UINT, 0);
+    v.c->DrawIndexed(10, 0, 0);
+    v.c->GSSetShader(makeGeometry(v, kPassing, "three", "gs_5_0"), 0, 0);
+    v.c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    static const unsigned short list[] = {0, 1, 2, 2, 1, 3};
+    v.c->IASetIndexBuffer(buffer(v, list, sizeof list, D3D11_BIND_INDEX_BUFFER), DXGI_FORMAT_R16_UINT, 0);
+    v.c->DrawIndexed(6, 0, 17);
+    v.c->GSSetShader(makeGeometry(v, kPassing, "two", "gs_5_0"), 0, 0);
+    v.c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_LINESTRIP);
+    v.c->Draw(4, 20);
+}
+static void sprites(Dev& v, Out&) {
+    static const char x[] = "struct W { float4 p : SV_Position; float2 t : TEXCOORD; float4 c : COLOR; float s : PSIZE; }; cbuffer D : register(b0) { float4 none, view; };\n"
+        "W spot(float3 p : P, float2 t : T, float4 c : C, uint i : SV_InstanceID) { W o; o.p = float4(p.xy + float2(0, i * .7), 0, 1); o.t = t; o.c = c; o.s = 10 + 8 * t.x; return o; }\n"
+        "[maxvertexcount(4)] void square(point W i[1], inout TriangleStream<W> s) { for (uint k = 0; k < 4; ++k) { W o = i[0]; float2 q = float2(k < 2 ? .5 : -.5, k & 1 ? .5 : -.5); o.p.xy += q * i[0].s / view.xy; o.t = q + .5; s.Append(o); } s.RestartStrip(); }\n"
+        "float4 disc(W i) : SV_Target { if (length(i.t - .5) > .5) discard; return float4(i.c.rgb * (.5 + .5 * i.t.y), 1); }\n";
+    static Vertex q[12];
+    for (int i = 0; i < 12; ++i) q[i] = {{-.8f + .32f * (i % 6), -.8f + .35f * (i / 6), 0}, {(i % 4) / 3.f, 0}, {(i % 3) / 2.f, (i % 5) / 4.f, 1, 1}};
+    shaders(v, x, "spot", "disc");
+    feed(v, q, 12);
+    v.c->GSSetShader(makeGeometry(v, x, "square", "gs_5_0"), 0, 0);
+    static const float view[8] = {0, 0, 0, 0, S / 2, S / 2, 0, 0};
+    ID3D11Buffer* b = buffer(v, view, sizeof view, D3D11_BIND_CONSTANT_BUFFER);
+    v.c->GSSetConstantBuffers(0, 1, &b);
+    v.c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
+    v.c->Draw(6, 0);
+    static const unsigned short some[] = {1, 0, 2, 5, 3};
+    v.c->IASetIndexBuffer(buffer(v, some, sizeof some, D3D11_BIND_INDEX_BUFFER), DXGI_FORMAT_R16_UINT, 0);
+    v.c->DrawIndexedInstanced(5, 2, 0, 6, 0);
+}
 static void tessellation(Dev& v, Out&) {
     static const char x[] = "struct H { float e[4] : SV_TessFactor; float i[2] : SV_InsideTessFactor; }; struct P { float3 p : P; };\n"
         "P corner(uint i : SV_VertexID) { P o; o.p = float3(i & 1 ? .8 : -.8, i & 2 ? -.8 : .8, 0); return o; }\n"
@@ -842,7 +897,7 @@ static const struct {
     {"gradient", gradient, 2, 40}, {"point", point, 1, 0}, {"linear", linear, 3, 0}, {"border", border, 1, 0}, {"srgb", srgb, 2, 0}, {"load", load, 1, 0}, {"gather", gather, 1, 0}, {"mips", mips, 3, 0},
     {"BC1", blocks<DXGI_FORMAT_BC1_UNORM, 8>, 4, 0}, {"BC3", blocks<DXGI_FORMAT_BC3_UNORM, 16>, 4, 0}, {"BC5", blocks<DXGI_FORMAT_BC5_UNORM, 16>, 4, 0}, {"BC6H", blocks<DXGI_FORMAT_BC6H_UF16, 16>, 1, 0}, {"BC7", blocks<DXGI_FORMAT_BC7_UNORM, 16>, 1, 0},
     {"depth", depth, 2, 60}, {"stencil", stencil, 2, 60}, {"depth read", depth_read, 2, 60}, {"alpha", alpha, 2, 60}, {"factor", factor, 2, 60}, {"subtract", subtract, 2, 60}, {"mask", mask, 2, 60}, {"dual source", dual, 2, 0},
-    {"multisample", multisample, 6, 200}, {"instances", instances, 1, 0}, {"many buffers", many, 2, 100}, {"tight vertices", tight, 2, 100}, {"raster", raster, 2, 60}, {"strip", strip, 2, 60}, {"geometry", geometry, 1, 60}, {"tessellation", tessellation, 4, 200},
+    {"multisample", multisample, 6, 200}, {"instances", instances, 1, 0}, {"many buffers", many, 2, 100}, {"tight vertices", tight, 2, 100}, {"raster", raster, 2, 60}, {"strip", strip, 2, 60}, {"geometry", geometry, 1, 60}, {"passing geometry", passing, 2, 100}, {"point sprites", sprites, 2, 60}, {"tessellation", tessellation, 4, 200},
     {"compute", compute, 1, 0}, {"append", append, 1, 0}, {"indirect", indirect, 2, 60}, {"stream output", stream, 2, 60}, {"queries", queries, 1, 0}, {"dynamic", dynamic, 1, 60}, {"copies", copies, 1, 0},
     {"cube", cube, 1, 60}, {"volume", volume, 3, 0}, {"layers", layers, 1, 0}, {"targets", targets, 1, 0}, {"buffers", buffers, 1, 0}, {"large buffer", large_buffer, 1, 0}, {"arithmetic", arithmetic, 2, 40}, {"deferred", deferred, 2, 60}, {"video", video, 1, 0}, {"again", again, 1, 0},
     {"passed on", passed, 1, 0}, {"cleared", cleared, 1, 0},

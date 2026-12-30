@@ -469,8 +469,9 @@ Shadows, effects and animations by key frames are not drawn.
 
 Known limits:
 
-- With WebGPU there are no geometry shaders, tessellation, stream output, wireframe or LOD bias, and 4 samples at most. What a
-  program draws with them is left out. A picture of the screen that a program or the kernel takes is black where the holes are, and
+- With WebGPU there is no tessellation, stream output, wireframe or LOD bias, and there are 4 samples at most. Of geometry shaders there
+  are those of points, which run in the vertex shader, and those that only pass lines and triangles on: browsers have no others. What a
+  program draws with the rest is left out. A picture of the screen that a program or the kernel takes is black where the holes are, and
   what is half transparent has nothing of the desktop behind it.
 - There is no Direct3D 12 on the GPU, and none of 9: both draw on the processor.
 - The GPU driver does not share textures between processes, has no pipeline statistics, counts
