@@ -41,13 +41,19 @@ try {
   await page.setInputFiles('#files input[type=file]', [{name: '说明 1.txt', mimeType: '', buffer: body}]);
   await item('说明 1.txt').waitFor({timeout: 30000});
   const said = path.join(dir, 'rootfs/Users/Public/copied.log');
-  writeFileSync(path.join(dir, 'rootfs/Users/Public/copy.cmd'), ['@echo off', 'cd /d C:\\Users\\user\\Downloads', 'dir > C:\\Users\\Public\\copied.log 2>&1',
-    'copy /y /b *1.txt copied.dat >> C:\\Users\\Public\\copied.log 2>&1', ''].join('\r\n'));
+  // The Chinese name as cmd finds it: a script has another code page. How its copy does with such names, wherever they are, is only written down.
+  writeFileSync(path.join(dir, 'rootfs/Users/Public/copy.cmd'), ['@echo off', 'cd /d C:\\Users\\user\\Downloads', 'set said=C:\\Users\\Public\\copied.log', 'dir > %said% 2>&1',
+    'for %%f in (*1.txt) do type "%%f" > ..\\read.tmp 2>> %said%', 'copy /y /b ..\\read.tmp copied.dat >> %said% 2>&1',
+    'echo by wildcard >> %said%', 'copy /y /b *1.txt ..\\a.tmp >> %said% 2>&1', 'echo by name >> %said%', 'for %%f in (*1.txt) do copy /y /b "%%f" ..\\b.tmp >> %said% 2>&1',
+    'mkdir C:\\Users\\Public\\names', 'for %%f in (*1.txt) do type "%%f" > "C:\\Users\\Public\\names\\%%f"', 'cd C:\\Users\\Public\\names', 'echo its own, elsewhere >> %said%', 'copy /y /b *1.txt c.dat >> %said% 2>&1',
+    'del /q *1.txt', 'echo x> "a 1.txt"', 'echo in English >> %said%', 'copy /y /b *1.txt d.dat >> %said% 2>&1', ''].join('\r\n'));
   run('cmd.exe', '/c', 'C:\\Users\\Public\\copy.cmd');
   const copied = await taken('copied.dat').catch(error => error);
   await picture('shared_folder');
+  await wait(3000);
+  console.log(String(existsSync(said) && readFileSync(said)));
   if (Buffer.isBuffer(copied) && copied.equals(body)) console.log('ok      a program reads what the page has sent, and the page gets what it saves');
-  else console.log(`FAIL    what a program has copied: ${copied}\n${existsSync(said) ? readFileSync(said) : 'cmd has said nothing'}`), process.exitCode = 1;  // Explorer is looked at all the same
+  else console.log(`FAIL    what a program has copied: ${copied}`), process.exitCode = 1;  // Explorer is looked at all the same
   await hide();
 
   // Where the row is that has just been chosen by typing its name: what has the colour of that now.
