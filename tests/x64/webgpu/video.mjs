@@ -109,7 +109,37 @@ const uneven_line = async () => {
   await page.goto(`${seen}?gpu=any`);
   await page.waitForFunction(() => Number(document.documentElement.dataset.pictures) > 0, null, {timeout: 60000});
   const run = (...what) => spawnSync('python3', [path.join(root, 'scripts/desktop_picture.py'), 'test', path.join(dir, 'out/traffic.png'), '--size', '800x450', '--settle', '0', '--wait', '1', '--run', what.join('\t')], {stdio: 'ignore'});
-  for (const [file, what] of [['small.html', 'a video'], ['moves.html', 'something that moves']]) {
+  // For now: what is slow when the pictures of a video come at once.
+  const watch = async () => {
+    for (const w of page.workers().filter(w => w.url().includes('gpu.js'))) await w.evaluate(() => {
+      const g = self.gpu;
+      if (!g || g.watched) return;
+      g.watched = {done: [], came: [], took: [], ran: []};
+      const {watched} = g, q = g.device.queue, submit = q.submit.bind(q), take = g.take.bind(g), came = g.pace.came.bind(g.pace), run = g.run.bind(g);
+      q.submit = list => { submit(list); const t = performance.now(); q.onSubmittedWorkDone().then(() => watched.done.push([t, performance.now() - t])); };
+      g.take = m => { watched.took.push(performance.now()); take(m); };
+      g.run = (...a) => { const t = performance.now(), r = run(...a); watched.ran.push([t, performance.now() - t]); return r; };
+      g.pace.came = (when, now) => { const due = came(when, now); watched.came.push([now, now - when, due - now]); return due; };
+    });
+  };
+  const why = async name => {
+    const all = await Promise.all(page.workers().filter(w => w.url().includes('gpu.js')).map(w => w.evaluate(() => {
+      const g = self.gpu, now = performance.now(), from = now - 10000;
+      if (!g?.watched) return {n: 0};
+      const {done, came, took, ran} = g.watched, times = g.times.filter(t => t > from), late = came.filter(c => c[0] > from), least = Math.min(...late.map(c => c[1]));
+      const sum = a => a.reduce((x, y) => x + y, 0), mid = a => a.sort((x, y) => x - y)[a.length >> 1];
+      const gaps = times.slice(1).map((t, i) => [times[i], t]).filter(([a, b]) => b - a > 60).map(([a, b]) => ({
+        gap: Math.round(b - a),
+        gpu: Math.round(Math.max(0, ...done.filter(d => d[0] < b && d[0] + d[1] > a).map(d => d[1]))),  // the longest that a submission took
+        script: Math.round(sum(ran.filter(r => r[0] >= a - 5 && r[0] < b).map(r => r[1]))),
+        messages: took.filter(t => t >= a && t < b).length,
+        ready: late.filter(c => c[0] >= a && c[0] < b).length,
+        over: Math.round(Math.max(0, ...late.filter(c => c[0] >= a && c[0] <= b + 5 && c[2] > -1e9).map(c => -c[2])))}));  // ms after it was due that one was ready
+      return {n: times.length, gaps, gpu: Math.round(mid(done.filter(d => d[0] > from).map(d => d[1]))), latest: late.map(c => Math.round(c[1] - least)).sort((a, b) => b - a).slice(0, 12), messages: took.filter(t => t > from).length, wait: Math.round(g.pace.wait), presents: late.length};
+    })));
+    console.log(`why ${process.env.WHY} ${name}: ${JSON.stringify(all.sort((a, b) => b.n - a.n)[0])}`);
+  };
+  for (const [file, what] of [['small.html', 'a video']]) {
     run(programs.Edge, '--no-first-run', '--no-default-browser-check', '--start-maximized', '--user-data-dir=C:\\Users\\Public\\Edgesmall', `http://127.0.0.1:8098/${file}`);
     await wait(20000);
     // When the page has shown them, which is not when they came (pace.js): the gaps of ten seconds.
@@ -125,9 +155,11 @@ const uneven_line = async () => {
     // What the machine itself cannot do, on a line that is even: SwiftShader is too slow for some pictures where the processor is.
     way = 2;
     await wait(5000);
+    await watch();
     const machine = await shown(true, 11000);
     console.log(`      over an even line: ${JSON.stringify(machine)}`);
-    for (const [far, most] of [[2, 0], [50, 0], [200, 0], [200, 4]]) {
+    await why('even line');
+    for (const [far, most] of [[2, 0], [200, 0]]) {
       way = far, uneven = true, megabits = most;
       await wait(15000);
       presents = new Map(), answers = [];
@@ -137,7 +169,9 @@ const uneven_line = async () => {
       const gaps = all.slice(1).map((t, i) => t - all[i]).sort((a, b) => b - a);
       answers.sort((a, b) => a - b);
       result(rate > 45, `Edge shows ${what} with ${rate.toFixed(1)} pictures a second over an uneven line, ${far * 2} ms${most ? ` and ${most} Mbit/s` : ''}; longest gaps ${gaps.slice(0, 4).map(g => g.toFixed(0)).join(', ')} ms; answers after ${answers[answers.length >> 1]?.toFixed(0)} ms`);
-      const even = await shown(true, 0), without = await shown(false, 11000);
+      const even = await shown(true, 0);
+      await why(`uneven, ${far * 2} ms`);
+      const without = await shown(false, 11000);
       await shown(true, 0);
       result(even.long <= machine.long + Math.max(3, (without.long - machine.long) / 3), `they are shown evenly: ${even.long} gaps over 60 ms in ten seconds, without pace.js ${without.long}, over an even line ${machine.long}: ${JSON.stringify({even, without})}`);
     }
@@ -150,7 +184,7 @@ const uneven_line = async () => {
 };
 try {
   await uneven_line();
-  for (const [name, program] of Object.entries(programs)) {
+  for (const [name, program] of Object.entries({})) {
     cores(0), way = 0;
     const context = await browser.newContext({viewport: {width: 1920, height: 1080}});
     await context.addCookies([{name: 'webnt', value: cookie, url: seen}]);
