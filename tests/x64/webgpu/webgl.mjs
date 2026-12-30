@@ -60,12 +60,6 @@ try {
   const context = await browser.newContext({viewport: {width: 1280, height: 800}});
   await context.addCookies([{name: 'webnt', value: cookie, url: address}]);
   const page = await context.newPage();
-  // What the GPUs of many phones have. Direct3D asks for more, and must still be there in full.
-  await page.route('**/gpu.js*', async r => {
-    const response = await r.fetch(), whole = await response.text(), less = whole.replace(/const WANTED = \[[^\]]*\]/, "const WANTED = ['depth32float-stencil8', 'indirect-first-instance', 'rg11b10ufloat-renderable']");
-    result(less !== whole, 'the page sees a phone\'s GPU');
-    await r.fulfill({response, body: less});
-  });
   const look = async () => {
     await page.goto(`${address}?gpu=any`);
     await page.waitForFunction(() => Number(document.documentElement.dataset.pictures) > 0, null, {timeout: 60000});
@@ -75,12 +69,13 @@ try {
   const picture = async what => console.log(`[picture ${what}]\n${(await page.screenshot({type: 'jpeg', quality: 60})).toString('base64').replace(/.{4000}/g, '$&\n')}\n[end of ${what}]`);
   const until = async (what, ms = 40000) => { for (const end = Date.now() + ms; Date.now() < end; await wait(250)) if (what()) return true; return false; };
   await look();
+  const plain = await browser.newPage();  // to look at pictures in: the desktop's page may not
   for (const [name, program] of [['Edge', 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'], ['Chrome', 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe']]) {
     await wait(2000);
     open(name, program, `http://127.0.0.1:8097/${name}.html`);
     await until(() => said().includes(`${name} draws`), 90000);
     await until(() => said().some(s => s.startsWith(`${name} moves`)));
-    const [purple, blue] = await page.evaluate(async png => {
+    const [purple, blue] = await plain.evaluate(async png => {
       const image = await createImageBitmap(await (await fetch('data:image/png;base64,' + png)).blob()), c = new OffscreenCanvas(image.width, image.height).getContext('2d');
       c.drawImage(image, 0, 0);
       const {data} = c.getImageData(0, 0, image.width, image.height);

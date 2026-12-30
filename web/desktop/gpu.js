@@ -478,7 +478,8 @@ class Gpu {
     const gpu = new Gpu(device, send);
     const features = [...device.features];
     gpu.notes = [];
-    gpu.ways = ways ?? await Promise.all(VIDEO.map((_, codec) => gpu.way(codec)));
+    // Decoders of phones may not answer at all: without them, programs have the GPU nevertheless.
+    gpu.ways = ways ?? await Promise.all(VIDEO.map((_, codec) => Promise.race([gpu.way(codec), new Promise(r => setTimeout(r, 4000))])));
     ['vp9', 'h264', 'av1'].forEach((name, codec) => gpu.ways[codec] && features.push(`decodes-${name}`));
     if (device.features.has('texture-formats-tier1') && await gpu.filters('r16unorm')) features.push('norm16-filterable');
     send('webgpu\n' + features.join('\n') + (packed ? '\npacked' : '') + `\nnumber ${number}\n` + LIMITS.map(l => `${l} ${device.limits[l]}`).join('\n') + '\n');
@@ -1462,13 +1463,24 @@ self.onmessage = async ({data: {address, ways, tabs}}) => {
     channel.postMessage({begun: number});
   }
   self.onmessage = ({data}) => gpu ? gpu.page(data) : early.push(data);
-  const socket = new WebSocket(address);
-  socket.binaryType = 'arraybuffer';
-  const opened = new Promise((good, bad) => { socket.onopen = good; socket.onerror = socket.onclose = () => bad(new Error('no connection')); });
+  let socket;
   const waiting = [];
-  socket.onmessage = e => gpu ? gpu.take(e.data) : waiting.push(e.data);
+  const connect = () => new Promise((good, bad) => {
+    socket = new WebSocket(address);
+    socket.binaryType = 'arraybuffer';
+    socket.onopen = good;
+    socket.onerror = socket.onclose = () => bad(new Error('no connection'));
+    socket.onmessage = e => gpu ? gpu.take(e.data) : waiting.push(e.data);
+  });
   try {
-    await opened;
+    // A phone's network fails now and then. The program waits, but not for long: a browser that got no GPU does without from then on.
+    for (let tries = 1; ; ++tries) try {
+      await connect();
+      break;
+    } catch (e) {
+      if (tries === 4) throw e;
+      await new Promise(r => setTimeout(r, 300 * tries));
+    }
     socket.onclose = () => {
       self.postMessage('ended');
       self.close();

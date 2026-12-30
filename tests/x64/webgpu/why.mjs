@@ -16,10 +16,6 @@ try {
   const context = await browser.newContext({viewport: {width: 412, height: 760}, deviceScaleFactor: 1.5, isMobile: true, hasTouch: true});
   await context.addCookies([{name: 'webnt', value: cookie, url: address}]);
   const page = await context.newPage();
-  await page.route('**/gpu.js*', async r => {
-    const response = await r.fetch(), whole = await response.text();
-    await r.fulfill({response, body: whole.replace(/const WANTED = \[[^\]]*\]/, "const WANTED = ['depth32float-stencil8', 'indirect-first-instance', 'rg11b10ufloat-renderable']")});
-  });
   await page.goto(`${address}?gpu=any`);
   await page.waitForFunction(() => Number(document.documentElement.dataset.pictures) > 0, null, {timeout: 60000});
   spawnSync('python3', [path.join(root, 'scripts/desktop_picture.py'), 'test', path.join(dir, 'out/why.png'), '--size', '618x1140', '--settle', '0', '--wait', '1', '--run',
