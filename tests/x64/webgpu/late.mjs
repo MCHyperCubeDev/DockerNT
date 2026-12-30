@@ -27,6 +27,7 @@ try {
   await page.route('http://127.0.0.1/**', r => r.fulfill(r.request().url().endsWith('gpu.js')
     ? {contentType: 'text/javascript', body: socket + fs.readFileSync(path.join(root, 'web/desktop/gpu.js'), 'utf8')}
     : r.request().url().endsWith('scroll.js') ? {contentType: 'text/javascript', body: fs.readFileSync(path.join(root, 'web/desktop/scroll.js'), 'utf8')}
+    : r.request().url().endsWith('pace.js') ? {contentType: 'text/javascript', body: fs.readFileSync(path.join(root, 'web/desktop/pace.js'), 'utf8')}
     : {contentType: 'text/html', body: '<!doctype html><body style="margin:0;background:#202020"><canvas></canvas>'}));
   await page.goto('http://127.0.0.1/');
   const said = await page.evaluate(async () => {
@@ -58,6 +59,18 @@ try {
     kept(39, [[0, 0, 320, 200]]);  // said again
     kept(40, [[100, 50, 200, 150]]);
     await new Promise(done => setTimeout(done, 1000));
+    // Sixty more a second, which the page hears of in bunches, as over an uneven line: they are shown evenly (pace.js). A press
+    // shows at once what has come.
+    window.bunches = (from, touch) => new Promise(done => {
+      let n = 0, told = 0;
+      const begun = performance.now(), timer = setInterval(() => {
+        const now = performance.now() - begun;
+        for (; n < now / (1000 / 60); ++n) submit(color([0, 0, 1, 1]), present(from + n));
+        if (now < Math.ceil(told / 9) * 150) return;
+        for (; told < n; ++told) worker.postMessage({kept: true, surface: 1, picture: 7, serial: from + told, width: 320, height: 200, parts: [], when: Math.round(told * 1000 / 60)});
+        if (now > 6000) clearInterval(timer), touch && worker.postMessage({touched: true}), done(from + told);
+      }, 4);
+    });
     return said;
   });
   for (const s of said) console.log(`[gpu.js] ${s}`);
@@ -70,6 +83,14 @@ try {
   const good = String(seen) === '255,0,0,0,0,255,255,0,0';
   console.log(`${good ? 'PASS' : 'FAIL'}: pictures that the page hears of late: ${seen.join(' | ')}`);
   failed = !good;
+  const worker = page.workers()[0], next = await page.evaluate(() => bunches(41, false));
+  const {gaps, wait} = await worker.evaluate(() => { const t = gpu.times.filter(t => t > performance.now() - 3000); return {gaps: t.slice(1).map((n, i) => n - t[i]).sort((a, b) => b - a), wait: gpu.pace.wait}; });
+  const even = gaps.length > 100 && gaps[3] < 60;
+  console.log(`${even ? 'PASS' : 'FAIL'}: they are shown evenly: ${gaps.length} in three seconds, the longest gaps ${gaps.slice(0, 5).map(Math.round).join(', ')} ms; they wait for ${Math.round(wait)} ms`);
+  await page.evaluate(from => bunches(from, true), next);
+  const left = await worker.evaluate(() => new Promise(done => setTimeout(() => done([gpu.asked.length, gpu.pace.wait]))));
+  console.log(`${String(left) === '0,0' ? 'PASS' : 'FAIL'}: none waits when something is pressed: ${left}`);
+  failed ||= !even || String(left) !== '0,0';
 } finally {
   await browser.close();
 }

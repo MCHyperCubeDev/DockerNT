@@ -29,24 +29,25 @@ string splat(const string& v, T t, int n) { return n == 1 ? v : type(t, n) + "("
 // Registers are kept as unsigned numbers: what is in them may be a float or not, and a float's bits need not survive being copied.
 class Translator : Reader {
 public:
-    Translator(const u32* code, u32 words, const Key& key, Info& info) : Reader(code, words), key_(key), info_(info) {}
+    Translator(const u32* code, u32 words, const Key& key, Info& info, const Piece* geometry) : Reader(code, words), key_(key), info_(info), piece_(geometry) {}
 
     string run() {
         stage_ = Stage(code_[0] >> 16);
         info_ = {};
         info_.stage = stage_;
-        if (stage_ != Stage::Pixel && stage_ != Stage::Vertex && stage_ != Stage::Compute) fail("WebGPU has no geometry shaders and no tessellation");
+        if (stage_ != Stage::Pixel && stage_ != Stage::Vertex && stage_ != Stage::Compute && stage_ != Stage::Geometry) fail("WebGPU has no tessellation");
         end_ = std::min(end_, code_[1]);
         prescan();
         at_ = 2;
         while (at_ < end_) instruction();
         if (in_function_) body_ += "}\n";
-        return whole();
+        return stage_ == Stage::Geometry ? piece() : whole();
     }
 
 private:
     const Key& key_;
     Info& info_;
+    const Piece* piece_;
     Stage stage_;
     string global_, body_;
     u32 names_ = 0;
@@ -149,11 +150,17 @@ private:
         }
         case IMMEDIATE_CONSTANT_BUFFER: return "icb[" + index(o.idx[0]) + "]";
         case INPUT:
+            if (stage_ == Stage::Geometry) {
+                if (o.idx[0].relative || o.idx[0].imm || o.idx[1].relative) fail("a geometry shader that picks its vertex");
+                in_[o.idx[1].imm];
+                return "v" + num(o.idx[1].imm);
+            }
             in_[o.idx[0].imm];
             return index_in_ ? "v[" + index(o.idx[0]) + "]" : "v" + num(o.idx[0].imm);
         case OUTPUT:
             out_[o.idx[0].imm];
             return index_out_ ? "o[" + index(o.idx[0]) + "]" : "o" + num(o.idx[0].imm);
+        case INPUT_PRIMITIVEID: scalar = true; return "primitive_id";
         case INPUT_THREAD_ID: return "thread_id";
         case INPUT_THREAD_GROUP_ID: return "group_id";
         case INPUT_THREAD_ID_IN_GROUP: return "local_id";
@@ -228,8 +235,9 @@ private:
 
     // ---- declarations ----
 
+    const char* group() const { return stage_ == Stage::Pixel ? "1" : stage_ == Stage::Geometry ? "2" : "0"; }
     Slot& slot(Kind k, Dim d, u32 i, u32 base, const string& what) {
-        global_ += "@group(" + string(stage_ == Stage::Pixel ? "1" : "0") + ") @binding(" + num(base + i) + ") " + what + ";\n";
+        global_ += string("@group(") + group() + ") @binding(" + num(base + i) + ") " + what + ";\n";
         info_.slots.push_back({k, d, u8(i), base + i});
         return info_.slots.back();
     }
@@ -462,6 +470,10 @@ private:
                 special_.insert(o.type);
                 break;
             }
+            if (stage_ == Stage::Geometry) {
+                in_[o.idx[1].imm];
+                break;
+            }
             if (o.idx[0].imm >= 32) fail("an input register over 31");
             Reg& r = in_[o.idx[0].imm];
             if (op >= DCL_INPUT_PS) r.mode = token >> 11 & 0xF;
@@ -486,6 +498,14 @@ private:
             }
             break;
         }
+        case DCL_GS_INPUT:
+            if ((token >> 11 & 0x3F) != 1) fail("a geometry shader of lines or triangles that does more than pass them on");
+            break;
+        case DCL_GS_OUTPUT_TOPOLOGY: info_.topology = token >> 11 & 0x7F; break;
+        case DCL_MAX_VERTICES: info_.most = code_[at_]; break;
+        case DCL_GS_INSTANCES:
+            if (code_[at_] > 1) fail("a geometry shader with instances");
+            break;
         case DCL_FUNCTION_BODY:
         case DCL_FUNCTION_TABLE:
         case DCL_INTERFACE: fail("shader interfaces");
@@ -505,6 +525,60 @@ private:
     }
 
     // ---- inputs and outputs ----
+
+    // A geometry shader of points: gs_body(), which leaves in gs_e# the vertex of number gs_want.
+    string piece() {
+        const u32 most = info_.most;
+        if (!most || !main_) fail("a geometry shader that draws nothing");
+        info_.topology = info_.topology == 1 ? 1 : info_.topology == 3 ? 2 : 4;
+        info_.vertices = info_.topology == 1 ? most : info_.topology == 2 ? 2 * (most - 1) : 3 * (std::max(most, 2u) - 2);
+        if (!info_.vertices) fail("a geometry shader that draws nothing");
+        string g = "var<private> nought: u32;\nvar<private> primitive_id: u32;\nvar<private> want: u32;\nvar<private> made: u32;\nvar<private> strip: u32;\nvar<private> strips: array<u32, " + num(most) + ">;\n", keep;
+        if (index_out_) g += "var<private> o: array<vec4<u32>, 32>;\n";
+        for (auto& [i, r] : in_) g += "var<private> v" + num(i) + ": vec4<u32>;\n", info_.inputs |= 1u << i;
+        for (auto& [i, r] : out_) {
+            if (!index_out_) g += "var<private> o" + num(i) + ": vec4<u32>;\n";
+            g += "var<private> e" + num(i) + ": vec4<u32>;\n";
+            keep += " e" + num(i) + " = " + (index_out_ ? "o[" + num(i) + "]" : "o" + num(i)) + ";";
+            info_.written |= 1u << i;
+            for (auto& s : r.system) info_.system.push_back({u8(i), u8(s.name), u8(s.mask)});
+        }
+        g += "fn emit() {\n    if (made < " + uint_(most) + ") { strips[made] = strip; }\n    if (made == want) {" + keep + " }\n    made++;\n}\n";
+        if (info_.extra) g += string("@group(") + group() + ") @binding(" + num(kExtra) + ") var<uniform> extra: array<vec4<u32>, " + num(info_.extra) + ">;\n";
+        return renamed(g + global_ + body_);
+    }
+    // With other names for what the vertex shader has too.
+    static string renamed(const string& code) {
+        auto part = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'; };
+        auto name = [&](size_t at) {
+            size_t end = at;
+            while (end < code.size() && part(code[end])) ++end;
+            return code.substr(at, end - at);
+        };
+        std::set<string> names;
+        for (size_t at = 0; at < code.size(); at = code.find('\n', at) + 1) {  // every declaration begins a line, and nothing inside a function is one
+            if (!code.compare(at, 3, "fn ")) names.insert(name(at + 3));
+            size_t end = code.find('\n', at), var = code.find("var", at);
+            if ((!code.compare(at, 4, "var<") || !code.compare(at, 6, "@group")) && var < end) {
+                var += 3;
+                if (code[var] == '<') var = code.find('>', var) + 1;
+                names.insert(name(var + 1));
+            }
+            if (end == string::npos) break;
+        }
+        string out;
+        for (size_t at = 0; at < code.size();) {
+            if (!part(code[at])) {
+                out += code[at++];
+                continue;
+            }
+            string word = name(at);
+            if (names.count(word) && (!at || code[at - 1] != '.')) out += "gs_";
+            out += word;
+            at += word.size();
+        }
+        return out;
+    }
 
     string whole() {
         string g = "diagnostic(off, derivative_uniformity);\n", in, load, out, save;
@@ -539,7 +613,8 @@ private:
                 case N_VERTEX_ID:
                 case N_INSTANCE_ID:
                     if (!info_.extra) info_.extra = 1;
-                    v = s.name == N_VERTEX_ID ? builtin("vertex_index", "u32") + " - extra[0].x" : builtin("instance_index", "u32") + " - extra[0].y";
+                    if (piece_) v = "(" + builtin("instance_index", "u32") + " - extra[0].y) " + (s.name == N_VERTEX_ID ? "%" : "/") + " max(1u, extra[0].z)";
+                    else v = s.name == N_VERTEX_ID ? builtin("vertex_index", "u32") + " - extra[0].x" : builtin("instance_index", "u32") + " - extra[0].y";
                     break;
                 case N_SAMPLE_INDEX: v = builtin("sample_index", "u32"); break;
                 case N_FRONT_FACE: v = "select(0u, 0xffffffffu, " + builtin("front_facing", "bool") + ")"; break;
@@ -576,9 +651,30 @@ private:
         u32 clips = 0;
         string clip;
         if (stage_ == Stage::Vertex) out = "    @builtin(position) position: vec4<f32>,\n", save = "    var q: Out;\n";
-        for (auto& [i, r] : out_) {
-            string from = reg(index_out_, 'o', i);
-            if (!index_out_) g += "var<private> " + from + ": vec4<u32>;\n";
+        std::map<u32, Reg> last;  // what goes to the rasterizer: from here, or from the geometry shader
+        if (piece_) {
+            info_.extra = std::max(1u, info_.extra);
+            const Info& gs = piece_->info;
+            string run = "    gs_primitive_id = (" + builtin("instance_index", "u32") + " - extra[0].y) % max(1u, extra[0].z);\n    let corner = " + builtin("vertex_index", "u32") + ";\n";
+            for (auto& [i, r] : out_)
+                if (gs.inputs >> i & 1) run += "    gs_v" + num(i) + " = " + reg(index_out_, 'o', i) + ";\n";
+            // Every other triangle of a strip goes the other way round.
+            if (gs.topology == 4) run += "    let first = corner / 3u;\n    let k = corner % 3u;\n    let end = first + 2u;\n    gs_want = first + select(k, 3u - k, (first & 1u) == 1u && k > 0u);\n";
+            else if (gs.topology == 2) run += "    let first = corner / 2u;\n    let end = first + 1u;\n    gs_want = first + corner % 2u;\n";
+            else run += "    let first = corner;\n    let end = first;\n    gs_want = first;\n";
+            save = run + "    gs_body();\n" + save;
+            for (u32 i = 0; i < 32; ++i)
+                if (gs.written >> i & 1) last[i];
+            for (auto& s : gs.system) last[s.reg].system.push_back({s.name, s.mask});
+            if (!index_out_)
+                for (auto& [i, r] : out_) g += "var<private> o" + num(i) + ": vec4<u32>;\n";
+        } else {
+            last = out_;
+        }
+        auto from_reg = [&](u32 i) { return piece_ ? "gs_e" + num(i) : reg(index_out_, 'o', i); };
+        for (auto& [i, r] : last) {
+            string from = from_reg(i);
+            if (!index_out_ && !piece_) g += "var<private> " + from + ": vec4<u32>;\n";
             for (auto& s : r.system) {
                 if (s.name == N_POSITION) save += "    q.position = bitcast<vec4<f32>>(" + from + ");\n";
                 if (s.name == N_LAYER || s.name == N_VIEWPORT) fail("a layer or viewport chosen by the vertex shader");
@@ -599,8 +695,10 @@ private:
                 if (!(key_.next >> i & 1)) continue;
                 T t = key_.next_mode[i] == 1 ? U : F;
                 out += "    @location(" + num(location(key_.next, i)) + ") " + interpolation(key_.next_mode[i]) + "a" + num(i) + ": " + type(t, 4) + ",\n";
-                if (out_.count(i)) save += "    q.a" + num(i) + " = " + as(reg(index_out_, 'o', i), U, t, 4) + ";\n";
+                if (last.count(i)) save += "    q.a" + num(i) + " = " + as(from_reg(i), U, t, 4) + ";\n";
             }
+            // One that did not come out, or whose vertices are of two strips: all of them are at one place, outside.
+            if (piece_) save += "    if (end >= min(gs_made, " + uint_(piece_->info.most) + ") || gs_strips[first] != gs_strips[end]) { q.position = vec4<f32>(2.0, 2.0, 2.0, 1.0); }\n";
         } else if (stage_ == Stage::Pixel) {
             if (key_.dual_source) g = "enable dual_source_blending;\n" + g;
             for (auto& [i, r] : out_) {
@@ -628,8 +726,9 @@ private:
             if (!out.empty()) save = "    var q: Out;\n" + save;
         }
         if (info_.extra)
-            g += "@group(" + string(stage_ == Stage::Pixel ? "1" : "0") + ") @binding(" + num(kExtra) + ") var<uniform> extra: array<vec4<u32>, " + num(info_.extra) + ">;\n";
+            g += string("@group(") + group() + ") @binding(" + num(kExtra) + ") var<uniform> extra: array<vec4<u32>, " + num(info_.extra) + ">;\n";
         g += global_ + body_;
+        if (piece_) g += piece_->code;
         if (!in.empty()) g += "struct In {\n" + in + "}\n";
         if (!out.empty()) g += "struct Out {\n" + out + "}\n";
         if (stage_ == Stage::Compute) {
@@ -756,6 +855,16 @@ private:
             line("if (" + c + ") { label" + num(operand().idx[0].imm) + "(); }");
             return true;
         }
+        case EMIT: line("emit();"); return true;
+        case CUT: line("strip++;"); return true;
+        case EMITTHENCUT: line("emit();"), line("strip++;"); return true;
+        case EMIT_STREAM:
+        case CUT_STREAM:
+        case EMITTHENCUT_STREAM:
+            if (operand().idx[0].imm) return true;  // the rasterizer has the first
+            if (op != CUT_STREAM) line("emit();");
+            if (op != EMIT_STREAM) line("strip++;");
+            return true;
         case DISCARD: line("if (" + test(token) + ") { discard; }"); return true;
         case SYNC: {
             u32 f = token >> 11 & 0xF;  // 1 threads, 2 group memory, 4 UAVs of the group, 8 UAVs
@@ -1366,15 +1475,166 @@ private:
     }
 };
 
+// Runs a geometry shader for a primitive, with what its registers hold known only by where it came from.
+class Passing : Reader {
+public:
+    Passing(const u32* code, u32 words) : Reader(code, words) {}
+
+    // Which vertex the registers of `flat` are from; -1 when it does not just pass on what is read.
+    int lead(u32 primitive, u32 read, u32 flat) {
+        primitive_ = primitive;
+        end_ = std::min(end_, code_[1]);
+        for (at_ = 2; at_ < end_;) {
+            const u32 token = code_[at_], op = opcode(token), next = at_ + length(at_);
+            ++at_;
+            if (op == RET) break;
+            if (op == CUSTOMDATA) return -1;
+            skip_extended(token);
+            if (!step(op, token)) return -1;
+            at_ = next;
+        }
+        if (made_.size() != vertices_ || vertices_ < 2) return -1;
+        int from = -1;
+        for (u32 k = 0; k < vertices_; ++k)
+            for (auto& [at, v] : made_[k]) {
+                const u32 reg = at / 4;
+                if (!(read >> reg & 1) && !(system_ >> reg & 1)) continue;
+                if (v.known || v.reg != at) return -1;
+                if (flat >> reg & 1 && !(system_ >> reg & 1)) {
+                    if (from >= 0 && from != int(v.vertex)) return -1;
+                    from = int(v.vertex);
+                } else if (v.vertex != k) {
+                    return -1;
+                }
+            }
+        return std::max(from, 0);
+    }
+
+private:
+    struct Value {
+        bool known = false;
+        u32 number = 0, vertex = ~0u, reg = 0;  // the register's number times four, and the component
+    };
+    u32 primitive_ = 0, vertices_ = 0, system_ = 0;
+    std::map<u32, Value> temps_, out_;
+    std::vector<std::map<u32, Value>> made_;
+
+    Value get(const Operand& o, u32 comp) {
+        const u32 c = o.swizzle[comp];
+        if (o.abs || (o.neg && o.type != IMMEDIATE32 && o.type != TEMP)) fail("");
+        Value v;
+        auto index = [&](const Index& x) {
+            if (!x.relative) return x.imm;
+            if (x.rel_type != TEMP || !temps_[x.rel_reg * 4 + x.rel_comp].known) fail("");
+            return x.imm + temps_[x.rel_reg * 4 + x.rel_comp].number;
+        };
+        if (o.type == IMMEDIATE32) v = {true, o.imm[o.comps == 4 ? c : 0]};
+        else if (o.type == INPUT_PRIMITIVEID) v = {true, primitive_};
+        else if (o.type == TEMP) v = temps_[index(o.idx[0]) * 4 + c];
+        else if (o.type == INPUT) v = {false, 0, index(o.idx[0]), index(o.idx[1]) * 4 + c};
+        else fail("");
+        if (o.neg) {
+            if (!v.known) fail("");
+            v.number = 0u - v.number;
+        }
+        return v;
+    }
+    void put(const Operand& o, const Value (&v)[4]) {
+        if (o.type == NUL) return;
+        if ((o.type != TEMP && o.type != OUTPUT) || o.idx[0].relative) fail("");
+        for (u32 c = 0; c < 4; ++c)
+            if (o.mask >> c & 1) (o.type == TEMP ? temps_ : out_)[o.idx[0].imm * 4 + c] = v[c];
+    }
+    bool step(u32 op, u32 token) {
+        Value v[4];
+        switch (op) {
+        case DCL_GS_INPUT: vertices_ = (token >> 11 & 0x3F) == 2 ? 2 : (token >> 11 & 0x3F) == 3 ? 3 : 0; return vertices_ != 0;
+        case DCL_GS_INSTANCES: return code_[at_] <= 1;
+        case DCL_OUTPUT_SIV: {
+            Operand o = operand();
+            const u32 name = code_[at_] & 0xFFFF;
+            if (name != N_POSITION && name != N_CLIP && name != N_CULL) return false;
+            system_ |= 1u << (o.idx[0].imm & 31);
+            return true;
+        }
+        case EMIT_STREAM:
+        case CUT_STREAM:
+        case EMITTHENCUT_STREAM:
+            if (operand().idx[0].imm) return false;
+            [[fallthrough]];
+        case EMIT:
+        case CUT:
+        case EMITTHENCUT:
+            if (op == CUT || op == CUT_STREAM) return made_.empty() || made_.size() == vertices_;
+            made_.push_back(out_);
+            return made_.size() <= vertices_;
+        case NOP: return true;
+        case MOV:
+        case INEG:
+        case NOT: {
+            if (op == MOV && (token >> 13 & 1)) return false;
+            Operand to = operand(), a = operand();
+            for (u32 c = 0; c < 4; ++c) {
+                if (!(to.mask >> c & 1)) continue;
+                v[c] = get(a, c);
+                if (op != MOV && !v[c].known) return false;
+                if (op == INEG) v[c].number = 0u - v[c].number;
+                if (op == NOT) v[c].number = ~v[c].number;
+            }
+            put(to, v);
+            return true;
+        }
+        case MOVC: {
+            Operand to = operand(), test = operand(), a = operand(), b = operand();
+            for (u32 c = 0; c < 4; ++c) {
+                if (!(to.mask >> c & 1)) continue;
+                const Value t = get(test, c);
+                if (!t.known) return false;
+                v[c] = get(t.number ? a : b, c);
+            }
+            put(to, v);
+            return true;
+        }
+        case AND: case OR: case XOR: case IADD: case IEQ: case INE: case ULT: case UGE: case ILT: case IGE: case ISHL: case USHR: {
+            Operand to = operand(), a = operand(), b = operand();
+            for (u32 c = 0; c < 4; ++c) {
+                if (!(to.mask >> c & 1)) continue;
+                const Value p = get(a, c), q = get(b, c);
+                if (!p.known || !q.known) return false;
+                const u32 x = p.number, y = q.number, yes = ~0u;
+                v[c] = {true, op == AND ? x & y : op == OR ? x | y : op == XOR ? x ^ y : op == IADD ? x + y : op == ISHL ? x << (y & 31) : op == USHR ? x >> (y & 31)
+                              : (op == IEQ ? x == y : op == INE ? x != y : op == ULT ? x < y : op == UGE ? x >= y : op == ILT ? int32_t(x) < int32_t(y) : int32_t(x) >= int32_t(y)) ? yes : 0};
+            }
+            put(to, v);
+            return true;
+        }
+        }
+        return (op >= DCL_RESOURCE && op <= DCL_GLOBAL_FLAGS) || op == DCL_STREAM;
+    }
+};
+
 }  // namespace
 
-bool translate(const u32* code, u32 words, const Key& key, string& out, Info& info, string& error) {
+bool passes_on(const u32* code, u32 words, u32 read, u32 flat, u32 leads[2]) {
+    try {
+        for (u32 i = 0; i < 2; ++i) {
+            const int from = Passing(code, words).lead(i, read, flat);
+            if (from < 0) return false;
+            leads[i] = u32(from);
+        }
+    } catch (const Failure&) {
+        return false;
+    }
+    return true;
+}
+
+bool translate(const u32* code, u32 words, const Key& key, string& out, Info& info, string& error, const Piece* geometry) {
     if (words < 2) {
         error = "no code";
         return false;
     }
     try {
-        out = Translator(code, words, key, info).run();
+        out = Translator(code, words, key, info, geometry).run();
     } catch (const Failure& f) {
         error = f.why;
         return false;

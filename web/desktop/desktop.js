@@ -345,7 +345,8 @@ const layers = new Map();  // by name: {canvas, gpu}
 const behind = document.getElementById('behind');
 
 function kept([gpu, surface, picture, serial, width, height, ...parts]) {
-  gpus.get(gpu)?.postMessage(width ? {kept: true, surface, picture, serial, width, height, parts: parts.flatMap((_, i) => i % 4 ? [] : [parts.slice(i, i + 4)])} : {gone: surface});
+  const when = parts.length % 4 ? parts.pop() : undefined;  // it was presented, by the server's clock
+  gpus.get(gpu)?.postMessage(width ? {kept: true, surface, picture, serial, width, height, when, parts: parts.flatMap((_, i) => i % 4 ? [] : [parts.slice(i, i + 4)])} : {gone: surface});
 }
 
 // All that is to be seen now, from the back to the front: behind the desktop, and behind the window that is dragged.
@@ -1069,6 +1070,14 @@ canvas.addEventListener('wheel', event => {
     if (whole && line === 'w' && !holds && !event.ctrlKey && !event.shiftKey) ahead.turn(whole, Math.round(event.offsetX * scale), Math.round(event.offsetY * scale));
   }
 }, {passive: false});
+
+// Pictures may wait a little, to be shown evenly (pace.js), but not for someone who does something.
+let touched = 0;
+for (const what of ['pointerdown', 'pointermove', 'keydown', 'input', 'wheel']) addEventListener(what, event => {
+  if (!gpus.size || event.timeStamp - touched < 200 || what === 'pointermove' && !event.buttons && !holds) return;
+  touched = event.timeStamp;
+  for (const worker of gpus.values()) worker.postMessage({touched: true});
+}, {capture: true, passive: true});
 
 // ---- the keyboard ----
 
