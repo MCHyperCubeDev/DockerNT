@@ -317,6 +317,12 @@ where the user has chosen UDP.
 The user can choose in the ball, for sound and for input by itself: automatic, UDP without the relay, UDP only through it, or TCP. Each browser keeps its choice. `pntudp` is started
 anew for another one; until that way is there, or where it does not come, all of it goes over TCP.
 
+The shared folder is the user's Downloads (`files.py`, `web/ui/files.js`; `WEBNT_FILES`). Downloads are plain HTTP with ranges, or a connection by WebRTC
+of their own, for which `pntudp` runs once more and reads the file itself. Uploads come over a WebSocket, whose server says of each piece that
+it is there, and are kept in `uploads/`, beside Windows, until they are whole. So that keys and pictures do not wait behind files, the way
+there and back is timed while one goes: `Pace` in `files.py` slows downloads down, and the page has less of an upload on the way. While something is under way a
+page that has lost its connection does not begin anew by itself. Links are not followed: a program could make one that leads out of Windows.
+
 What programs draw with the browser's graphics card (`/gpu`), videos among it, still goes over TCP only. The test in the page of the settings (`direct.py`, `web/ui/direct.js`) shows whether
 there can be a way over UDP, and how fast and even it is.
 

@@ -7,6 +7,8 @@ const text = window.webntText;
 // there to the nearer side. A click on it opens what there is to do and to know.
 import {computed, onMounted, reactive, ref} from 'vue';
 import {Border, Button, Flyout, StackPanel, TextBlock, ToggleSwitch} from 'winuionweb';
+import Files from './Files.vue';
+import {moving, send, take_dropped} from './files.js';
 
 const kSize = 52, kEdge = 6, kStill = 6;  // pixels: how large it is, how far from the side, and how far a click may move
 const keys = document.getElementById('keys');
@@ -67,6 +69,10 @@ function up(event) {
 const clicked = () => { if (!moved) toggle_panel(); };
 async function toggle_panel() {
   if (open.value) return panel.value.Hide(false);
+  if (!moving.length) files.value = false;
+  await show_panel();
+}
+async function show_panel() {
   open.value = true;
   await panel.value.ShowAt(ball.value, {Placement: place.right ? 'Left' : 'Right'});
 }
@@ -82,6 +88,15 @@ function close() {
   panel.value.Hide(false);
   keys.focus({preventScroll: true});
 }
+
+// The shared folder, in the place of the rest.
+const shares = ref(false), files = ref(false), folder = ref('');
+take_dropped(async dropped => {
+  if (!shares.value) return;
+  send(dropped, files.value ? folder.value : '');
+  files.value = true;
+  if (!open.value) await show_panel();
+});
 
 const full = ref(false), can = document.fullscreenEnabled;
 const go = path => location.assign(path + location.search);
@@ -150,7 +165,7 @@ addEventListener('webnt-screen', measure);
 onMounted(measure);
 // What runs here, for pictures of it that people send.
 const made = ref('');
-fetch('/state').then(r => r.json()).then(state => { made.value = state.made ?? ''; }).catch(() => {});
+fetch('/state').then(r => r.json()).then(state => { made.value = state.made ?? '', shares.value = !!state.files; }).catch(() => {});
 const leave = ref();
 const facts = computed(() => [
   ['fps', text('Pictures a second', '帧率'), `${fps.value} FPS`],
@@ -170,7 +185,10 @@ const facts = computed(() => [
 <template>
   <!-- It does not take the focus when it opens: no ring around a switch for a finger, and the keyboard stays as it is. -->
   <Flyout ref="panel" :AllowFocusOnInteraction="false" @Closed="closed">
-    <StackPanel id="panel" :Spacing="16" Width="264">
+    <StackPanel v-if="files" id="panel" Width="304">
+      <Files v-model:path="folder" :shown="open" @back="files = false" />
+    </StackPanel>
+    <StackPanel v-else id="panel" :Spacing="16" Width="264">
       <div class="facts">
         <template v-for="[id, name, value] in facts" :key="id">
           <TextBlock :Text="name" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
@@ -192,6 +210,7 @@ const facts = computed(() => [
       </StackPanel>
       <form ref="leave" class="buttons" method="post" action="/logout" @submit.prevent>
         <Button v-if="can" id="full" @Click="toggle_full">{{ full ? text('Leave full screen', '退出全屏') : text('Full screen', '全屏') }}</Button>
+        <Button v-if="shares" id="share" @Click="files = true">{{ text('Shared folder', '共享文件夹') }}</Button>
         <Button id="apps" @Click="go('/apps')">{{ tab ? text('All programs', '全部程序') : text('Tabs mode', '多标签页模式') }}</Button>
         <Button v-if="tab" id="desktop" @Click="go('/')">{{ text('Desktop mode', '桌面模式') }}</Button>
         <Button id="settings" @Click="settings">{{ text('Settings', '设置') }}</Button>

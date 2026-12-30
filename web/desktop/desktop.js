@@ -741,6 +741,17 @@ function closed() {
     say.classList.toggle('still', !!ended);  // nothing that one could wait for
     if (off) say.append(turnOn());
     // Windows goes on meanwhile. The page begins anew: what it had been told may no longer be so.
+    // But not before what is on its way to the shared folder or from it has come (web/ui/files.js), unless the user wants that.
+    if (!ended && window.webntFiles?.busy) {
+      const button = document.createElement('button'), now = new Promise(done => { button.onclick = done; });
+      button.id = 'turn-on';
+      button.textContent = text('Connect now', '立即重新连接');
+      say.textContent = text('The connection was lost. The page connects again when the files have been transferred. Doing so now would stop them.', '连接已断开。文件传完后会自动重新连接；现在就重连会中断传输。');
+      say.append(button);
+      await Promise.race([window.webntFiles.idle(), now]);
+      button.remove();
+      say.textContent = text('Connecting again …', '正在重新连接…');
+    }
     for (let wait = 500; !ended; wait = Math.min(wait * 1.5, 5000)) {
       await new Promise(r => setTimeout(r, wait));
       const answer = await fetch('/state', {cache: 'no-store', signal: AbortSignal.timeout(10000)}).catch(() => null);
