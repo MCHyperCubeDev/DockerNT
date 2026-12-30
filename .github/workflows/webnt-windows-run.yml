@@ -42,8 +42,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Tools
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q ninja-build gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 ccache gdb libjpeg-turbo8-dev libdeflate-dev
+          ./scripts/ci_packages.sh ninja-build gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 ccache gdb libjpeg-turbo8-dev libdeflate-dev
           pip install --break-system-packages ziglang==0.17.0
           printf '#!/bin/sh\nexec python3 -m ziglang "$@"\n' | sudo tee /usr/local/bin/zig >/dev/null
           sudo chmod +x /usr/local/bin/zig

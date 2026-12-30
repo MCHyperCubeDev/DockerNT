@@ -478,7 +478,8 @@ class Gpu {
     const gpu = new Gpu(device, send);
     const features = [...device.features];
     gpu.notes = [];
-    gpu.ways = ways ?? await Promise.all(VIDEO.map((_, codec) => gpu.way(codec)));
+    // Decoders of phones may not answer at all: without them, programs have the GPU nevertheless.
+    gpu.ways = ways ?? await Promise.all(VIDEO.map((_, codec) => Promise.race([gpu.way(codec), new Promise(r => setTimeout(r, 4000))])));
     ['vp9', 'h264', 'av1'].forEach((name, codec) => gpu.ways[codec] && features.push(`decodes-${name}`));
     if (device.features.has('texture-formats-tier1') && await gpu.filters('r16unorm')) features.push('norm16-filterable');
     send('webgpu\n' + features.join('\n') + (packed ? '\npacked' : '') + `\nnumber ${number}\n` + LIMITS.map(l => `${l} ${device.limits[l]}`).join('\n') + '\n');
@@ -1414,7 +1415,21 @@ struct Place { at: vec4<i32>, area: vec4<i32> }
     let area = place.area;
     if (all(spot >= area.xy) && all(spot < area.zw)) {
         spot.y -= place.at.z;
-        if (spot.y < area.y || spot.y >= area.w) { spot = vec2(area.x + 1, clamp(spot.y, area.y, area.w - 1)); }
+        // What comes into view has the colour that most of the row next to it has. If none has, as in a map, what was there stays.
+        if (spot.y < area.y || spot.y >= area.w) {
+            let y = clamp(spot.y, area.y, area.w - 1);
+            var most = vec4<f32>(0.0);
+            var n = 0;
+            for (var i = 0; i < 24; i++) {
+                let c = textureLoad(t, vec2(area.x + (area.z - area.x) * (2 * i + 1) / 48, y), 0);
+                if (n == 0) { most = c; }
+                n += select(-1, 1, all(c == most));
+            }
+            n = 0;
+            for (var i = 0; i < 24; i++) { n += select(0, 1, all(textureLoad(t, vec2(area.x + (area.z - area.x) * (2 * i + 1) / 48, y), 0) == most)); }
+            if (n >= 12) { return most; }
+            spot.y += place.at.z;
+        }
     }
     return textureLoad(t, spot, 0);
 }
@@ -1448,13 +1463,24 @@ self.onmessage = async ({data: {address, ways, tabs}}) => {
     channel.postMessage({begun: number});
   }
   self.onmessage = ({data}) => gpu ? gpu.page(data) : early.push(data);
-  const socket = new WebSocket(address);
-  socket.binaryType = 'arraybuffer';
-  const opened = new Promise((good, bad) => { socket.onopen = good; socket.onerror = socket.onclose = () => bad(new Error('no connection')); });
+  let socket;
   const waiting = [];
-  socket.onmessage = e => gpu ? gpu.take(e.data) : waiting.push(e.data);
+  const connect = () => new Promise((good, bad) => {
+    socket = new WebSocket(address);
+    socket.binaryType = 'arraybuffer';
+    socket.onopen = good;
+    socket.onerror = socket.onclose = () => bad(new Error('no connection'));
+    socket.onmessage = e => gpu ? gpu.take(e.data) : waiting.push(e.data);
+  });
   try {
-    await opened;
+    // A phone's network fails now and then. The program waits, but not for long: a browser that got no GPU does without from then on.
+    for (let tries = 1; ; ++tries) try {
+      await connect();
+      break;
+    } catch (e) {
+      if (tries === 4) throw e;
+      await new Promise(r => setTimeout(r, 300 * tries));
+    }
     socket.onclose = () => {
       self.postMessage('ended');
       self.close();

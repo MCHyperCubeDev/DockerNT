@@ -105,14 +105,32 @@ function look_at_painted() {
   // Where programs draw with the GPU it is to be empty.
   const open = [];
   for (let i = 0; i + 16 <= onDesktop.length; i += 16) open.push(onDesktop.slice(i + 12, i + 16));
+  // Small ones may have none of those pixels in them: all of theirs are looked at.
+  const small = ([, , w, h]) => w < 2 * kLook || w * h < 16 * kLook * kLook, narrow = new Map();  // by where they are across
+  for (const one of all) if (small(one)) narrow.set(`${one[0]} ${one[2]}`, [...narrow.get(`${one[0]} ${one[2]}`) ?? [], one]);
+  const lost_small = () => [...narrow.values()].some(those => {
+    const [x, , w] = those[0], top = Math.min(...those.map(t => t[1])), bottom = Math.min(canvas.height, Math.max(...those.map(t => t[1] + t[3])));
+    if (bottom <= top) return false;
+    glance_at.canvas.width = w, glance_at.canvas.height = bottom - top;
+    glance_at.drawImage(canvas, x, top, w, bottom - top, 0, 0, w, bottom - top);
+    const {data} = glance_at.getImageData(0, 0, w, bottom - top);
+    return those.some(([, y, , h]) => {
+      let empty = 0, seen = 0;
+      for (let j = y; j < Math.min(y + h, bottom); ++j) for (let i = 0; i < w; ++i)
+        if (++seen && !data[((j - top) * w + i) * 4 + 3] && !open.some(([l, t, r, b]) => x + i >= l && x + i < r && j >= t && j < b)) ++empty;
+      return empty > 3 * kLook && empty * 4 > seen;
+    });
+  });
   // A few pixels may be meant to be empty anywhere.
-  const lost = all.some(([x, y, w, h]) => {
+  const lost = all.some(one => {
+    const [x, y, w, h] = one;
+    if (small(one)) return false;
     let empty = 0, seen = 0;
     for (let j = Math.ceil(y / kLook); (j + 1) * kLook <= Math.min(y + h, canvas.height); ++j)
       for (let i = Math.ceil(x / kLook); (i + 1) * kLook <= Math.min(x + w, canvas.width); ++i)
         if (++seen && !data[(j * width + i) * 4 + 3] && !open.some(([l, t, r, b]) => (i + 1) * kLook > l && i * kLook < r && (j + 1) * kLook > t && j * kLook < b)) ++empty;
     return empty > 3 && empty * 4 > seen;
-  });
+  }) || lost_small();
   if (!lost) return;
   console.warn('the canvas has lost what was painted from another one');
   document.documentElement.dataset.bypixels = by_pixels = true;

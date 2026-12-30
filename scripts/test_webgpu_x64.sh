@@ -28,7 +28,15 @@ case $1 in
         echo +cpu | sudo tee /sys/fs/cgroup/cgroup.subtree_control > /dev/null
         sudo mkdir -p $CGROUP
     fi
-    setsid bash -c '[ -z "${CGROUP:-}" ] || echo $$ | sudo tee $CGROUP/cgroup.procs > /dev/null; exec scripts/run_desktop_x64.sh "$1" --port 8123' - "$dir" > "$dir/out/gateway.txt" 2>&1 &
+    ours=$PWD
+    if [ "$1" = --webgl ]; then  # with what the GPUs of many phones have: Direct3D asks for more, and must be there in full
+        ours=$(mktemp -d)
+        cp -r scripts web "$ours/"
+        ln -s "$PWD/build" "$ours/build"
+        sed -i -z "s/const WANTED = \[[^]]*\]/const WANTED = ['depth32float-stencil8', 'indirect-first-instance', 'rg11b10ufloat-renderable']/" "$ours/web/desktop/gpu.js"
+        ! cmp -s web/desktop/gpu.js "$ours/web/desktop/gpu.js"
+    fi
+    setsid bash -c '[ -z "${CGROUP:-}" ] || echo $$ | sudo tee $CGROUP/cgroup.procs > /dev/null; exec "$1"/scripts/run_desktop_x64.sh "$2" --port 8123' - "$ours" "$dir" > "$dir/out/gateway.txt" 2>&1 &
     desktop=$!
     # All of it, the programs and the gateway too: a session lives as long as any of its processes.
     trap 'kill -KILL -- -$desktop 2>/dev/null || true; wait $desktop 2>/dev/null || true; for _ in $(seq 50); do grep -q "@test\$" /proc/net/unix || break; sleep 0.1; done' EXIT

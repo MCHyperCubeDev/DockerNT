@@ -281,6 +281,24 @@ const ahead = (() => {
     show_moved();
     if (pane.pane.busy(performance.now())) pane.timer = requestAnimationFrame(roll);
   }
+  // What a page has behind its text, going by a row of it. Nothing if it is a picture or a map: there what was seen before stays,
+  // rather than one of its colours over all of it.
+  const taste = Object.assign(document.createElement('canvas'), {width: 48, height: 1}).getContext('2d', {willReadFrequently: true});
+  taste.imageSmoothingEnabled = false;
+  function ground(x, y, width) {
+    const now = performance.now(), known = pane.ground;
+    if (known?.y === y && now - known.at < 150) return known.colour;
+    taste.clearRect(0, 0, 48, 1);
+    taste.drawImage(canvas, x, y, width, 1, 0, 0, 48, 1);
+    const counts = new Map(), {data} = taste.getImageData(0, 0, 48, 1);
+    for (let i = 0; i < data.length; i += 4) {
+      const colour = `rgb(${data[i]} ${data[i + 1]} ${data[i + 2]} / ${data[i + 3] / 255})`;
+      counts.set(colour, (counts.get(colour) ?? 0) + 1);
+    }
+    const [colour, most] = [...counts].reduce((a, b) => b[1] > a[1] ? b : a);
+    pane.ground = {y, at: now, colour: most >= 24 ? colour : null};
+    return pane.ground.colour;
+  }
   // The pane, moved by what the server has not done yet, over what it has.
   function show_moved() {
     const by = pane.pane.step(performance.now()), window = windows.find(w => w.id === pane.window);
@@ -289,9 +307,8 @@ const ahead = (() => {
     if (picture.width !== width || picture.height !== height) picture.width = width, picture.height = height;
     const paint = picture.getContext('2d');
     paint.clearRect(0, 0, width, height);
-    const edge = by > 0 ? 0 : height - 1;
-    paint.drawImage(canvas, x + l + 1, y + t + edge, 1, 1, 0, 0, width, height);
-    paint.clearRect(0, by, width, height);
+    const empty = ground(x + l, y + (by > 0 ? t : b - 1), width);
+    if (empty) paint.fillStyle = empty, paint.fillRect(0, by > 0 ? 0 : height + by, width, Math.abs(by));
     paint.drawImage(canvas, x + l, y + t, width, height, 0, by, width, height);
     // Not over the windows in front of it.
     let seen = [[0, 0, width, height]];

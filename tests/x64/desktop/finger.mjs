@@ -40,7 +40,8 @@ try {
       return [over ? top(over, Math.round(parseFloat(over.style.top))) : sent, sent];
     };
     window.film = [];
-    (function look() { film.push([performance.now(), ...seen()]); setTimeout(() => requestAnimationFrame(look), 40); })();
+    window.places = new Set();  // where what is moved was from left to right
+    (function look() { film.push([performance.now(), ...seen()]); const o = document.querySelector('#scrolled canvas'); if (o) places.add(`${Math.round(parseFloat(o.style.left))} ${Math.round(parseFloat(o.style.left)) + o.width}`); setTimeout(() => requestAnimationFrame(look), 40); })();
   });
   const hand = await context.newCDPSession(page), wait = ms => page.waitForTimeout(ms);
   const touch = (type, y) => hand.send('Input.dispatchTouchEvent', {type, touchPoints: y === undefined ? [] : [{id: 1, x: 300, y, radiusX: 5, radiusY: 6, force: 0.5}]});
@@ -104,6 +105,9 @@ try {
     await touch('touchEnd');
     await settled();
     assert.equal(await page.evaluate(() => document.querySelectorAll('#scrolled canvas').length), 0);
+    const places = await page.evaluate(() => [...window.places]);
+    console.log(`it moved from ${places.join(', from ')} (the page is from 9 to 607)`);
+    assert.ok(places.length && places.every(p => { const [l, r] = p.split(' ').map(Number); return l >= 9 && l < 24 && r > 590 && r < 616; }), 'all of the page moves, and only that');
   }
   console.log('PASS: a page goes with the finger before the session has done it');
 } finally {

@@ -12,6 +12,7 @@ class Pane {
 
   gain = 0;                 // pixels for a turn by 1
   area = null;              // left, top, right, bottom of what moves
+  areas = [];               // and of what was seen to move the last times
   turns = [];               // that the server has not done: how many pixels are left, and since when
   shown = 0;                // by how much the picture is moved now: it goes to what is left of the turns, smoothly
   away = 500;               // ms, a round trip
@@ -76,8 +77,9 @@ class Pane {
     this.moved = now;
     this.went += by;
     this.end = 0;
-    // All of the pane may only be seen to move in several steps.
-    this.area = this.area ? [Math.min(this.area[0], area[0]), Math.min(this.area[1], area[1]), Math.max(this.area[2], area[2]), Math.max(this.area[3], area[3])] : area;
+    // All of the pane may only be seen to move in several steps. But what went with it once may stay now: the head of a page.
+    this.areas = [...this.areas.slice(-5), area];
+    this.area = this.areas.reduce((a, b) => [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])]);
     let rest = by;
     for (const turn of this.turns) {
       if (Math.sign(turn.left) !== Math.sign(rest)) continue;
