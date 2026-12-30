@@ -61,7 +61,8 @@ export async function test(signal) {
   echoes.sort((a, b) => a - b);
   // With one answer nobody knows whether others would have seen another port.
   const four = seen.filter(s => !s.includes(':')), numbers = new Set(four.map(s => s.split(' ')[1]));
-  return {...found, phone: seen.length > 0, phone_steady: numbers.size > 1 ? false : four.length && asked_of - silent.size > 1 ? true : null, phone_six: seen.some(s => s.includes(':')), rtc: !!globalThis.RTCPeerConnection,
+  // The browser asks no further once they have reached each other: then its answer may never be told.
+  return {...found, phone: seen.length > 0 || !!(found.udp && found.way?.came), phone_steady: numbers.size > 1 ? false : four.length && asked_of - silent.size > 1 ? true : null, phone_six: seen.some(s => s.includes(':')), rtc: !!globalThis.RTCPeerConnection,
           tcp: {median: echoes[echoes.length >> 1], slow: echoes[Math.floor((echoes.length - 1) * 0.95)], came: echoes.length}};
 }
 

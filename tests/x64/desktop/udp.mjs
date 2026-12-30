@@ -181,14 +181,22 @@ const over_udp = page => page.evaluate(() => !!webntWays.pictures.now && !webntW
 // The same with the pictures over UDP: stopped in the middle, what had not arrived comes over TCP.
 const pictures = async ({page, helper, right, corner}) => {
   await until('pictures go over UDP', () => over_udp(page));
-  const there = await page.evaluate(() => { let all = 0; const take = Pieces.prototype.piece; Pieces.prototype.piece = function (data) { window.got = all += data.byteLength; if (Math.random() > 0.04) take.call(this, data); }; return performance.now(); });
+  const there = await page.evaluate(() => { 
+    const take = Pieces.prototype.piece;
+    window.tally = {pieces: 0, over: 0, instead: 0};
+    Pieces.prototype.piece = function (data) { ++tally.pieces; if (Math.random() > 0.04) take.call(this, data); };
+    // What is large: a mark for each that goes over UDP, or the whole of it.
+    socket.addEventListener('message', ({data}) => { if (data === '@') ++tally.over; else if (data.byteLength > 4096) ++tally.instead; });
+    return performance.now();
+  });
   assert.ok(there);
   for (let i = 0; i < 24; ++i) {
     await page.evaluate(by => send(`t page ${by}`), 3000 + i * 37);
     await wait(60);
   }
   await until('the last page is right, though 4 % are lost', () => right(3000 + 23 * 37)).catch(e => { throw new Error(`${e.message}: ${wrong}`); });
-  assert.ok(await page.evaluate(() => window.got > 100000), 'they came over UDP');
+  const came = await page.evaluate(() => tally);
+  assert.ok(came.pieces > came.over && came.over > came.instead * 2, `they came over UDP: ${JSON.stringify(came)}`);
   for (let i = 0; i < 24; ++i) {
     if (i === 12) helper().forEach(pid => process.kill(pid, 'SIGSTOP'));
     await page.evaluate(by => send(`t page ${by}`), 9000 + i * 37);
