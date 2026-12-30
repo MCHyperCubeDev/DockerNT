@@ -9,8 +9,8 @@ import {fileURLToPath} from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const {chromium} = createRequire(path.resolve(process.argv[2] ?? '.', 'x.js'))('playwright');
-// Says from where it was asked, as RFC 8489 wants it; or nothing. The browser takes no server on 127.0.0.1.
-const server = async answers => {
+// Says from where it was asked, as RFC 8489 wants it, after so many ms; or nothing. The browser takes no server on 127.0.0.1.
+const server = async (answers, after) => {
   const socket = dgram.createSocket('udp4');
   socket.on('message', (data, {address, port}) => {
     if (!answers) return;
@@ -19,7 +19,7 @@ const server = async answers => {
     address.split('.').forEach((n, i) => mapped.writeUInt8(n ^ [0x21, 0x12, 0xA4, 0x42][i], 8 + i));
     const head = Buffer.from(data.subarray(0, 20));
     head.writeUInt16BE(0x0101, 0), head.writeUInt16BE(12, 2);
-    socket.send(Buffer.concat([head, mapped]), port, address);
+    setTimeout(() => socket.send(Buffer.concat([head, mapped]), port, address), after);
   });
   await new Promise(done => socket.bind(0, done));
   return socket;
@@ -29,8 +29,9 @@ assert.ok(ip, 'this computer has a network');
 
 const browser = await chromium.launch(), sockets = [], gateways = [];
 try {
-  for (const answers of [true, false]) {
-    const two = [await server(answers), await server(answers)];
+  // Late: they have reached each other before the browser is told its address.
+  for (const [answers, after] of [[true, 0], [true, 300], [false, 0]]) {
+    const two = [await server(answers, after), await server(answers, after)];
     sockets.push(...two);
     const port = 26000 + Math.floor(Math.random() * 3000);
     gateways.push(spawn('python3', [path.join(here, '../../../web/desktop/gateway.py'), 'nobody', '--port', port],
