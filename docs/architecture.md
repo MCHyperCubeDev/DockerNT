@@ -296,12 +296,13 @@ same sound, and what comes first is played. Programs that record get silence the
 
 On TCP one lost packet holds up what comes after it. So the page and the gateway also try to reach each other with UDP, by
 WebRTC data channels: `pntudp` (`web/udp`, with [pion](https://github.com/pion/webrtc)) is the server's end, which `udp.py` starts for each page,
-and `udp.js` the browser's. Both only send outwards and ask a public STUN server for their own address, so that no port has to be open. TCP
+and `udp.js` the browser's. There are two such ways, each with a `pntudp`: one for input and small messages, and one for sound. Both only send outwards and ask a public STUN server for their own address, so that no port has to be open. TCP
 stays, and carries everything until there is a way over UDP, and again when it ends:
 
 - Keys, the mouse, touches and small messages go both ways at once. They are numbered, and what comes first counts.
-- Sound goes over UDP, each packet with the one or two before it, so that a lost one is not missed. The page then has the sound
-  over TCP stopped, and asks for it again as soon as nothing comes over UDP.
+- Sound goes over UDP, each packet with the one or two before it, so that a lost one is not missed. It goes on over TCP all the
+  same, and the page plays what comes first: only the page could know that nothing gets through, and it cannot tell that from programs that are
+  quiet. Until 1.0.2 the page had TCP stopped meanwhile, and there was no sound at all when UDP failed without a word.
 - Pictures only go over TCP. Over WebRTC so much takes several times as long, and all that comes after a picture waits for it: 1.0.1
   did that, and showed 4 to 8 pictures a second of a video on a fast line, instead of 22 to 30.
 
@@ -310,11 +311,17 @@ one: `relay.py`. Only the server knows how to get into it; the browser sends to 
 counted in both directions, and at the month's limit it is given up for TCP.
 
 The second connection over TCP stays as well. What comes over UDP does not count as a sign that TCP is alive: when nothing has come for 15 s
-over the connection that brings the pictures, the page connects again. Sound goes back to TCP when UDP takes much longer, also where the user
-has chosen UDP.
+over the connection that brings the pictures, the page connects again. The server sends no sound over UDP while that takes much longer, also
+where the user has chosen UDP.
 
-The user can choose in the ball: automatic, UDP without the relay, UDP only through it, or TCP. Each browser keeps its choice. `pntudp` is started
+The user can choose in the ball, for sound and for input by itself: automatic, UDP without the relay, UDP only through it, or TCP. Each browser keeps its choice. `pntudp` is started
 anew for another one; until that way is there, or where it does not come, all of it goes over TCP.
+
+The shared folder is the user's Downloads (`files.py`, `web/ui/files.js`; `WEBNT_FILES`). Downloads are plain HTTP with ranges, or a connection by WebRTC
+of their own, for which `pntudp` runs once more and reads the file itself. Uploads come over a WebSocket, whose server says of each piece that
+it is there, and are kept in `uploads/`, beside Windows, until they are whole. So that keys and pictures do not wait behind files, the way
+there and back is timed while one goes: `Pace` in `files.py` slows downloads down, and the page has less of an upload on the way. While something is under way a
+page that has lost its connection does not begin anew by itself. Links are not followed: a program could make one that leads out of Windows.
 
 What programs draw with the browser's graphics card (`/gpu`), videos among it, still goes over TCP only. The test in the page of the settings (`direct.py`, `web/ui/direct.js`) shows whether
 there can be a way over UDP, and how fast and even it is.

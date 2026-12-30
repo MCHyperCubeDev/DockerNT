@@ -70,11 +70,22 @@ the page's address, `DOCKERNT_UDP=0` in the server's environment, or the page of
 
 Restart in the Start menu starts Windows again; after Shut down the page offers to start it.
 
-The ball at the side of the page says whether sound and input go over UDP or TCP, and there one can choose: automatic, UDP direct, UDP relayed, TCP.
+The ball at the side of the page says whether sound, and the mouse and keyboard, go over UDP or TCP, and there one can choose for each by itself: automatic, UDP direct, UDP relayed, TCP.
 Pictures always go over TCP.
 A page whose pictures stand still for 15 seconds connects again, though UDP goes on.
 
 Inside Windows the names that were PocketNT's, such as the card's, are dockerNT's since 1.0.1.
+
+## The shared folder
+
+*Shared folder* in the ball lists the user's Downloads folder in Windows. What programs save there, or what you drag there in Explorer, can be
+downloaded from the list; *Upload files*, or dropping files on the page, puts them there. Folders can be opened, not downloaded as a whole.
+
+- Downloads go over TCP, by the browser itself, or over UDP if you choose that in the list. Where there is no way over UDP, TCP takes over. The relay is only
+  used for files when it is what you have chosen in the ball, since its month has a limit.
+- An upload goes on where it was after the connection was lost, as long as the page is open. A file that is there already stays: the new one gets a number.
+- Files give way to the desktop: they slow down when the line begins to answer later.
+- In a public desktop the files go with everything else when it goes back to what it was.
 
 ## Settings
 

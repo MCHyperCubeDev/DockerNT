@@ -11,6 +11,8 @@ mkdir -p out
 [ "${WEBNT_GPU:-}" = 0 ] || export WEBNT_GPU=$name.gpu
 # What the page /settings keeps (web/desktop/settings.py).
 export WEBNT_SETTINGS=$PWD/settings.json
+# The folder whose files the page lists, sends and takes (web/desktop/files.py).
+export WEBNT_FILES=$PWD/rootfs/Users/user/Downloads
 kernel='' gateway=''
 trap 'kill $kernel $gateway 2>/dev/null || true' EXIT
 # Windows ends with 75 when it is to be restarted (Start, Restart): then both begin again. After a shut down the page stays and
