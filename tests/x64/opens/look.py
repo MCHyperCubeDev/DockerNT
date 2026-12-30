@@ -7,7 +7,7 @@ sys.path.insert(0, str(root / 'scripts'))
 from desktop_picture import Session, rows_of
 from PIL import Image
 
-name, dir = sys.argv[1], Path(sys.argv[2])
+name, dir, part = sys.argv[1], Path(sys.argv[2]), sys.argv[3]
 downloads = dir / 'rootfs/Users/user/Downloads'
 log = dir / 'out/desktop.log'
 ZONE = '[ZoneTransfer]\r\nZoneId=3\r\nReferrerUrl=https://example.com/\r\nHostUrl=https://example.com/a.exe\r\n'
@@ -60,7 +60,26 @@ async def main():
             await s.send(f'k {m} 0')
 
     await asyncio.sleep(25)
-    for case, (exe, zone) in {'plain': ('plain.exe', 0), 'zone': ('zoned.exe', 1), 'admin': ('admin.exe', 0), 'zoneadmin': ('zadmin.exe', 1), 'real': ('real.exe', 1)}.items():
+    if part == 'chrome':
+        mark = log.stat().st_size
+        await s.send('r\tC:\\Users\\user\\Downloads\\ChromeSetup.exe')
+        for i, seconds in enumerate((20, 40, 60, 120)):
+            await asyncio.sleep(seconds)
+            await picture(f'direct-{i}')
+            await tree('direct')
+            sh('ps', '-eo', 'pid,ppid,stat,etimes,comm,args', '--sort=pid')
+        with open(log, errors='replace') as f:
+            f.seek(mark)
+            text = [l for l in f if '[tree]' not in l]
+            print(f'-- log, {len(text)} lines', *(l.rstrip()[:260] for l in text[-400:]), sep='\n', flush=True)
+        for f in (dir / 'rootfs').rglob('updater.log'):
+            print('--', f, f.read_text(errors='replace')[-12000:], sep='\n', flush=True)
+        for program in ('ChromeSetup.exe', 'updater.exe', 'setup.exe', 'consent.exe', 'chrome.exe'):
+            sh('sudo', './scripts/stuck_x64.sh', program)
+        for program in ('ChromeSetup.exe', 'updater.exe', 'setup.exe', 'chrome.exe'):
+            await s.send(f'r\ttaskkill.exe\t/f\t/im\t{program}')
+        await asyncio.sleep(8)
+    for case, (exe, zone) in {'plain': ('plain.exe', 0), 'zone': ('zoned.exe', 1), 'admin': ('admin.exe', 0), 'zoneadmin': ('zadmin.exe', 1), 'real': ('real.exe', 1), 'chrome': ('ChromeSetup.exe', 1)}.items():
         if not (downloads / exe).exists():
             continue
         print(f'\n======== {case}', flush=True)
