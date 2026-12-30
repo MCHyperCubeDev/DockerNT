@@ -49,6 +49,7 @@ async def main():
         print(f'-- windows, {what}', *shown[:90], sep='\n', flush=True)
 
     def sh(*c):
+        c = ('sh', '-c', 'ps -eo pid,stat,etimes,comm,args --sort=pid | grep [p]ocketnt') if c[0] == 'ps' else c
         print(subprocess.run(c, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=root).stdout[-14000:], flush=True)
 
     async def key(vk, *mods):
@@ -79,7 +80,7 @@ async def main():
         for program in ('ChromeSetup.exe', 'updater.exe', 'setup.exe', 'chrome.exe'):
             await s.send(f'r\ttaskkill.exe\t/f\t/im\t{program}')
         await asyncio.sleep(8)
-    for case, (exe, zone) in {'plain': ('plain.exe', 0), 'zone': ('zoned.exe', 1), 'admin': ('admin.exe', 0), 'zoneadmin': ('zadmin.exe', 1), 'real': ('real.exe', 1), 'chrome': ('ChromeSetup.exe', 1)}.items():
+    for case, (exe, zone) in {'zone': ('zoned.exe', 1), 'chrome': ('ChromeSetup.exe', 1)}.items():
         if not (downloads / exe).exists():
             continue
         print(f'\n======== {case}', flush=True)
@@ -97,7 +98,11 @@ async def main():
         with open(log, errors='replace') as f:
             f.seek(mark)
             text = [l for l in f if '[tree]' not in l]
-            print(f'-- log, {len(text)} lines', *(l.rstrip()[:260] for l in text[-150:]), sep='\n', flush=True)
+            smart = {l.split('>')[0] for l in text if 'smartscreen.exe mapped' in l}
+            print('smartscreen is', smart, flush=True)
+            print(f'-- log, {len(text)} lines', *(l.rstrip()[:420] for l in text if l.split('>')[0] in smart and '[image] map ' not in l), sep='\n', flush=True)
+            (dir / 'out/smart.log').write_text(''.join(l for l in text if l.split('>')[0] in smart))
+            sh('python3', 'scripts/names_x64.py', str(dir / 'out/smart.log'), str(dir / 'rootfs'))
         for program in ('smartscreen.exe', 'consent.exe', 'explorer.exe'):
             sh('sudo', './scripts/stuck_x64.sh', program)
         await key(115, 18)  # Alt+F4
