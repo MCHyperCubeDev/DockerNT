@@ -7,14 +7,14 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: look-${{ github.ref }}
+  group: look-${{ github.sha }}
   cancel-in-progress: true
 jobs:
   look:
     strategy:
       fail-fast: false
       matrix:
-        part: [opens]
+        part: [service]
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -44,7 +44,11 @@ jobs:
           python3 launch/fetch.py en-us /tmp/windows.esd | tail -2
           ./scripts/install_x64.sh /tmp/windows.esd pnt
           rm /tmp/windows.esd
+      - name: Services
+        if: matrix.part == 'service'
+        run: ./tests/x64/opens/service.sh pnt
       - name: Look
+        if: matrix.part != 'service'
         run: |
           export WEBNT_PASSWORD=$(openssl rand -hex 12)
           to=pnt/rootfs/Users/user/Downloads
