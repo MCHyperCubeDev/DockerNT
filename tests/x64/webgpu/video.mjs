@@ -122,6 +122,11 @@ const uneven_line = async () => {
       const gaps = times.slice(1).map((t, i) => t - times[i]).sort((a, b) => b - a);
       return {rate: times.length / 10, long: gaps.filter(g => g > 60).length, gaps: gaps.slice(0, 4).map(g => Math.round(g)), waits: Math.round(waits)};
     };
+    // What the machine itself cannot do, on a line that is even: SwiftShader is too slow for some pictures where the processor is.
+    way = 2;
+    await wait(5000);
+    const machine = await shown(true, 11000);
+    console.log(`      over an even line: ${JSON.stringify(machine)}`);
     for (const [far, most] of [[2, 0], [50, 0], [200, 0], [200, 4]]) {
       way = far, uneven = true, megabits = most;
       await wait(15000);
@@ -134,7 +139,7 @@ const uneven_line = async () => {
       result(rate > 45, `Edge shows ${what} with ${rate.toFixed(1)} pictures a second over an uneven line, ${far * 2} ms${most ? ` and ${most} Mbit/s` : ''}; longest gaps ${gaps.slice(0, 4).map(g => g.toFixed(0)).join(', ')} ms; answers after ${answers[answers.length >> 1]?.toFixed(0)} ms`);
       const even = await shown(true, 0), without = await shown(false, 11000);
       await shown(true, 0);
-      result(even.long <= Math.max(3, without.long / 3), `they are shown evenly: ${even.long} gaps over 60 ms in ten seconds, without pace.js ${without.long}: ${JSON.stringify({even, without})}`);
+      result(even.long <= machine.long + Math.max(3, (without.long - machine.long) / 3), `they are shown evenly: ${even.long} gaps over 60 ms in ten seconds, without pace.js ${without.long}, over an even line ${machine.long}: ${JSON.stringify({even, without})}`);
     }
     way = 0, uneven = false, megabits = 0;
   }
