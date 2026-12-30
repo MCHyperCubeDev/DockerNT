@@ -8,7 +8,7 @@ WEBNT_PASSWORD or made up and printed; and without a certificate it only listens
 or give --cert and --key. Needs nothing but Python.
 
 What goes over the WebSocket. To the browser, text: the session's own lines (kernel/src/win32k/host.cpp), of which it
-uses q, p, w, n and x, and "f <width> <height>" for the size of the screen. To the browser, binary: what changed, always whole:
+uses q, p, w, n, x and R, and "f <width> <height>" for the size of the screen. To the browser, binary: what changed, always whole:
 x, y, width, height, the rows in a strip and the number of strips as 16-bit little-endian numbers, the length of each strip as 32-bit
 ones, then the strips, their pixels (BGRX) deflated. From the browser: "a" for each picture it has drawn, "z <width> <height> <DPI>"
 for the screen it wants, "H <pictures a second>" that this one shows, "g" when it can draw with WebGPU, and input lines (kernel/src/win32k/input.cpp).
@@ -123,7 +123,7 @@ OURS = _ours()
 DRAWN_AT = 4096         # where the commands are in their memory: kDrawnAt in host.cpp
 PIECE = 1 << 18         # bytes that go on at a time between pntgpu and the browser
 # What a browser may say to the session. Starting programs (r) is not among it: that is what the desktop is for.
-ALLOWED = re.compile(r'(?:k \d{1,3} [01]|c \d{1,7}|m -?\d{1,5} -?\d{1,5} [0-7]|[wh] -?\d{1,5}|z \d{1,4} \d{1,4}(?: \d{2,3})?|H \d{2,3}|f|T \d{1,2}|F \d{1,10}(?: \d \d{1,5} \d{1,5} [1-4](?: \d{1,4}){3}){1,10}|[tp] [^\r\n\0]*)')
+ALLOWED = re.compile(r'(?:k \d{1,3} [01]|c \d{1,7}|m -?\d{1,5} -?\d{1,5} [0-7]|R -?\d{1,4} -?\d{1,4} [0-7]|[wh] -?\d{1,5}|z \d{1,4} \d{1,4}(?: \d{2,3})?|H \d{2,3}|f|T \d{1,2}|F \d{1,10}(?: \d \d{1,5} \d{1,5} [1-4](?: \d{1,4}){3}){1,10}|[tp] [^\r\n\0]*)')
 
 
 PACKERS = ThreadPoolExecutor(STRIPS)
@@ -1290,7 +1290,7 @@ class Gateway:
                         return True
                     elif tab and line == 'm':
                         await web.send('m')
-                    elif line[:2] in ('k ', 'q ', 'p ', 'w ', 'n ', 'x '):
+                    elif line[:2] in ('R ', 'k ', 'q ', 'p ', 'w ', 'n ', 'x '):
                         await web.send(line)
                     elif taskbar:
                         await taskbar.told(line)
@@ -1328,7 +1328,7 @@ class Gateway:
                     await session.send(text)
                 elif ALLOWED.fullmatch(text):
                     if tab:
-                        if text[0] in 'fktp' or text[0] == 'm' and not text.endswith(' 0'):
+                        if text[0] in 'fktp' or text[0] in 'mR' and not text.endswith(' 0'):
                             tab.used = time.monotonic()
                         if text[0] == 'z':
                             text = f'v {tab.window}{text[1:]}'

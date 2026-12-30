@@ -601,6 +601,9 @@ function told(line) {
   case 'q':
     canvas.style.cursor = kPointers[rest] ?? 'default';
     break;
+  case 'R':
+    hold(rest === '1');
+    break;
   case 'p':
     navigator.clipboard?.writeText(rest.replace(/\\(.)/g, (_, c) => c === 'n' ? '\n' : c)).catch(() => {});  // if the browser lets us
     break;
@@ -839,7 +842,55 @@ app?.start({send, listen, wishes, counted, say_who_draws});
 
 // The browser's bits are left, right, middle, as the session's are.
 let at = '';
+// A program holds the mouse, as games do that turn their view by it: it hides the pointer and puts it back into the middle all the time.
+// Then only how far the mouse goes counts, and the browser is asked to hold it too, or it would stop at the edge of the screen.
+let holds = false;
+const kAgain = 1400;  // ms after Escape in which Chrome does not let it be taken again
+let taking = 0, freed = 0, escaped = 0, left_over = [0, 0];
+function hold(on) {
+  if (holds === on) return;
+  holds = on;
+  document.documentElement.dataset.holds = on;
+  at = '';
+  left_over = [0, 0];
+  if (on) take_mouse();
+  else clearTimeout(taking), document.pointerLockElement === canvas && document.exitPointerLock();
+}
+async function take_mouse() {
+  clearTimeout(taking);
+  if (!holds || document.pointerLockElement || !document.hasFocus() || !matchMedia('(any-pointer: fine)').matches) return;
+  const wait = freed + kAgain - performance.now();
+  if (freed && wait > 0) return void (taking = setTimeout(take_mouse, wait));
+  try { await canvas.requestPointerLock?.(); } catch { /* the next click asks again */ }
+}
+document.addEventListener('pointerlockchange', () => {
+  if (document.pointerLockElement === canvas) {
+    if (!holds) document.exitPointerLock();  // it has changed its mind meanwhile
+    return;
+  }
+  freed = 0;
+  if (!holds) return;
+  // The user wants out. The browser has kept the Escape for itself, but it is what brings up the menu of a game.
+  if (!document.hasFocus()) return;  // to another window, not out of the game
+  freed = performance.now();
+  if (freed - escaped > 300) send('k 27 1'), send('k 27 0');
+});
+function moved_by(event) {
+  const by = [event.movementX, event.movementY].map((n, i) => {
+    const all = (event.type === 'pointermove' ? n * scale : 0) + left_over[i], whole = Math.trunc(all);
+    left_over[i] = all - whole;
+    return Math.max(-9999, Math.min(9999, whole));
+  });
+  const line = `${by[0]} ${by[1]} ${event.buttons & 7}`;
+  if (event.type !== 'pointermove' || by[0] || by[1] || line !== at) send(`R ${line}`);
+  at = `0 0 ${event.buttons & 7}`;
+  ahead.rest();
+}
 function pointer(event) {
+  if (holds) {
+    if (event.type === 'pointerdown') take_mouse();
+    return moved_by(event);
+  }
   const x = Math.round(event.offsetX * scale), y = Math.round(event.offsetY * scale), line = `m ${x} ${y} ${event.buttons & 7}`;
   if (event.buttons & 1 || event.type === 'pointerup') {
     held = [x, y];
@@ -893,7 +944,7 @@ function touch(event) {
 }
 for (const type of Object.keys(kStates)) canvas.addEventListener(type, event => {
   if (type === 'pointerdown') {
-    canvas.setPointerCapture(event.pointerId);
+    if (!document.pointerLockElement) canvas.setPointerCapture(event.pointerId);  // else it throws
     keys.style.left = event.clientX + 'px';
     keys.style.top = event.clientY + 'px';
   }
@@ -934,13 +985,13 @@ canvas.addEventListener('wheel', event => {
   ahead.rest();
   // It turns what the mouse is over. That may last have been in another tab, and no move tells of it when the mouse comes back to
   // where it had left this one.
-  if (app) send(at = `m ${Math.round(event.offsetX * scale)} ${Math.round(event.offsetY * scale)} ${event.buttons & 7}`);
+  if (app && !holds) send(at = `m ${Math.round(event.offsetX * scale)} ${Math.round(event.offsetY * scale)} ${event.buttons & 7}`);
   for (const [line, delta] of [['w', -event.deltaY], ['h', event.deltaX]]) {
     turned[line] += delta * kStep[event.deltaMode] * 1.2;
     const whole = Math.trunc(turned[line]);
     turned[line] -= whole;
     if (whole) send(`${line} ${Math.max(-9999, Math.min(9999, whole))}`);
-    if (whole && line === 'w' && !event.ctrlKey && !event.shiftKey) ahead.turn(whole, Math.round(event.offsetX * scale), Math.round(event.offsetY * scale));
+    if (whole && line === 'w' && !holds && !event.ctrlKey && !event.shiftKey) ahead.turn(whole, Math.round(event.offsetX * scale), Math.round(event.offsetY * scale));
   }
 }, {passive: false});
 
@@ -985,6 +1036,7 @@ keys.addEventListener('keydown', event => {
   const vk = key(event.code);
   if (!vk) return;
   event.preventDefault();
+  if (vk === 27) escaped = performance.now();
   down.add(vk);
   send(`k ${vk} 1`);
 });

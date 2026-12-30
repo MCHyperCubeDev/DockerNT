@@ -9,6 +9,7 @@
 //                     i <x> <y> <width> <height>             where the caret is; zeros: none
 //                     c <x> <y> <buttons>                    the pointer, where it is now
 //                     K <left> <top> <right> <bottom>        where a mouse can go: a program may keep it in
+//                     R <0|1>                                whether a program holds the mouse: "R" lines then say how far it goes
 //                     n <count>                              visible top-level windows
 //                     p <text>                               the clipboard's text (\n, \\ escaped)
 //                     a 1                                    a program records: the microphone is needed
@@ -202,6 +203,7 @@ struct Client {
     i32 seen_x = -1, seen_y = -1;  // the pointer, as last told: where it is and which buttons are down
     u32 seen_buttons = ~0u;
     Rect clip;             // where the mouse can go, as last told
+    bool held = false;     // a program holds the mouse, as last told
     ~Client() {
         if (frame) munmap(frame, kFrameHeader + size_t(frame_w) * frame_h * 4);
         if (drawn_ring) munmap(drawn_ring, kDrawnAt + kDrawnWords * 4);
@@ -944,13 +946,18 @@ void look_at(Client& c, std::vector<std::string>& out) {
         c.touch_y = now.touch_y;
         out.push_back(numbers('g', {static_cast<i32>(c.touch), c.touch_x, c.touch_y}));
     }
-    if (u32 shape = cursor_shape(now.cursor); shape != c.shape) {
+    if (u32 shape = pointer_hidden() ? 0 : cursor_shape(now.cursor); shape != c.shape) {
         c.shape = shape;
         out.push_back(numbers('q', {static_cast<i32>(shape)}));
     }
     if (const Rect r = cursor_clip(); std::memcmp(&r, &c.clip, sizeof r) != 0) {
         c.clip = r;
         out.push_back(numbers('K', {r.left, r.top, r.right, r.bottom}));
+    }
+    // Only the view that is in front has it.
+    if (const bool held = mouse_held() && (!c.view || display().front == c.view); held != c.held) {
+        c.held = held;
+        out.push_back(numbers('R', {held}));
     }
     if (now.x != c.seen_x || now.y != c.seen_y || now.buttons != c.seen_buttons) {
         c.seen_x = now.x;
@@ -1618,12 +1625,13 @@ void take_line(const std::string& line, Client* from = nullptr) {
         return;
     }
     // The input goes where the user is.
-    if (from && std::strchr("fkctmwhF", line[0])) {
+    if (from && std::strchr("fkctmwhFR", line[0])) {
         UserGuard g;
         if (line[0] == 'f') {
             if (Window* w = window(from->view); w && (w->style() & WS_MINIMIZE)) fit_later(w);
             bring_to_front(from->view);
         } else if (display().front != from->view) {
+            if (line[0] == 'R' && line.ends_with(" 0")) return;
             unsigned buttons = 0;
             if (line[0] == 'm' && std::sscanf(line.c_str(), "m %*d %*d %u", &buttons) == 1 && !buttons) {  // a mouse that only passes
                 from->passed = line;

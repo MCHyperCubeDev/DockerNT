@@ -485,7 +485,9 @@ struct Input {
     struct RawUser { u32 pid, tid; u16 usage; u32 flags; u64 hwnd; };
     svector<RawUser> raw;
     i32 said_x = 0, said_y = 0;
-    u64 warped = 0;  // ms: when a program last moved the pointer
+    u64 warped = 0;  // ms: when a program last moved the pointer,
+    u32 warped_by = 0;  // and its thread
+    u32 held = 0;    // the process that mouse_held() last found
     // ClipCursor: where the thread keeps the mouse, until another one is in front. A finger still goes everywhere.
     Rect clip;
     u32 clip_tid = 0;
@@ -499,6 +501,8 @@ void cursor_pos(i32& x, i32& y);
 void set_cursor_pos(i32 x, i32 y);
 Rect cursor_clip();                  // where the mouse can go: the screen, if no program says less
 void keep_in_clip(i32& x, i32& y);
+bool pointer_hidden();
+bool mouse_held();  // the program in front turns a view by the mouse: only how far it goes counts, not where it is
 u64 mouse_keys();  // MK_* of the buttons and modifiers
 // What a mouse or keyboard did, for the programs that asked for it. True: the program in front wants no other messages of it.
 bool raw_move(i32 dx, i32 dy);
