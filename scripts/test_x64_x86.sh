@@ -41,6 +41,8 @@ console() {
     run to64 '^PROCESSOR_ARCHITECTURE=AMD64$' 30 "$w\\cmd.exe" /c 'C:\Windows\Sysnative\cmd.exe /c set PROCESSOR_ARCHITECTURE'
     run whoami 'user' 30 "$w\\whoami.exe"
     run registry 'ProgramFilesDir.*\(x86\)' 30 "$w\\reg.exe" query 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion' /v ProgramFilesDir
+    # As Google's updater does, which ChromeSetup.exe installs first.
+    run service 'BINARY_PATH_NAME +: C:\\Windows\\SysWOW64\\cmd.exe' 90 "$w\\cmd.exe" /c 'sc create pnttest binPath= C:\Windows\SysWOW64\cmd.exe && sc qc pnttest && sc delete pnttest'
     run powershell '^4 True 5050$' 120 "$w\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -Command '"$([IntPtr]::Size) $([Environment]::Is64BitOperatingSystem) $((1..100 | Measure-Object -Sum).Sum)"'
     # Other people's. Both are published as 32-bit programs.
     local work=$dir/rootfs/x86

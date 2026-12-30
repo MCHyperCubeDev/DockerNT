@@ -15,6 +15,7 @@ on:
       - 'tests/guest/src/sound*.cpp'
       - 'tests/guest/src/touch.cpp'
       - 'tests/guest/src/turns.cpp'
+      - 'tests/guest/src/opened.cpp'
       - 'launch/fetch.py'
       - 'web/ui/**'
       - 'tests/x64/browser_*.mjs'
@@ -117,6 +118,11 @@ jobs:
       - name: The shared folder
         if: (success() || failure()) && matrix.language == 'en-us'
         run: node tests/x64/desktop/files_windows.mjs http://127.0.0.1:8080/ pnt test build/browser-tool
+      - name: A downloaded program, opened in Explorer
+        if: (success() || failure()) && matrix.language == 'en-us'
+        run: |
+          zig c++ -target x86_64-windows-gnu -O1 -s -Wall -municode -Wl,--subsystem,windows -o pnt/rootfs/Users/user/Downloads/opened.exe tests/guest/src/opened.cpp -luser32
+          python3 tests/x64/desktop/downloaded.py test pnt
       - name: Fingers
         if: (success() || failure()) && matrix.language == 'en-us'
         run: |
