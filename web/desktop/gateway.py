@@ -33,7 +33,7 @@ From the browser: "opus" or "plain", "on" and "off", and "rate <kilobits a secon
 
 What the page's taskbar shows is JSON: bar.py.
 
-The page /settings says and changes what is in settings.py.
+The page /settings says and changes what is in settings.py. logins.py keeps who has logged in, for its administrator's page.
 
 The ball lists the shared folder, and takes files from it and puts others there: files.py.
 
@@ -76,6 +76,8 @@ import direct
 import udp
 from apps import Apps
 from files import FOLDER, Files
+from inside import inside
+from logins import Logins
 from settings import Settings
 
 HERE = Path(__file__).resolve().parent
@@ -1101,6 +1103,7 @@ class Gateway:
         self.left = None       # when the last of them went
         self.settings = Settings()
         self.settings.password = password
+        self.logins = Logins(self.settings.file)
         self.files = Files(self)
 
     async def answer(self, writer, status, body=b'', kind='text/plain; charset=utf-8', more=(), cache='no-store'):
@@ -1173,7 +1176,7 @@ class Gateway:
                 await self.answer(writer, 200)
                 writer.close()
                 os._exit(75)  # who started us starts Windows and us again (scripts/run_desktop_x64.sh)
-        if path in ('/settings/state', '/settings/restart', '/settings/unlock') and method == 'POST' and self.name:
+        if path in ('/settings/state', '/settings/restart', '/settings/unlock', '/settings/logins') and method == 'POST' and self.name:
             return await self.set(reader, writer, path, headers)
         if path.startswith('/files/') and FOLDER and self.name:
             if not self.known(headers):
@@ -1236,6 +1239,7 @@ class Gateway:
             return await self.answer(writer, 404)
         name, kind = self.PAGES[path]
         if name.endswith('.html'):
+            self.logins.note('open' if self.open else 'kept', writer, headers)
             return await self.answer(writer, 200, page(name), kind)
         await self.script(writer, name, kind, headers['?'], headers)
 
@@ -1252,13 +1256,16 @@ class Gateway:
             if not isinstance(asked, dict):
                 raise ValueError('no such setting')
             what = asked.get('set', {})
-            if path == '/settings/unlock' or self.settings.needs_key(what if isinstance(what, dict) else ()):
+            if path in ('/settings/unlock', '/settings/logins') or self.settings.needs_key(what if isinstance(what, dict) else ()):
                 if not await self.may_try():
                     return await self.answer(writer, 429, b'wait')
                 if not self.settings.opens(asked.get('password')):
+                    self.logins.note('wrong', writer, headers)
                     raise PermissionError('password')
             if path == '/settings/unlock':
                 return await self.answer(writer, 200)
+            if path == '/settings/logins':
+                return await self.answer(writer, 200, json.dumps(self.logins.told()).encode(), 'application/json')
             if path == '/settings/restart':
                 session = Session(self.name)
                 try:
@@ -1292,7 +1299,8 @@ class Gateway:
             while (lines := await session.lines()) is not None:
                 for line in lines:
                     if line.startswith('s wallpaper '):
-                        return Path(line.partition(' wallpaper ')[2]).read_bytes()
+                        with inside(line.partition(' wallpaper ')[2]) as f:
+                            return f.read()
             return b''
         try:
             session = Session(self.name)
@@ -1325,7 +1333,11 @@ class Gateway:
             to = '/'
         if not await self.may_try():
             return await self.answer(writer, 429, b'Too many tries. Wait a few seconds.')
-        if not hmac.compare_digest(form.get('password', [''])[0].encode(), self.password.encode()):
+        password = form.get('password', [''])[0]
+        how = 'own' if self.settings.key() == 'own' and self.settings.opens(password) else \
+            'page' if hmac.compare_digest(password.encode(), self.password.encode()) else 'wrong'
+        self.logins.note(how, writer, headers)
+        if how == 'wrong':
             return await self.answer(writer, 303, more=[f'Location: {to}#wrong'])
         # A proxy in front of this may be what has the certificate.
         secure = self.secure or headers.get('x-forwarded-proto', '').partition(',')[0].strip() == 'https'

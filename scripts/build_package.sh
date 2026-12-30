@@ -11,6 +11,7 @@ if [[ ${1:-} != --packed-only ]]; then
     ./scripts/build_driver.sh
     ./scripts/build_udp.sh
     ./scripts/build_pages.sh
+    ./scripts/fetch_regions.sh
 fi
 out=build/package
 rm -rf "$out"
@@ -39,7 +40,7 @@ revision=$(git rev-parse HEAD) version=$(cat VERSION)
 cat > "$app/SOURCE.txt" <<END
 dockerNT $version is under the GNU General Public License, version 3: see LICENSE.
 The source of these programs: https://github.com/MCHyperCubeDev/DockerNT/tree/$revision
-Of others, in the pages: web/desktop/ui/LICENSES.txt; in pntpicture: LICENSES-pntpicture.txt; in pntopus: LICENSES-pntopus.txt; in pntudp: LICENSES-pntudp.txt. It is based in part on the work of
+Of others, in the pages: web/desktop/ui/LICENSES.txt; in pntpicture: LICENSES-pntpicture.txt; in pntopus: LICENSES-pntopus.txt; in pntudp: LICENSES-pntudp.txt; where internet addresses are, from ip2region: web/desktop/regions/LICENSE.md. It is based in part on the work of
 the Independent JPEG Group.
 END
 # shellcheck disable=SC2086  # options for docker, such as a proxy

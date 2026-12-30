@@ -8,23 +8,22 @@ It is kept as JSON in the file WEBNT_SETTINGS, which scripts/run_desktop_x64.sh 
   {"zone": "Asia/Shanghai"}    Windows' time zone, from its next start on
 
   {"public": true, "minutes": 5, "open": true}    who may come in, always all three: launch/public.py; open: without a password
-  {"admin": {"salt": ..., "hash": ...}}           the password for this page, if it is not that of the desktop
+  {"admin": ...}                                  up to 1.0.3 the administrator's password was kept here. It is not taken any more, only that there was one
 
 What the environment turns off, WEBNT_UDP=0, WEBNT_GPU=0, WEBNT_COMMANDS=0 or WEBNT_PUBLIC=0, stays off. What else it says of these is only the beginning: what
 is set here counts.
 
 Who may come in is only changed with a password, and so is everything while visitors are there. It is that of the desktop, unless there is one
-for this. Where visitors have been given that of the desktop there has to be one, or nothing can be changed.
+for this, the administrator's: WEBNT_ADMIN_PASSWORD, which only the environment says. Where visitors have been given that of the desktop there has
+to be one, or nothing can be changed.
 
     web/desktop/settings.py FILE zone          the time zone in it, or nothing
     web/desktop/settings.py FILE access        "1 5 0": public, the minutes, without a password; or nothing
 """
 import contextlib
-import hashlib
 import hmac
 import json
 import os
-import secrets
 import sys
 import time
 import zoneinfo
@@ -58,21 +57,17 @@ def read(file):
         return {}
     if not isinstance(had, dict):
         return {}
+    if 'admin' in had:
+        had['admin'] = True
     return {name: value for name, value in had.items() if fits(name, value)}
 
 
 def fits(name, value):
-    if name in SWITCHES or name in ('public', 'open'):
+    if name in SWITCHES or name in ('public', 'open', 'admin'):
         return isinstance(value, bool)
     if name == 'minutes':
         return type(value) is int and 1 <= value <= 1440
-    if name == 'admin':
-        return isinstance(value, dict) and value.keys() == {'salt', 'hash'} and all(isinstance(v, str) for v in value.values())
     return name == 'zone' and (value == '' or value in ZONES and zone_there(value))
-
-
-def hash_of(password, salt):
-    return hashlib.scrypt(password.encode(), salt=salt.encode(), n=1 << 14, r=8, p=1).hex()
 
 
 class Settings:
@@ -85,6 +80,8 @@ class Settings:
         self.public = None             # seconds, when it is
         self.asks = True               # for the password
         self.password = ''             # of the desktop
+        self.own = env.pop('WEBNT_ADMIN_PASSWORD', '')  # the administrator's; what is started from here need not know it
+        env.pop('DOCKERNT_ADMIN_PASSWORD', None)
         self.held = env.get('WEBNT_PUBLIC', '').lower() in OFF
         self.apply()
 
@@ -113,52 +110,49 @@ class Settings:
 
     def key(self):
         """Whose password it takes: that "own" to this, or that of the desktop, the "page"; or none does."""
-        if 'admin' in self.values and not self.held:  # that is how one gets in again who has forgotten it
+        if self.admin() == 'set':
             return 'own'
-        return 'page' if self.public is None or not self.asks else ''
+        # Who once had one of its own, or has tried to, may have given that of the desktop to others.
+        return 'page' if self.public is None or not self.asks and not self.own and 'admin' not in self.values else ''
+
+    def admin(self):
+        """Whether there is an administrator's password: "set", "none", or one that is not taken, "unfit"."""
+        return 'none' if not self.own else 'set' if len(self.own) >= 8 and self.own != self.password else 'unfit'
 
     def opens(self, password):
         key = self.key()
         if not isinstance(password, str) or not key:
             return False
-        if key == 'page':
-            return hmac.compare_digest(password.encode(), self.password.encode())
-        admin = self.values['admin']
-        return hmac.compare_digest(hash_of(password, admin['salt']), admin['hash'])
+        return hmac.compare_digest(password.encode(), (self.own if key == 'own' else self.password).encode())
 
     def told(self):
         return {**{name: self.on(name) for name in SWITCHES}, 'fixed': [name for name in SWITCHES if self.fixed(name)],
                 'zone': self.zone, 'zones': [z for z in ZONES if zone_there(z)], 'restart': self.zone != self.runs, 'began': self.began,
                 'public': self.public is not None, 'minutes': self.values.get('minutes') or max(1, round((self.public or 300) / 60)), 'open': not self.asks,
-                'key': self.key(), 'held': self.held, 'admin': 'admin' in self.values}
+                'key': self.key(), 'held': self.held, 'admin': self.admin()}
 
     def needs_key(self, what=()):
-        return self.public is not None or bool((ACCESS | {'admin'}) & set(what))
+        return self.public is not None or bool(ACCESS & set(what))
 
     def change(self, what):
         """Whether all has to start again for it. Who asks has given the password if it needs one. Raises PermissionError or ValueError when
         it is not to be, and OSError when it cannot be kept."""
         if not isinstance(what, dict) or not what:
             raise ValueError('no such setting')
-        what = dict(what)
-        if 'admin' in what:
-            password = what['admin']
-            if not isinstance(password, str) or not 8 <= len(password) <= 128 or password == self.password:
-                raise ValueError('admin')
-            salt = secrets.token_hex(16)
-            what['admin'] = {'salt': salt, 'hash': hash_of(password, salt)}
-        if not all(fits(name, value) for name, value in what.items()) or ACCESS & what.keys() and not ACCESS <= what.keys():
+        if 'admin' in what or not all(fits(name, value) for name, value in what.items()) or ACCESS & what.keys() and not ACCESS <= what.keys():
             raise ValueError('no such setting')
         if what.get('public'):
             if self.held:
                 raise PermissionError('fixed')
-            if not what['open'] and 'admin' not in {**self.values, **what}:
+            if not what['open'] and self.admin() != 'set':
                 raise ValueError('admin')
             if self.file and not self.links():
                 raise ValueError('links')
         if any(name in SWITCHES and self.fixed(name) for name in what):
             raise PermissionError('fixed')
         values = {**self.values, **what}
+        if self.public is None:
+            values.pop('admin', None)
         if self.file:
             with open(self.file + '.new', 'w', encoding='utf-8') as f:
                 json.dump(values, f)

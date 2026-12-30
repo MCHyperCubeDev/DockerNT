@@ -21,7 +21,7 @@
 # With WEBNT_RAW, for setup.py, the progress is written as it comes: "step NAME", "total N", "done N", "error TEXT".
 # A root that is there is replaced when the new one is complete.
 set -euo pipefail
-for its in PASSWORD DATA GPU COMMANDS ADDRESS PUBLIC PUBLIC_MINUTES NO_PASSWORD TURN_KEY_ID TURN_KEY TURN TURN_GB UDP; do  # the settings had another name before 1.0, which stays good
+for its in PASSWORD ADMIN_PASSWORD DATA GPU COMMANDS ADDRESS PUBLIC PUBLIC_MINUTES NO_PASSWORD TURN_KEY_ID TURN_KEY TURN TURN_GB UDP; do  # the settings had another name before 1.0, which stays good
     its_name=DOCKERNT_$its
     [[ ! ${!its_name:-} ]] || export "WEBNT_$its=${!its_name}"
 done

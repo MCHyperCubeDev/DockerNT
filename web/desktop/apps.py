@@ -23,6 +23,8 @@ import struct
 import time
 import zlib
 
+from inside import inside
+
 SLOW = 12           # seconds until somebody who waits for a window is told that this takes long
 SETTLED = 0.6       # seconds that a window has to be there before it gets a tab: some programs show a picture first
 ICONS = (192, 512)  # the sizes that browsers want for something that is installed
@@ -51,7 +53,7 @@ def icon_of(size, pixels):
 
 def programs_in(file):
     """What pntshell.exe has written (shell/programs.cpp): path, name, the program that it opens, icon."""
-    with open(file, encoding='utf-8', errors='replace') as f:
+    with inside(file, 'r', encoding='utf-8', errors='replace') as f:
         for line in f:
             path, name, target, icon = line.rstrip('\n').split('\t')
             size, _, pixels = icon.partition(' ')
@@ -61,7 +63,7 @@ def programs_in(file):
 def large_icon(file):
     """What pntshell.exe has written of one program: its path, and the size and BGRA of its icon. That is 256 pixels wide, but many
     programs only have one of 48, which is in the corner then."""
-    with open(file, encoding='utf-8', errors='replace') as f:
+    with inside(file, 'r', encoding='utf-8', errors='replace') as f:
         path, _, icon = f.read().partition('\t')
     size, _, pixels = icon.strip().partition(' ')
     size, data = int(size or 0), bytes.fromhex(pixels)
@@ -339,7 +341,7 @@ class Apps:
 
     async def papered(self, file):
         def read():
-            with open(file, 'rb') as f:
+            with inside(file) as f:
                 return f.read()
         try:
             data = await asyncio.get_running_loop().run_in_executor(None, read)
