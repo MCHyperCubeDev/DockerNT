@@ -107,6 +107,9 @@ jobs:
       - name: Each program in a tab of the browser
         if: success() || failure()
         run: node tests/x64/desktop/apps_windows.mjs http://127.0.0.1:8080/ pnt/out build/browser-tool
+      - name: The shared folder
+        if: (success() || failure()) && matrix.language == 'en-us'
+        run: node tests/x64/desktop/files_windows.mjs http://127.0.0.1:8080/ pnt test build/browser-tool
       - name: Fingers
         if: (success() || failure()) && matrix.language == 'en-us'
         run: |

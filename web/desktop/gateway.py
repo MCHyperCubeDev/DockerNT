@@ -35,6 +35,8 @@ What the page's taskbar shows is JSON: bar.py.
 
 The page /settings says and changes what is in settings.py.
 
+The ball lists the shared folder, and takes files from it and puts others there: files.py.
+
 Each program can have a tab of the browser to itself instead: apps.py. "/app/..." shows one window, over a WebSocket like the desktop's.
 
 Programs that use Direct3D are drawn by the browser's GPU, while it has one. pntgpu (driver/webgpu), a process for each such
@@ -72,6 +74,7 @@ import bar
 import direct
 import udp
 from apps import Apps
+from files import FOLDER, Files
 from settings import Settings
 
 HERE = Path(__file__).resolve().parent
@@ -515,6 +518,14 @@ class WebSocket:
         self.reader, self.writer = reader, writer
         self.away = [float('inf')] * 2  # seconds there and back, as pings say it: the least lately, and before
         self.heard = time.monotonic()   # when the browser last said anything
+        self.took, self.asked = 0.0, None   # the same of the last one, and since when one is on its way: for files.py
+
+    def time(self):
+        """Asks how long it takes, unless that is under way."""
+        if not self.asked:
+            self.asked = time.monotonic()
+            with contextlib.suppress(OSError, RuntimeError):
+                self.put(9, struct.pack('<d', self.asked))
 
     async def ping(self):
         if self.writer.transport.get_write_buffer_size() == 0:
@@ -534,8 +545,8 @@ class WebSocket:
         head += bytes([n]) if n < 126 else struct.pack('>BH', 126, n) if n < 65536 else struct.pack('>BQ', 127, n)
         self.writer.write(head + body)
 
-    async def receive(self):
-        """The next message as text; None at the end."""
+    async def receive(self, plain=False):
+        """The next message as text, or as the bytes that it is; None at the end."""
         whole = b''
         while True:
             a, b = await self.reader.readexactly(2)
@@ -558,11 +569,14 @@ class WebSocket:
             if kind == 9:
                 await self.frame(10, body)
             elif kind == 10 and n == 8:
-                self.away[0] = min(self.away[0], max(0.0, time.monotonic() - struct.unpack('<d', body)[0]))
+                sent, = struct.unpack('<d', body)
+                self.away[0] = min(self.away[0], max(0.0, time.monotonic() - sent))
+                if sent == self.asked:
+                    self.took, self.asked = time.monotonic() - sent, None
             elif kind in (0, 1, 2):
                 whole += body
                 if a & 128:
-                    return whole.decode('utf-8', 'replace')
+                    return whole if plain else whole.decode('utf-8', 'replace')
 
 
 class Twin:
@@ -907,6 +921,7 @@ class Gateway:
         self.left = None       # when the last of them went
         self.settings = Settings()
         self.settings.password = password
+        self.files = Files(self)
 
     async def answer(self, writer, status, body=b'', kind='text/plain; charset=utf-8', more=(), cache='no-store'):
         head = [f'HTTP/1.1 {status} {http.HTTPStatus(status).phrase}', f'Content-Type: {kind}', f'Content-Length: {len(body)}',
@@ -963,7 +978,7 @@ class Gateway:
 
     def told(self):
         """What /state answers. setup.py, whose page waits for the desktop, has more to tell."""
-        return {'phase': 'desktop', 'made': made_from()}
+        return {'phase': 'desktop', 'made': made_from(), 'files': bool(FOLDER)}
 
     async def request(self, reader, writer, method, path, headers):
         if path == '/login' and method == 'POST':
@@ -980,6 +995,10 @@ class Gateway:
                 os._exit(75)  # who started us starts Windows and us again (scripts/run_desktop_x64.sh)
         if path in ('/settings/state', '/settings/restart', '/settings/unlock') and method == 'POST' and self.name:
             return await self.set(reader, writer, path, headers)
+        if path.startswith('/files/') and FOLDER and self.name:
+            if not self.known(headers):
+                return await self.answer(writer, 401)
+            return await self.files.request(reader, writer, method, path, headers)
         if method != 'GET':
             return await self.answer(writer, 405)
         if path in PUBLIC:
@@ -1081,6 +1100,9 @@ class Gateway:
             writer.close()
             await asyncio.sleep(0.2)
             os._exit(ACCESS_CHANGED)
+
+    def socket(self, reader, writer):
+        return WebSocket(reader, writer)
 
     async def wallpaper(self):
         """The picture of the desktop, for the page of the settings: pntshell.exe tells every connection where it is."""
@@ -1503,6 +1525,8 @@ async def main():
     server = await listen(gateway, args.host, args.port, tls)
     gateway.open = args.no_password
     gateway.settings.public, gateway.settings.asks = args.public, not args.no_password
+    if args.public:
+        gateway.files.forget()
     if os.environ.get('WEBNT_AGAIN'):  # who restarted Windows may not have come back
         gateway.left = time.monotonic()
     async with server:

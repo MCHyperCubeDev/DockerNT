@@ -9,6 +9,10 @@
 //	          is under way there and back; 'd' nothing has come for a while; 'r' every second while the connection uses a relay, and once after
 //	          that: u64 bytes that went through it, both ways; u8 whether it still does
 //
+//	with a file: 'p' to us, how many bytes of it may go a second (u64)
+//
+// With a descriptor as its second argument it sends that file, and nothing else: file.go.
+//
 // On the channel "b" is the time, which the page sends back: so both sides know that the other is there.
 package main
 
@@ -68,7 +72,7 @@ func (s *side) close() {
 
 var begin = time.Now()
 
-func connect(api *webrtc.API, servers []webrtc.ICEServer, offer string, o *out) (*side, error) {
+func connect(api *webrtc.API, servers []webrtc.ICEServer, offer string, o *out, file *os.File) (*side, error) {
 	config := webrtc.Configuration{ICEServers: servers}
 	if os.Getenv("WEBNT_UDP_RELAYED") != "" { // for tests
 		config.ICETransportPolicy = webrtc.ICETransportPolicyRelay
@@ -85,9 +89,16 @@ func connect(api *webrtc.API, servers []webrtc.ICEServer, offer string, o *out) 
 		}
 	})
 	yes, no, never := true, false, uint16(0)
-	for i, kind := range []byte("sab") {
+	kinds := "sab"
+	if file != nil {
+		kinds = "f"
+	}
+	for i, kind := range []byte(kinds) {
 		id := uint16(i)
 		options := &webrtc.DataChannelInit{Negotiated: &yes, ID: &id, Ordered: &no}
+		if kind == 'f' {
+			options.Ordered = &yes
+		}
 		if kind == 'a' || kind == 'b' {
 			options.MaxRetransmits = &never
 		}
@@ -98,6 +109,32 @@ func connect(api *webrtc.API, servers []webrtc.ICEServer, offer string, o *out) 
 		}
 		s.channels[kind] = channel
 	}
+	if file != nil {
+		sendFile(file, s.channels['f'], func() {
+			s.Lock()
+			s.heard, s.up = time.Now(), true
+			s.Unlock()
+		})
+	} else {
+		s.listen(o)
+	}
+	if err = peer.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: offer}); err == nil {
+		var answer webrtc.SessionDescription
+		if answer, err = peer.CreateAnswer(nil); err == nil {
+			o.say('o', []byte(answer.SDP)) // before the addresses, which come from here on
+			err = peer.SetLocalDescription(answer)
+		}
+	}
+	if err != nil {
+		peer.Close()
+		return nil, err
+	}
+	go s.watch(o)
+	return s, nil
+}
+
+// What comes from the page.
+func (s *side) listen(o *out) {
 	s.channels['s'].OnMessage(func(m webrtc.DataChannelMessage) {
 		s.Lock()
 		s.heard = time.Now()
@@ -121,54 +158,44 @@ func connect(api *webrtc.API, servers []webrtc.ICEServer, offer string, o *out) 
 		s.Unlock()
 		o.say('u', []byte(strconv.FormatFloat(wait.Seconds()*1000, 'f', 1, 64)))
 	})
-	if err = peer.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: offer}); err == nil {
-		var answer webrtc.SessionDescription
-		if answer, err = peer.CreateAnswer(nil); err == nil {
-			o.say('o', []byte(answer.SDP)) // before the addresses, which come from here on
-			err = peer.SetLocalDescription(answer)
+}
+
+// Says how things are, as long as there is a connection.
+func (s *side) watch(o *out) {
+	counted, relayed := uint64(0), false
+	for n := 1; ; n++ {
+		time.Sleep(beat)
+		if s.peer.ConnectionState() == webrtc.PeerConnectionStateClosed {
+			return
 		}
-	}
-	if err != nil {
-		peer.Close()
-		return nil, err
-	}
-	go func() {
-		counted, relayed := uint64(0), false
-		for n := 1; ; n++ {
-			time.Sleep(beat)
-			if peer.ConnectionState() == webrtc.PeerConnectionStateClosed {
-				return
-			}
-			s.Lock()
-			lost := s.up && time.Since(s.heard) > silence
-			if lost {
-				s.up = false
-			}
-			s.Unlock()
-			if lost {
-				o.say('d', nil)
-			}
-			if n%4 == 0 {
-				ice := peer.SCTP().Transport().ICETransport()
-				all := total(peer)
-				pair, _ := ice.GetSelectedCandidatePair()
-				through := pair != nil && pair.Local != nil && pair.Local.Typ == webrtc.ICECandidateTypeRelay
-				if through || relayed { // what went before it was noticed counts as well
-					still := byte(0)
-					if through {
-						still = 1
-					}
-					o.say('r', append(binary.LittleEndian.AppendUint64(nil, all-counted), still))
+		s.Lock()
+		lost := s.up && time.Since(s.heard) > silence
+		if lost {
+			s.up = false
+		}
+		s.Unlock()
+		if lost {
+			o.say('d', nil)
+		}
+		if n%4 == 0 {
+			ice := s.peer.SCTP().Transport().ICETransport()
+			all := total(s.peer)
+			pair, _ := ice.GetSelectedCandidatePair()
+			through := pair != nil && pair.Local != nil && pair.Local.Typ == webrtc.ICECandidateTypeRelay
+			if through || relayed { // what went before it was noticed counts as well
+				still := byte(0)
+				if through {
+					still = 1
 				}
-				counted, relayed = all, through
+				o.say('r', append(binary.LittleEndian.AppendUint64(nil, all-counted), still))
 			}
-			// Not onto what waits already: they would all come at once later.
-			if channel := s.channels['b']; channel.ReadyState() == webrtc.DataChannelStateOpen && channel.BufferedAmount() < 1<<16 {
-				channel.Send(binary.LittleEndian.AppendUint64(nil, uint64(time.Since(begin))))
-			}
+			counted, relayed = all, through
 		}
-	}()
-	return s, nil
+		// Not onto what waits already: they would all come at once later.
+		if channel := s.channels['b']; channel != nil && channel.ReadyState() == webrtc.DataChannelStateOpen && channel.BufferedAmount() < 1<<16 {
+			channel.Send(binary.LittleEndian.AppendUint64(nil, uint64(time.Since(begin))))
+		}
+	}
 }
 
 // Bytes that went either way so far, with what each packet needs around it.
@@ -185,7 +212,7 @@ func total(peer *webrtc.PeerConnection) (all uint64) {
 
 func (s *side) send(kind byte, body []byte) {
 	channel := s.channels[kind]
-	if channel.ReadyState() != webrtc.DataChannelStateOpen {
+	if channel == nil || channel.ReadyState() != webrtc.DataChannelStateOpen {
 		return
 	}
 	if channel.BufferedAmount() < 1<<16 { // the same goes over TCP
@@ -206,6 +233,15 @@ func main() {
 		for _, one := range strings.Split(os.Args[1], ",") {
 			servers = append(servers, webrtc.ICEServer{URLs: []string{"stun:" + one}})
 		}
+	}
+	var file *os.File
+	if len(os.Args) > 2 {
+		number, err := strconv.Atoi(os.Args[2])
+		if err != nil || number < 3 {
+			os.Exit(2)
+		}
+		file = os.NewFile(uintptr(number), "file")
+		rate.Store(1 << 20)
 	}
 	o, in := &out{to: bufio.NewWriterSize(os.Stdout, 1<<16)}, bufio.NewReaderSize(os.Stdin, 1<<16)
 	var s *side
@@ -231,7 +267,7 @@ func main() {
 		case 'o': // also when the page tries again
 			s.close()
 			s = nil
-			made, err := connect(api, append(append([]webrtc.ICEServer{}, servers...), relays...), string(body), o)
+			made, err := connect(api, append(append([]webrtc.ICEServer{}, servers...), relays...), string(body), o, file)
 			if err != nil {
 				os.Stderr.WriteString("pntudp: " + err.Error() + "\n")
 				early = nil
@@ -251,6 +287,10 @@ func main() {
 				s.peer.AddICECandidate(one)
 			} else if len(early) < 50 {
 				early = append(early, one)
+			}
+		case 'p':
+			if len(body) == 8 {
+				rate.Store(binary.LittleEndian.Uint64(body))
 			}
 		case 's', 'a':
 			if s != nil {
