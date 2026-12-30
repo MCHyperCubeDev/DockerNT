@@ -14,7 +14,7 @@ const browser = await chromium.launch({channel: 'chromium', args: [
 let failed = 0;
 const result = (good, what) => { console.log(`${good ? 'PASS' : 'FAIL'}  ${what}`); if (!good) failed = 1; };
 // Scenes with what the browser's WebGPU has nothing for (driver/webgpu/draw.cpp).
-const kMissing = ['geometry', 'tessellation', 'stream output'];
+const kMissing = ['tessellation', 'stream output'];
 const kPixels = 40;  // at the edges of shapes two GPUs may differ
 
 try {

@@ -1,4 +1,5 @@
 // Painting: visible regions, update areas, WM_PAINT, scrolling, and the window frame.
+#include <chrono>
 #include <cstring>
 
 #include "../boot.hpp"
@@ -53,7 +54,9 @@ void room_for_kept() {
     }
 }
 // More than there is room for, although that was waited for: the display is not there.
-void tell_kept(const Display::Kept& k) {
+void tell_kept(const Display::Kept& news) {
+    Display::Kept k = news;
+    k.when = u32(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
     Display& s = display();
     if (s.kept_count == std::size(s.kept)) {
         u32 n = 0;

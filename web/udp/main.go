@@ -1,7 +1,7 @@
 // pntudp: what the gateway (web/desktop/gateway.py) and a page say to each other over UDP, as WebRTC does it. One lost packet does not
 // hold up the others there, as it does on a TCP connection. The gateway starts one for each page that may have it.
 //
-// Pictures do not go this way: for so much it takes several times as long as TCP.
+// Pictures have a way of their own: pictures.go.
 // Descriptor 0 has messages from the gateway, and 1 those for it: u32 bytes that follow, little-endian; u8 kind; the rest.
 //
 //	to us:    't' relays that we may use (JSON, as WebRTC has them), before all else; 'o' the page's offer (SDP); 'c' one of its addresses (JSON); 's' something small; 'a' sound
@@ -10,6 +10,7 @@
 //	          that: u64 bytes that went through it, both ways; u8 whether it still does
 //
 //	with a file: 'p' to us, how many bytes of it may go a second (u64)
+//	with WEBNT_UDP_PICTURES: 'P' to us, something large: u16 stream, u32 number, the rest; 'f' and 'k' from us, stream and number of one that has been sent, or has arrived
 //
 // With a descriptor as its second argument it sends that file, and nothing else: file.go.
 //
@@ -34,7 +35,7 @@ import (
 const (
 	beat    = 250 * time.Millisecond
 	silence = 1500 * time.Millisecond // without anything from the page: it cannot be reached
-	most    = 1 << 20
+	most    = 1 << 26
 )
 
 type out struct {
@@ -58,6 +59,7 @@ func (o *out) say(kind byte, body []byte) {
 type side struct {
 	peer     *webrtc.PeerConnection
 	channels map[byte]*webrtc.DataChannel
+	pictures *pictures
 	heard    time.Time
 	up       bool
 	wait     time.Duration
@@ -66,11 +68,14 @@ type side struct {
 
 func (s *side) close() {
 	if s != nil {
+		if s.pictures != nil {
+			s.pictures.close()
+		}
 		s.peer.Close()
 	}
 }
 
-var begin = time.Now()
+var begin, withPictures = time.Now(), os.Getenv("WEBNT_UDP_PICTURES") != ""
 
 func connect(api *webrtc.API, servers []webrtc.ICEServer, offer string, o *out, file *os.File) (*side, error) {
 	config := webrtc.Configuration{ICEServers: servers}
@@ -92,6 +97,8 @@ func connect(api *webrtc.API, servers []webrtc.ICEServer, offer string, o *out, 
 	kinds := "sab"
 	if file != nil {
 		kinds = "f"
+	} else if withPictures {
+		kinds = "sabp"
 	}
 	for i, kind := range []byte(kinds) {
 		id := uint16(i)
@@ -99,7 +106,7 @@ func connect(api *webrtc.API, servers []webrtc.ICEServer, offer string, o *out, 
 		if kind == 'f' {
 			options.Ordered = &yes
 		}
-		if kind == 'a' || kind == 'b' {
+		if kind == 'a' || kind == 'b' || kind == 'p' {
 			options.MaxRetransmits = &never
 		}
 		channel, err := peer.CreateDataChannel(string(kind), options)
@@ -117,6 +124,9 @@ func connect(api *webrtc.API, servers []webrtc.ICEServer, offer string, o *out, 
 		})
 	} else {
 		s.listen(o)
+		if withPictures {
+			s.pictures = newPictures(s.channels['p'], func(name []byte) { o.say('f', name) }, func(name []byte) { o.say('k', name) })
+		}
 	}
 	if err = peer.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: offer}); err == nil {
 		var answer webrtc.SessionDescription
@@ -226,6 +236,9 @@ func main() {
 	settings.SetICETimeouts(5*time.Second, 20*time.Second, time.Second)
 	settings.SetSCTPRTOMax(time.Second)
 	settings.SetSCTPMaxReceiveBufferSize(1 << 20)
+	if withPictures {
+		settings.SetSCTPMinCwnd(1 << 24)
+	}
 	settings.SetIncludeLoopbackCandidate(os.Getenv("WEBNT_UDP_LOOPBACK") != "") // for tests
 	api := webrtc.NewAPI(webrtc.WithSettingEngine(settings))
 	var servers, relays []webrtc.ICEServer
@@ -291,6 +304,10 @@ func main() {
 		case 'p':
 			if len(body) == 8 {
 				rate.Store(binary.LittleEndian.Uint64(body))
+			}
+		case 'P':
+			if s != nil && s.pictures != nil {
+				s.pictures.send(body)
 			}
 		case 's', 'a':
 			if s != nil {

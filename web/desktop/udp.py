@@ -1,8 +1,8 @@
 """The way to a page over UDP, next to its connections over TCP: pntudp (web/udp/main.go) does WebRTC with the browser (udp.js).
 
 Whether there is one is only known when something has come through, and it may end at any time. So nothing depends on it: what is small
-goes both ways at once, and what comes first counts (gateway.py, Twin); sound too, until the page says that it hears it here. Pictures
-only go over TCP.
+goes both ways at once, and what comes first counts (gateway.py, Twin); sound too, until the page says that it hears it here. A picture
+goes one way (gateway.py, Twin.judge), and over TCP after all when it does not arrive.
 """
 import asyncio
 import collections
@@ -33,9 +33,10 @@ class Udp:
         cls.relay = cls.relay or Relay()
         return cls.relay
 
-    def __init__(self, tell, take, file=None):
-        """tell: takes a line for the page; take: what is small that came from it. file: this is only for that one (files.py)."""
-        self.file, self.paced = file, None
+    def __init__(self, tell, take, file=None, arrived=None, gone=None):
+        """tell: takes a line for the page; take: what is small that came from it. file: this is only for that one (files.py).
+        arrived: this is for pictures (web/udp/pictures.go), and that is told the stream and the number of each that the page has. gone: the same when it has been sent."""
+        self.file, self.paced, self.arrived, self.gone = file, None, arrived, gone
         self.tell, self.take = tell, take
         self.up = False
         self.lately = collections.deque(maxlen=40)  # seconds there and back, for 10 seconds
@@ -52,7 +53,7 @@ class Udp:
         relays = [] if self.way == 'direct' else await self.the_relay().there()
         if self.way == 'tcp' or self.way == 'relay' and not relays:
             return
-        env = {**os.environ, 'WEBNT_UDP_RELAYED': '1'} if self.way == 'relay' else None
+        env = {**os.environ, **({'WEBNT_UDP_RELAYED': '1'} if self.way == 'relay' else {}), **({'WEBNT_UDP_PICTURES': '1'} if self.arrived else {})}
         command, kept = [PROGRAM, ','.join(SERVERS)], ()
         if self.file is not None:  # the desktop comes first
             command, kept = ['nice', '-n', '10', *command, str(self.file)], (self.file,)
@@ -120,6 +121,10 @@ class Udp:
                         await self.tell(f'~ r {still}')
                     if not self.the_relay().used(count):
                         self.process.kill()  # the page tries again, and then there is none
+                elif kind == 'f':
+                    self.gone(*struct.unpack('<HI', body))
+                elif kind == 'k':
+                    self.arrived(*struct.unpack('<HI', body))
                 elif kind == 'd':
                     self.up = False
                     self.lately.clear()
@@ -143,6 +148,9 @@ class Udp:
     def small(self, message):
         if self.up:
             self.give('s', message)
+
+    def picture(self, stream, number, data):
+        self.give('P', struct.pack('<HI', stream, number) + data)
 
     def sound(self, packet):
         if self.up:

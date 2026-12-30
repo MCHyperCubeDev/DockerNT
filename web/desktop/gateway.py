@@ -62,6 +62,7 @@ import re
 import secrets
 import socket
 import ssl
+import statistics
 import struct
 import sys
 import time
@@ -124,6 +125,7 @@ def _ours():  # not os.getuid(): kernel/src/hostinfo.hpp, same_user
 
 OURS = _ours()
 DRAWN_AT = 4096         # where the commands are in their memory: kDrawnAt in host.cpp
+LOOSE = b'\xff' * 4      # begins a message of a program that says which it is
 PIECE = 1 << 18         # bytes that go on at a time between pntgpu and the browser
 # What a browser may say to the session. Starting programs (r) is not among it: that is what the desktop is for.
 ALLOWED = re.compile(r'(?:k \d{1,3} [01]|c \d{1,7}|m -?\d{1,5} -?\d{1,5} [0-7]|R -?\d{1,4} -?\d{1,4} [0-7]|[wh] -?\d{1,5}|z \d{1,4} \d{1,4}(?: \d{2,3})?|H \d{2,3}|f|T \d{1,2}|F \d{1,10}(?: \d \d{1,5} \d{1,5} [1-4](?: \d{1,4}){3}){1,10}|[tp] [^\r\n\0]*)')
@@ -414,6 +416,7 @@ class Line:
         self.judged = 0.0
         self.good = time.monotonic()     # when a picture last came in time
         self.rough = 0                   # which of ROUGHER
+        self.late, self.made = 0.0, time.monotonic()  # seconds that pictures came late on the average, lately; since when there is this line
         self.held = 0.0                  # seconds that pictures have waited here since `began`
         self.holds = None                # since when one does
         self.began = self.calm = time.monotonic()  # `calm`: since when none had to wait for long
@@ -429,6 +432,10 @@ class Line:
     def far(self):
         """Whether it takes long, as far as is known."""
         return self.way() > self.FAR
+
+    def trouble(self):
+        """How bad it is: seconds that pictures come late, and as much more for each step that they had to become rougher."""
+        return self.late + 0.02 * max(0, self.rough - self.USUAL)
 
     def quality(self):
         """Of photographs at first: one of ROUGHER."""
@@ -495,6 +502,7 @@ class Line:
         self.fastest = self.newer(self.fastest, now, rate, max)
         # Longer than the way and the picture itself need: something waits, or was lost.
         late = took - self.way() - size / self.rate()
+        self.late += (max(0.0, late) - self.late) / 20
         if late > self.WAIT:
             self.grows = False
             # Once for all that were on the way, and not for a line that only stood still for a moment.
@@ -509,6 +517,18 @@ class Line:
         if now - spans[0][0] > self.LATELY / 2:
             return [(now, value), spans[0]]
         return [(spans[0][0], better(spans[0][1], value)), spans[1]]
+
+
+class Paced(Line):
+    """The same for the way over UDP, where pntudp finds out how much the line takes, and sends no more (web/udp/pictures.go). It says when it
+    has sent a picture: so the next one only has to be there in time for that, however long the way is, and whatever is lost on it."""
+
+    def __init__(self):
+        super().__init__()
+        self.waits = {}     # what it has not sent yet: by number, how many bytes
+
+    def ready(self):
+        return len(self.waits) < 2 and len(self.sent) < self.MOST_PICTURES
 
 
 class WebSocket:
@@ -581,9 +601,12 @@ class WebSocket:
 
 class Twin:
     """The browser's connection for a session, and the second one that has everything small as well; and a third over UDP, if there is
-    a way for it (udp.py). Sound has another one of those for itself (`voice`; its lines begin with ^ and not ~). Pictures only go over the first: WebRTC takes several times as long for so much, and all that comes later
-    would wait for it."""
+    a way for it (udp.py). Sound has another one of those for itself (`voice`; its lines begin with ^ and not ~), and pictures have one (`screen`,
+    %). A picture that goes that way only leaves its number here: @. If it has to come over the first after all, # and its number are
+    said before it."""
     SMALL = 4096    # bytes
+    LOST = 1.0      # seconds, and some times the way there and back, after which nothing has arrived over UDP any more
+    AGAIN = 20      # seconds until pictures try UDP again after that, longer each time that it fails soon
 
     def __init__(self, web):
         self.web, self.other, self.name = web, None, secrets.token_urlsafe(12)
@@ -593,12 +616,24 @@ class Twin:
         self.reading = None
         self.waiting = collections.deque(maxlen=200)
         self.wake = asyncio.Event()
-        self.line = Line()
+        self.lines = [Line(), Paced()]           # over TCP and over UDP
+        self.drawing = collections.deque()       # over which of them those went that the page has not drawn
+        self.under_way = {}                      # over UDP, until they have arrived: by stream and number
+        self.unsent = collections.Counter()      # by stream: how many of them have not been sent
+        self.goes = asyncio.Event()              # one has been
+        self.said = False                        # whether the page knows that pictures come over UDP
+        self.came_last = self.bad = 0.0          # when the last did; until when none go there
+        self.again = self.AGAIN
+        self.better = False                      # whether UDP is, where that is left to us
+        self.judged = [None, None]               # of each way, when it was last left: how bad it was, when that was, for how long that counts
+        self.free = lambda: None                 # called when there may be room for another picture
+        self.streams = {}                        # what programs draw: by number, what sends its bytes over TCP after all
         self.watching = None
-        self.udp = self.voice = None
+        self.udp = self.voice = self.screen = None
         if udp.Udp.possible():
             self.udp = udp.Udp(self.send, self.take_numbered)
             self.voice = udp.Udp(lambda line: self.send('^' + line[1:]), lambda text: None)
+            self.screen = udp.Udp(lambda line: self.send('%' + line[1:]), lambda text: None, arrived=self.arrived, gone=self.gone)
 
     async def send(self, data):
         number, self.sent = self.sent, self.sent + 1
@@ -622,23 +657,116 @@ class Twin:
         if self.udp and not self.watching:
             await self.send(self.udp.invitation())
             await self.send('^' + self.voice.invitation()[1:])
+            await self.send('%' + self.screen.invitation()[1:])
             self.watching = asyncio.ensure_future(self.watch())
 
+    def over_udp(self):
+        """Whether what is large goes that way now."""
+        return bool(self.screen) and self.screen.up and time.monotonic() > self.bad and (self.better or self.screen.way != 'auto')
+
+    @property
+    def line(self):
+        return self.lines[self.over_udp()]
+
     async def picture(self, data):
-        self.line.send(len(data))
-        await self.send(data)
+        line = self.line
+        line.send(len(data))
+        self.drawing.append(line)
+        if line is self.lines[0] or len(data) <= self.SMALL:
+            return await self.send(data)
+        number, self.sent = self.sent, self.sent + 1
+        self.large(0, number, data)
+        line.waits[number] = len(data)
+        self.web.put(1, b'@')
+
+    def large(self, stream, number, data):
+        if not self.under_way:
+            self.came_last = time.monotonic()
+        self.under_way[stream, number] = data
+        self.unsent[stream] += 1
+        self.screen.picture(stream, number, data)
+
+    async def room(self, stream):
+        """Waits until pntudp has sent nearly all of the stream that it was given."""
+        while self.unsent[stream] > 1:
+            self.goes.clear()
+            await self.goes.wait()
+
+    def forget(self, stream):
+        for one in [one for one in self.under_way if one[0] == stream]:
+            del self.under_way[one]
+        del self.unsent[stream]
+
+    def gone(self, stream, number):
+        self.unsent[stream] = max(0, self.unsent[stream] - 1)
+        self.goes.set()
+        if not stream:
+            self.lines[1].waits.pop(number, None)
+            self.free()
+
+    def arrived(self, stream, number):
+        self.came_last = time.monotonic()
+        self.under_way.pop((stream, number), None)
 
     def drawn(self):
-        self.line.drawn()
+        if self.drawing:
+            self.drawing.popleft().drawn()
+
+    async def after_all(self):
+        """What did not arrive over UDP goes over TCP."""
+        there, self.under_way = self.under_way, {}
+        now = time.monotonic()
+        self.again = min(300, self.again * 2) if now - self.bad < 60 and self.bad else self.AGAIN
+        self.bad = now + self.again
+        if self.better:  # each time it is tried, the picture stands still for a while
+            last = self.judged[1]
+            self.judged[1], self.better = (1.0, now, min(1800, last[2] * 3) if last else 180), False
+        self.lines[1] = Paced()
+        self.unsent.clear()
+        self.goes.set()
+        for (stream, number), data in there.items():
+            if stream:
+                if stream in self.streams:
+                    await self.streams[stream](number, data)
+                continue
+            self.web.put(1, f'#{number}'.encode())
+            await self.web.send(data)
+
+    def judge(self):
+        """Which way pictures take where the user leaves that to us: TCP, until they come late there and UDP takes no longer."""
+        now, line = time.monotonic(), self.lines[self.better]
+        if not self.screen.up or not self.screen.lately:
+            self.better = False
+            return
+        if now - line.made < 5:
+            return
+        here, other = line.trouble(), self.judged[not self.better]
+        if here < 0.05 or other and now - other[1] < other[2] and other[0] < here * 1.5:
+            return
+        if not self.better and statistics.median(self.screen.lately) > min(self.web.away) * 1.2 + 0.02:
+            return
+        last = self.judged[self.better]
+        self.judged[self.better] = here, now, min(600, last[2] * 2) if last else 60
+        self.better = not self.better
+        self.lines[self.better] = Paced() if self.better else Line()
 
     async def watch(self):
-        """How long the way over TCP is, for the sound: it takes the other one only if that is not much longer."""
+        """How long the way over TCP is, for the sound: it takes the other one only if that is not much longer. And how pictures get
+        on over UDP."""
         count = 0
         while True:
-            await asyncio.sleep(1)
+            await asyncio.sleep(0.25)
             count += 1
+            if self.under_way and (not self.screen.up or time.monotonic() - self.came_last > self.LOST + 4 * statistics.median(self.screen.lately or [0.2])):
+                await self.after_all()
+            if self.said != self.over_udp():
+                self.said = not self.said
+                await self.send(f'% b {self.said:d}')
+            if count % 4:
+                continue
+            self.judge()
             await self.web.ping()
-            if count % 20 == 0:
+            if count % 80 == 0:
                 self.web.away = [float('inf'), self.web.away[0]]
 
     def take_numbered(self, text):
@@ -672,10 +800,10 @@ class Twin:
                 await self.ready.wait()
             self.next += 1
             text = self.early.pop(self.next - 1)
-            if not text.startswith(('~ ', '^ ')):
+            if not text.startswith(('~ ', '^ ', '% ')):
                 return text
             if self.udp:
-                (self.udp if text[0] == '~' else self.voice).heard(text)
+                {'~': self.udp, '^': self.voice, '%': self.screen}[text[0]].heard(text)
 
     async def second(self, web):
         little_waits(web.writer, 2048)
@@ -706,6 +834,7 @@ class Twin:
         if self.udp:
             self.udp.close()
             self.voice.close()
+            self.screen.close()
         if self.other:
             self.other.writer.close()
 
@@ -875,7 +1004,51 @@ class Gpus:
             self.open.discard(writer)
             writer.close()
 
-    async def browser(self, number, reader, writer):
+    async def by(self, web, number, there, writer):
+        """What a program draws, to a page that has a way over UDP for it. Messages that say which they are (driver/webgpu/link.cpp) may go
+        there; the page puts them in their order."""
+        stream, whole = number % 65535 + 1, asyncio.Lock()
+
+        async def after_all(_, data):
+            async with whole:
+                head = bytes([0x82, 126]) + struct.pack('>H', len(data)) if len(data) < 65536 else bytes([0x82, 127]) + struct.pack('>Q', len(data))
+                if len(data) < 126:
+                    head = bytes([0x82, len(data)])
+                writer.write(head + data)
+                await writer.drain()
+        web.streams[stream] = after_all
+        try:
+            while True:
+                head = await there.readexactly(2)
+                n = head[1] & 127
+                if n > 125:
+                    more = await there.readexactly(2 if n == 126 else 8)
+                    head, n = head + more, int.from_bytes(more, 'big')
+                begin = await there.readexactly(min(n, 12))
+                if head[0] == 0x82 and begin[:4] == LOOSE and n < 1 << 24 and web.over_udp():
+                    data = begin + await there.readexactly(n - len(begin))
+                    await web.room(stream)
+                    web.large(stream, struct.unpack_from('<I', data, 4)[0], data)
+                    continue
+                async with whole:
+                    Gpus.sent += len(head) + n
+                    writer.write(head + begin)
+                    n -= len(begin)
+                    while n:
+                        data = await there.read(min(n, PIECE))
+                        if not data:
+                            return
+                        writer.write(data)
+                        n -= len(data)
+                        await writer.drain()
+                    await writer.drain()
+        except asyncio.IncompleteReadError:
+            pass
+        finally:
+            del web.streams[stream]
+            web.forget(stream)
+
+    async def browser(self, number, reader, writer, web=None):
         there, back, taken = self.waiting.pop(number)
         taken.set_result(True)
         self.open.add(writer)
@@ -886,7 +1059,7 @@ class Gpus:
                     Gpus.sent += len(data)
                 b.write(data)
                 await b.drain()
-        tasks = [asyncio.ensure_future(pump(reader, back, False)), asyncio.ensure_future(pump(there, writer, True))]
+        tasks = [asyncio.ensure_future(pump(reader, back, False)), asyncio.ensure_future(self.by(web, number, there, writer) if web and web.screen else pump(there, writer, True))]
         try:
             await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         finally:
@@ -911,7 +1084,7 @@ class Gateway:
     PAGES = {'/': ('index.html', 'text/html; charset=utf-8'), '/desktop.js': ('desktop.js', SCRIPT), '/gpu.js': ('gpu.js', SCRIPT),
              '/apps': ('apps.html', 'text/html; charset=utf-8'), '/app.js': ('app.js', SCRIPT), '/sound.js': ('sound.js', SCRIPT), '/voice.js': ('voice.js', SCRIPT),
              '/settings': ('settings.html', 'text/html; charset=utf-8'), '/ahead.js': ('ahead.js', SCRIPT), '/scroll.js': ('scroll.js', SCRIPT),
-             '/udp.js': ('udp.js', SCRIPT)}
+             '/pace.js': ('pace.js', SCRIPT), '/udp.js': ('udp.js', SCRIPT)}
 
     def __init__(self, name, password, secure, cookie=None):
         self.name, self.password, self.secure = name, password, secure
@@ -1187,7 +1360,8 @@ class Gateway:
         near = urllib.parse.urlsplit('//' + headers.get('host', '')).hostname in ('127.0.0.1', 'localhost', '::1')
         pack = os.environ.get('WEBNT_GPU_PACK', '0' if near else '1') != '0' and int(number) in self.gpus.packs
         if await self.upgrade(writer, headers, pack and 'permessage-deflate' in headers.get('sec-websocket-extensions', '')):
-            await self.gpus.browser(int(number), reader, writer)
+            by = urllib.parse.parse_qs(headers['?']).get('by', [''])[0]  # the page
+            await self.gpus.browser(int(number), reader, writer, self.twins.get(by))
 
     async def session(self, reader, writer, headers):
         if not await self.upgrade(writer, headers):
@@ -1270,6 +1444,7 @@ class Gateway:
         self.sounds[web.name] = sounds = Sounds(session, heard, web.voice, lambda: min(web.web.away))
         saving = False          # the browser pays for what it gets: fewer pictures
         wake = asyncio.Event()
+        web.free = wake.set
         taskbar = None if tab else bar.Bar(self.name, session, web)
 
         if not tab:

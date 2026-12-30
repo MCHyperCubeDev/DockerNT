@@ -627,6 +627,7 @@ struct Display {
         i32 width, height;   // 0: the surface is gone
         u32 count;           // of the parts that are new; 0: all of it
         Rect parts[16];
+        u32 when = 0;        // it was presented, in milliseconds
     } kept[64];
     u32 kept_count = 0;
     std::atomic<u32> said{0};      // `message` is for the display

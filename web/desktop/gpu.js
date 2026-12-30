@@ -1130,6 +1130,8 @@ class Gpu {
   unheard() {
     clearTimeout(this.deaf);
     this.deaf = 0;
+    // Those that only wait for their time are shown before there are too many: each has only what is new in it.
+    if (this.asked[0]?.due > -Infinity && [...this.kept.values()].some(all => all.length && !all[0].seen && this.full(all))) this.hurry();
     if (this.asked.length || performance.now() < this.goes || ![...this.kept.values()].some(all => all.length && !all[0].seen && this.full(all))) return false;
     this.deaf = setTimeout(() => {
       this.goes = performance.now() + 1000;
@@ -1155,6 +1157,8 @@ class Gpu {
   }
 
   page(message) {
+    if (message.touched || message.turn) this.hurry();
+    if (message.touched) return;
     if (message.turn) return this.turn(message);
     if (message.tab && this.of_tab(message)) return;
     if (message.answered) {
@@ -1165,10 +1169,21 @@ class Gpu {
     this.look();
     if (this.deaf) this.go();
   }
-  look() {  // not while commands are being gathered: only between submissions
+  hurry() {  // somebody waits for an answer
+    this.pace.touch(performance.now());
+    for (const m of this.asked) if (m.due !== undefined) m.due = -Infinity;
+    if (this.asked.length) this.look();
+  }
+  // begins: for the display's picture that begins now.
+  look(begins = false) {  // not while commands are being gathered: only between submissions
     if (this.encoder) return;
-    const changed = new Set();
-    while (this.asked.length && !(this.asked[0].serial > this.serial)) {
+    const changed = new Set(), now = performance.now(), dues = [];
+    for (const m of this.asked) {
+      if (m.serial > this.serial) break;
+      // Other tabs have their pictures by a way of their own.
+      dues.push(m.due ??= m.when !== undefined && !this.afar.size ? this.pace.came(m.when, now) : this.pace.due);
+    }
+    for (let n = Pace.ready(dues, now, begins); n > 0; --n) {
       const m = this.asked.shift();
       if (m.tab) this.show_afar(m);
       else if (m.kept) this.put(m), changed.add(m.surface);
@@ -1177,7 +1192,7 @@ class Gpu {
       else this.show(m), changed.add(m.surface);
     }
     if (changed.size) for (const s of this.shown.values()) if (changed.has(s.surface)) s.old = true;
-    if (changed.size && !this.soon) this.soon = frame(() => this.refresh());
+    if ((changed.size || this.asked[0]?.due !== undefined) && !this.soon) this.soon = frame(() => this.refresh());
     if (this.encoder) this.device.queue.submit([this.encoder.finish()]);
     this.encoder = null;
   }
@@ -1283,6 +1298,7 @@ class Gpu {
 
   // Once for each of the display's pictures: what came in between nobody would have seen.
   refresh() {
+    if (this.asked.length) this.look(true);
     this.soon = 0;
     const e = this.device.createCommandEncoder(), now = performance.now(), looks = [];
     let rolls = false, painted = false;
@@ -1295,9 +1311,9 @@ class Gpu {
       else if (s.old && !busy) s.old = false, painted = true, this.paint(e, s);
     }
     this.device.queue.submit([e.finish()]);
-    if (painted) self.postMessage('shown');
+    if (painted) self.postMessage('shown'), this.times.push(now), this.times.length > 1000 && this.times.splice(0, 500);
     for (const [s, buffer] of looks) this.compare(s, buffer);
-    if (rolls && !this.soon) this.soon = frame(() => this.refresh());
+    if ((rolls || this.asked[0]?.due !== undefined) && !this.soon) this.soon = frame(() => this.refresh());
   }
 
   // ---- the wheel (scroll.js) ----
@@ -1379,6 +1395,7 @@ class Gpu {
     for (const q of all) if (q.serial <= one.serial) q.seen = true;
     const p = one.texture;
     width = Math.min(width, p.width), height = Math.min(height, p.height);
+    this.pace.most = Math.max(0, (Math.min(Gpu.most, Gpu.room / (p.width * p.height * 8)) - 4) * 16);
     let s = this.surfaces.get(surface);
     if (!s || s.texture.width !== width || s.texture.height !== height || s.texture.format !== p.format) {
       s?.texture.destroy();
@@ -1447,30 +1464,72 @@ struct Place { at: vec4<i32>, area: vec4<i32> }
   }
 
   short = [];  // numbers for this submission only
+  pace = new Pace();
+  times = [];  // when the last pictures were shown, to look at from outside: tests/x64/webgpu/video.mjs
 }
 
-importScripts(`scroll.js${self.location.search}`);  // what the wheel moves
+importScripts(`scroll.js${self.location.search}`, `pace.js${self.location.search}`);  // what the wheel moves, and when pictures are shown
+
+// Messages that may come in another order, some of them over UDP by way of the page: driver/webgpu/link.cpp says what is in them. All
+// that came before the first one has come over the socket before.
+class Loose {
+  static is(data) { return typeof data !== 'string' && data.byteLength >= 12 && new Uint32Array(data, 0, 1)[0] === 0xFFFFFFFF; }
+  constructor(give) { Object.assign(this, {give, next: 0, early: new Map(), last: Promise.resolve(), rest: []}); }
+  take(data) {
+    const [, number] = new Uint32Array(data, 0, 2);
+    if (number < this.next || this.early.has(number)) return;
+    this.early.set(number, data);
+    for (let one; (one = this.early.get(this.next)); ++this.next) {
+      this.early.delete(this.next);
+      const [size] = new Uint32Array(one, 8, 1);
+      this.last = this.last.then(async () => this.give(size ? await this.unpack(new Uint8Array(one, 12), size) : one.slice(12)))
+        .catch(error => console.error('gpu.js', error));
+    }
+  }
+  async unpack(data, size) {
+    if (!this.from) {
+      const stream = new DecompressionStream('deflate-raw');
+      this.into = stream.writable.getWriter(), this.from = stream.readable.getReader();
+    }
+    const whole = new Uint8Array(size);
+    this.into.write(data).catch(() => {});
+    this.into.write(new Uint8Array([0, 0, 255, 255])).catch(() => {});  // what is left out at the end of each
+    for (let at = 0; at < size;) {
+      const {value, done} = await this.from.read();
+      if (done) throw new Error('it ends too early');
+      whole.set(value, at);
+      at += value.length;
+    }
+    return whole.buffer;
+  }
+}
 
 // The page starts one of these for each program that draws, with the address to get the lists from. What it says after that is
 // what is to be seen of the program's pictures.
 const early = [];
 self.onmessage = async ({data: {address, ways, tabs}}) => {
   let gpu;
-  const number = Number(address.match(/\d+$/)[0]);
+  const number = Number(address.match(/\/(\d+)(\?|$)/)[1]);
   if (tabs) {
     const channel = new BroadcastChannel('dockernt-gpu');
     channel.onmessage = ({data}) => { if (data.tab && (data.gpu ?? number) === number) gpu ? gpu.page(data) : early.push(data); };
     channel.postMessage({begun: number});
   }
-  self.onmessage = ({data}) => gpu ? gpu.page(data) : early.push(data);
   let socket;
   const waiting = [];
+  const loose = new Loose(m => gpu ? gpu.take(m) : waiting.push(m));
+  const from_page = data => {
+    if (data.part) loose.take(data.part);
+    else if (data.loose) socket.send('loose\n');
+    else gpu.page(data);
+  };
+  self.onmessage = ({data}) => gpu || data.part ? from_page(data) : early.push(data);
   const connect = () => new Promise((good, bad) => {
     socket = new WebSocket(address);
     socket.binaryType = 'arraybuffer';
     socket.onopen = good;
     socket.onerror = socket.onclose = () => bad(new Error('no connection'));
-    socket.onmessage = e => gpu ? gpu.take(e.data) : waiting.push(e.data);
+    socket.onmessage = ({data}) => Loose.is(data) ? loose.take(data) : gpu ? gpu.take(data) : waiting.push(data);
   });
   try {
     // A phone's network fails now and then. The program waits, but not for long: a browser that got no GPU does without from then on.
@@ -1495,7 +1554,7 @@ self.onmessage = async ({data: {address, ways, tabs}}) => {
       socket.close();
     });
     for (const m of waiting) gpu.take(m);
-    for (const m of early) gpu.page(m);
+    for (const m of early) from_page(m);
   } catch (e) {
     console.error('gpu.js', e);
     socket.close();

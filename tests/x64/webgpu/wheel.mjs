@@ -29,6 +29,7 @@ try {
   await page.route('http://127.0.0.1/**', r => r.fulfill(r.request().url().endsWith('gpu.js')
     ? {contentType: 'text/javascript', body: socket + fs.readFileSync(path.join(root, 'web/desktop/gpu.js'), 'utf8')}
     : r.request().url().endsWith('scroll.js') ? {contentType: 'text/javascript', body: fs.readFileSync(path.join(root, 'web/desktop/scroll.js'), 'utf8')}
+    : r.request().url().endsWith('pace.js') ? {contentType: 'text/javascript', body: fs.readFileSync(path.join(root, 'web/desktop/pace.js'), 'utf8')}
     : {contentType: 'text/html', body: '<!doctype html><body style="margin:0;background:#202020"><canvas style="display:block"></canvas>'}));
   await page.goto('http://127.0.0.1/');
   await page.evaluate(async ([W, H, AWAY]) => {

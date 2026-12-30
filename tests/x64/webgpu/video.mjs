@@ -112,6 +112,30 @@ const uneven_line = async () => {
   for (const [file, what] of [['small.html', 'a video'], ['moves.html', 'something that moves']]) {
     run(programs.Edge, '--no-first-run', '--no-default-browser-check', '--start-maximized', '--user-data-dir=C:\\Users\\Public\\Edgesmall', `http://127.0.0.1:8098/${file}`);
     await wait(20000);
+    // When the page has shown them, which is not when they came (pace.js): the gaps of ten seconds.
+    const shown = async (paced, ms) => {
+      const workers = page.workers().filter(w => w.url().includes('gpu.js'));
+      for (const w of workers) await w.evaluate(paced => { Pace.kMost = paced ? 250 : 0; }, paced);
+      await wait(ms);
+      const all = await Promise.all(workers.map(w => w.evaluate(() => { const now = performance.now(); return {times: self.gpu?.times.filter(t => t > now - 10000) ?? [], wait: self.gpu?.pace.wait, drawing: self.drawing?.filter(d => d[1] > now - 10000) ?? []}; })));
+      const {times, wait: waits, drawing} = all.sort((a, b) => b.times.length - a.times.length)[0];
+      const own = times.slice(1).filter((t, i) => t - times[i] > 60 && !drawing.some(([from, to]) => from < t && to > times[i] && to - from >= t - times[i])).length;
+      const gaps = times.slice(1).map((t, i) => t - times[i]).sort((a, b) => b - a);
+      return {rate: times.length / 10, long: gaps.filter(g => g > 60).length, own, gaps: gaps.slice(0, 4).map(g => Math.round(g)), waits: Math.round(waits)};
+    };
+    // SwiftShader needs long for the many pictures that come at once after each moment without any, and nothing can be shown
+    // meanwhile. So it is written down how long each submission takes: only a gap that is longer than those in it is the page's.
+    for (const w of page.workers().filter(w => w.url().includes('gpu.js'))) await w.evaluate(() => {
+      const queue = self.gpu?.device.queue;
+      if (!queue || self.drawing) return;
+      self.drawing = [];
+      const submit = queue.submit.bind(queue);
+      queue.submit = list => {
+        submit(list);
+        const began = performance.now();
+        queue.onSubmittedWorkDone().then(() => { drawing.push([began, performance.now()]); if (drawing.length > 5000) drawing.splice(0, 2500); });
+      };
+    });
     for (const [far, most] of [[2, 0], [50, 0], [200, 0], [200, 4]]) {
       way = far, uneven = true, megabits = most;
       await wait(15000);
@@ -122,6 +146,9 @@ const uneven_line = async () => {
       const gaps = all.slice(1).map((t, i) => t - all[i]).sort((a, b) => b - a);
       answers.sort((a, b) => a - b);
       result(rate > 45, `Edge shows ${what} with ${rate.toFixed(1)} pictures a second over an uneven line, ${far * 2} ms${most ? ` and ${most} Mbit/s` : ''}; longest gaps ${gaps.slice(0, 4).map(g => g.toFixed(0)).join(', ')} ms; answers after ${answers[answers.length >> 1]?.toFixed(0)} ms`);
+      const even = await shown(true, 0), without = await shown(false, 11000);
+      await shown(true, 0);
+      result(without.own >= 6 && even.own <= Math.max(2, without.own / 4), `they are shown evenly: ${even.own} gaps over 60 ms in ten seconds that are not the GPU's, without pace.js ${without.own}; of all ${even.long} and ${without.long}: ${JSON.stringify({even, without})}`);
     }
     way = 0, uneven = false, megabits = 0;
   }

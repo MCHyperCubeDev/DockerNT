@@ -64,14 +64,14 @@ Sound keeps its pitch where the network is uneven.
 
 Ctrl with the wheel does not enlarge the page: over the desktop it goes to Windows.
 
-The pictures go over TCP: over UDP they came several times as slowly. Sound and input go over UDP where this device and the server reach each other that way, which waits less for lost packets, and over
+Pictures go over TCP, or over UDP where they would come late otherwise. Sound and input go over UDP where this device and the server reach each other that way, which waits less for lost packets, and over
 TCP otherwise; the floating ball says which it is. For that both ask Cloudflare's and Google's public STUN servers for their own address. `?udp=0` at the end of
 the page's address, `DOCKERNT_UDP=0` in the server's environment, or the page of the settings, turns it off. In Docker's own network only TCP is let in, so from other devices it is mostly TCP there; `--network host`, or running directly, lets UDP through in a local network. *Settings*, *Display & connection* can test whether UDP gets through.
 
 Restart in the Start menu starts Windows again; after Shut down the page offers to start it.
 
-The ball at the side of the page says whether sound, and the mouse and keyboard, go over UDP or TCP, and there one can choose for each by itself: automatic, UDP direct, UDP relayed, TCP.
-Pictures always go over TCP.
+The ball at the side of the page says whether pictures, sound, and the mouse and keyboard, go over UDP or TCP, and there one can choose for each by itself: automatic, UDP direct, UDP relayed, TCP.
+Through a relay, pictures count towards its limit, and are most of it.
 A page whose pictures stand still for 15 seconds connects again, though UDP goes on.
 
 Inside Windows the names that were PocketNT's, such as the card's, are dockerNT's since 1.0.1.
