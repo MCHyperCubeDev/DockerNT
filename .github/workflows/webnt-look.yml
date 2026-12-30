@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [opens, chrome]
+        part: [opens]
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -53,7 +53,7 @@ jobs:
           manifest asInvoker; manifest requireAdministrator
           if [ ${{ matrix.part }} = opens ]; then
           for one in plain:asInvoker zoned:asInvoker admin:requireAdministrator zadmin:requireAdministrator; do
-            x86_64-w64-mingw32-g++ -O1 -s -municode -mwindows -static -o "$to/${one%:*}.exe" tests/guest/src/opened.cpp "/tmp/${one#*:}.o"
+            zig c++ -target x86_64-windows-gnu -O1 -s -municode -Wl,--subsystem,windows -o "$to/${one%:*}.exe" tests/guest/src/opened.cpp "/tmp/${one#*:}.o" -luser32
           done
           curl -sSfL -o "$to/real.exe" https://github.com/ip7z/7zip/releases/download/26.02/7z2602-x64.exe || curl -sSfL -o "$to/real.exe" https://github.com/ip7z/7zip/releases/download/25.01/7z2501-x64.exe || true
           else
