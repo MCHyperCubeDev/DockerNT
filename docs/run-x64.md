@@ -76,6 +76,8 @@ A page whose pictures stand still for 15 seconds connects again, though UDP goes
 
 Inside Windows the names that were PocketNT's, such as the card's, are dockerNT's since 1.0.1.
 
+A copy with a wildcard in `cmd.exe`, such as `copy *1.txt folder`, finds no file; by its whole name a file is copied.
+
 ## The shared folder
 
 *Shared folder* in the ball lists the user's Downloads folder in Windows. What programs save there, or what you drag there in Explorer, can be
