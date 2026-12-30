@@ -79,11 +79,20 @@ jobs:
           rm "$ESD"
       - name: Get Chrome from Google
         run: ./scripts/get_x64_chrome.sh pnt
-      - name: Why (for now)
-        run: timeout 400 ./scripts/test_webgpu_x64.sh --why pnt build/browser-tool || true
       - name: WebGL after the GPU was lost
-        if: ${{ !cancelled() }}
         run: timeout 900 ./scripts/test_webgpu_x64.sh --webgl pnt build/browser-tool
       - name: In the browser
-        if: ${{ !cancelled() }}
         run: timeout 600 ./scripts/test_webgpu_x64.sh --live pnt build/browser-tool
+      - name: Edge and Chrome, each window in a tab
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: for _ in 1 2 3; do timeout 300 ./scripts/test_webgpu_x64.sh --tabs pnt build/browser-tool || bad=1; done; [ -z "${bad:-}" ]  # another way each time, as the first leaves windows to restore
+      - name: How much is sent
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        env:
+          WEBNT_GPU_PACK: 1  # as when the browser is somewhere else
+        run: timeout 900 ./scripts/test_webgpu_x64.sh --traffic pnt build/browser-tool
+      - name: Videos from far away
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        env:
+          WEBNT_GPU_PACK: 1
+        run: timeout 1900 ./scripts/test_webgpu_x64.sh --video pnt build/browser-tool

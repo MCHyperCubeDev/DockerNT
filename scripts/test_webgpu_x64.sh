@@ -18,7 +18,7 @@ case $1 in
     zig c++ -target x86_64-windows-gnu -O1 -s -w -fno-exceptions -fno-rtti -o build/guest/x64/pieces.exe tests/guest/src/pieces.cpp -ld3d11 -ldcomp -luser32 -ldxguid
     zig c++ -target x86_64-windows-gnu -O1 -s -w -fno-exceptions -fno-rtti -o build/guest/x64/decode.exe tests/guest/src/decode.cpp -ld3d11 -ldxguid
     ;;
---live | --tabs | --traffic | --video | --webgl | --why)
+--live | --tabs | --traffic | --video | --webgl)
     dir=$(realpath "$2") tools=$(realpath "$3") work=tests/x64/webgpu
     mkdir -p "$dir/rootfs/t" "$dir/out"
     cp build/guest/x64/{gpu,layers,pieces,decode}.exe "$dir/rootfs/t/"
@@ -29,7 +29,7 @@ case $1 in
         sudo mkdir -p $CGROUP
     fi
     ours=$PWD
-    if [ "$1" = --webgl ] || [ "$1" = --why ]; then  # with what the GPUs of many phones have: Direct3D asks for more, and must be there in full
+    if [ "$1" = --webgl ]; then  # with what the GPUs of many phones have: Direct3D asks for more, and must be there in full
         ours=$(mktemp -d)
         cp -r scripts web "$ours/"
         ln -s "$PWD/build" "$ours/build"
